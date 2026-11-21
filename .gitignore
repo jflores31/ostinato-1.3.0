@@ -44,3 +44,6 @@ out/
 build/
 vcpkg_installed/
 CMakeUserPresets.json
+
+# tool logs (aqtinstall, etc.)
+*.log

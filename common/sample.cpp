@@ -146,7 +146,7 @@ AbstractProtocol::FieldFlags SampleProtocol::fieldFlags(int index) const
             break;
 
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }
@@ -348,7 +348,7 @@ QVariant SampleProtocol::fieldData(int index, FieldAttrib attrib,
             break;
         }
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }
@@ -421,7 +421,7 @@ bool SampleProtocol::setFieldData(int index, const QVariant &value,
             break;
         }
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }

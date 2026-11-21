@@ -161,7 +161,7 @@ void WinPcapPort::PortMonitor::run()
     quint64 lastTxPkts = 0;
     quint64 lastTxBytes = 0;
 
-    qDebug("in %s", __PRETTY_FUNCTION__);
+    qDebug("in %s", Q_FUNC_INFO);
 
     lastTs.tv_sec = 0;
     lastTs.tv_usec = 0;
@@ -224,18 +224,18 @@ void WinPcapPort::PortMonitor::run()
                 break;
             }
             case 0:
-                //qDebug("%s: timeout. continuing ...", __PRETTY_FUNCTION__);
+                //qDebug("%s: timeout. continuing ...", Q_FUNC_INFO);
                 continue;
             case -1:
                 qWarning("%s: error reading packet (%d): %s", 
-                        __PRETTY_FUNCTION__, ret, pcap_geterr(handle()));
+                        Q_FUNC_INFO, ret, pcap_geterr(handle()));
                 break;
             case -2:
                 qWarning("%s: error reading packet (%d): %s", 
-                        __PRETTY_FUNCTION__, ret, pcap_geterr(handle()));
+                        Q_FUNC_INFO, ret, pcap_geterr(handle()));
                 break;
             default:
-                qFatal("%s: Unexpected return value %d", __PRETTY_FUNCTION__, ret);
+                qFatal("%s: Unexpected return value %d", Q_FUNC_INFO, ret);
         }
         lastTs.tv_sec  = hdr->ts.tv_sec;
         lastTs.tv_usec = hdr->ts.tv_usec;

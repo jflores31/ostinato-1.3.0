@@ -261,7 +261,7 @@ void DeviceManager::receivePacket(PacketBuffer *pktBuf)
 _eth_type:
     // Extract EthType
     ethType = qFromBigEndian<quint16>(pktData + offset);
-    qDebug("%s: ethType 0x%x", __PRETTY_FUNCTION__, ethType);
+    qDebug("%s: ethType 0x%x", Q_FUNC_INFO, ethType);
 
     if (tpidList_.contains(ethType)) {
         offset += 2;
@@ -377,7 +377,7 @@ Device* DeviceManager::originDevice(PacketBuffer *pktBuf)
 
 _eth_type:
     ethType = qFromBigEndian<quint16>(pktData + offset);
-    qDebug("%s: ethType 0x%x", __PRETTY_FUNCTION__, ethType);
+    qDebug("%s: ethType 0x%x", Q_FUNC_INFO, ethType);
 
     if (tpidList_.contains(ethType)) {
         offset += 2;

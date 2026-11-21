@@ -22,11 +22,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "framevalueattrib.h"
 #include "../common/streambase.h"
 
-#include <QRegExp>
+#include <QRegularExpression>
 
 #define uintToMacStr(num)    \
     QString("%1").arg(num, 6*2, BASE_HEX, QChar('0')) \
-        .replace(QRegExp("([0-9a-fA-F]{2}\\B)"), "\\1:").toUpper()
+        .replace(QRegularExpression("([0-9a-fA-F]{2}\\B)"), "\\1:").toUpper()
 
 MacProtocol::MacProtocol(StreamBase *stream, AbstractProtocol *parent)
     : AbstractProtocol(stream, parent)
@@ -340,7 +340,7 @@ bool MacProtocol::setFieldData(int index, const QVariant &value,
             break;
         }
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }

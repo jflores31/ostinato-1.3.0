@@ -355,18 +355,18 @@ void PcapPort::PortMonitor::run()
                 //! \todo TODO pkt/bit rates
                 break;
             case 0:
-                //qDebug("%s: timeout. continuing ...", __PRETTY_FUNCTION__);
+                //qDebug("%s: timeout. continuing ...", Q_FUNC_INFO);
                 continue;
             case -1:
                 qWarning("%s: error reading packet (%d): %s", 
-                        __PRETTY_FUNCTION__, ret, pcap_geterr(handle_));
+                        Q_FUNC_INFO, ret, pcap_geterr(handle_));
                 break;
             case -2:
                 qWarning("%s: error reading packet (%d): %s", 
-                        __PRETTY_FUNCTION__, ret, pcap_geterr(handle_));
+                        Q_FUNC_INFO, ret, pcap_geterr(handle_));
                 break;
             default:
-                qFatal("%s: Unexpected return value %d", __PRETTY_FUNCTION__, ret);
+                qFatal("%s: Unexpected return value %d", Q_FUNC_INFO, ret);
         }
     }
 }
@@ -409,7 +409,7 @@ void PcapPort::PortCapturer::run()
     int flag = PCAP_OPENFLAG_PROMISCUOUS;
     char errbuf[PCAP_ERRBUF_SIZE] = "";
     
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     if (!capFile_.isOpen())
     {
@@ -462,13 +462,13 @@ _retry:
                 break;
             case -1:
                 qWarning("%s: error reading packet (%d): %s", 
-                        __PRETTY_FUNCTION__, ret, pcap_geterr(handle_));
+                        Q_FUNC_INFO, ret, pcap_geterr(handle_));
                 break;
             case -2:
                 qDebug("Loop/signal break or some other error");
                 break;
             default:
-                qWarning("%s: Unexpected return value %d", __PRETTY_FUNCTION__, ret);
+                qWarning("%s: Unexpected return value %d", Q_FUNC_INFO, ret);
                 stop_ = true;
         }
 
@@ -593,7 +593,7 @@ void PcapPort::EmulationTransceiver::run()
 
     const int optimize = 1;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
 #ifdef Q_OS_WIN32
     flags |= PCAP_OPENFLAG_NOCAPTURE_LOCAL;
@@ -688,13 +688,13 @@ _skip_filter:
                 break;
             case -1:
                 qWarning("%s: error reading packet (%d): %s",
-                        __PRETTY_FUNCTION__, ret, pcap_geterr(handle_));
+                        Q_FUNC_INFO, ret, pcap_geterr(handle_));
                 break;
             case -2:
                 qDebug("Loop/signal break or some other error");
                 break;
             default:
-                qWarning("%s: Unexpected return value %d", __PRETTY_FUNCTION__,
+                qWarning("%s: Unexpected return value %d", Q_FUNC_INFO,
                         ret);
                 stop_ = true;
         }

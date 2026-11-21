@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QByteArray>
 #include <QFlags>
 #include <QHash>
+#include <QRandomGenerator>
 #include <QLinkedList>
 #include <QString>
 #include <QVariant>
@@ -171,7 +172,7 @@ public:
     bool protocolHasPayload() const;
 
     virtual quint32 protocolFrameCksum(int streamIndex = 0,
-        CksumType cksumType = CksumIp, CksumFlags cksumFlags = 0) const;
+        CksumType cksumType = CksumIp, CksumFlags cksumFlags = CksumFlags()) const;
     quint32 protocolFrameHeaderCksum(int streamIndex = 0,
         CksumType cksumType = CksumIp,
         CksumScope cksumScope = CksumScopeAdjacentProtocol) const;

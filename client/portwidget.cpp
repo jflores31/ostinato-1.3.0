@@ -54,7 +54,7 @@ void PortWidget::setCurrentPortIndex(const QModelIndex &currentIndex,
     if (!plm)
         return;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     // XXX: We assume indices corresponds to sourceModel, not proxyModel
     // - caller/sender should ensure this

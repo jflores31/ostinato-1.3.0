@@ -19,10 +19,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "params.h"
 
-#include <unistd.h>
+#include "version.h"
 
-extern char *version;
-extern char *revision;
+#include <QCommandLineParser>
+
+#include <cstdio>
+#include <cstdlib>
 
 Params::Params()
 {
@@ -30,35 +32,41 @@ Params::Params()
     logsDisabled_ = true;
 }
 
+// Returns the number of options plus positional arguments found, like the
+// previous getopt() based implementation did
 int Params::parseCommandLine(int argc, char* argv[])
 {
-    int c, n = 0;
+    QStringList args;
+    for (int i = 0; i < argc; i++)
+        args << QString::fromLocal8Bit(argv[i]);
 
-    opterr = 0;
-    while ((c = getopt (argc, argv, "cdhv")) != -1) {
-        switch (c)
-        {
-        case 'c':
-            localDrone_ = false;
-            break;
-        case 'd':
-            logsDisabled_ = false;
-            break;
-        case 'v':
-            printf("Ostinato %s rev %s\n", version, revision);
-            exit(0);
-        case 'h':
-        default:
-            printf("usage: %s [-cdhv]\n", argv[0]);
-            exit(1);
-        }
-        n++;
+    QCommandLineParser parser;
+    parser.setSingleDashWordOptionMode(
+            QCommandLineParser::ParseAsCompactedShortOptions);
+    const QCommandLineOption remoteDrone("c");
+    const QCommandLineOption enableLogs("d");
+    const QCommandLineOption help("h");
+    const QCommandLineOption showVersion("v");
+    parser.addOptions({remoteDrone, enableLogs, help, showVersion});
+
+    if (!parser.parse(args) || parser.isSet(help)) {
+        printf("usage: %s [-cdhv]\n", argc > 0 ? argv[0] : "ostinato");
+        exit(1);
     }
 
-    for (int i = optind; i < argc; i++, n++)
-        args_ << argv[i];
+    if (parser.isSet(showVersion)) {
+        printf("Ostinato %s rev %s\n", version, revision);
+        exit(0);
+    }
 
-    return n;
+    if (parser.isSet(remoteDrone))
+        localDrone_ = false;
+    if (parser.isSet(enableLogs))
+        logsDisabled_ = false;
+
+    args_ = parser.positionalArguments();
+
+    return int(parser.optionNames().size() + args_.size());
 }
 
 bool Params::optLocalDrone()

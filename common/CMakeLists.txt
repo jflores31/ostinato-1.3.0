@@ -1,3 +1,8 @@
+# Version strings shared by client, drone and tests (replaces version.pri).
+configure_file(version.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/version.cpp @ONLY)
+add_library(ostversion STATIC version.h ${CMAKE_CURRENT_BINARY_DIR}/version.cpp)
+target_include_directories(ostversion PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
 # Protocol library (mirrors common/ostproto.pro) and protocol GUI library
 # (mirrors common/ostprotogui.pro). Generated *.pb.h/*.pb.cc land in this
 # directory's binary dir, which is exported as a PUBLIC include path so that

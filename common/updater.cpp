@@ -24,7 +24,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QNetworkReply>
 #include <QXmlStreamReader>
 
-extern const char* version;
+#include "version.h"
 
 Updater::Updater()
 {

@@ -224,7 +224,7 @@ _top:
                 l = qMin(msgLen, int(len - cumLen));
                 blob->write((char*)msg, l);
                 cumLen += l;
-                //qDebug("%s: bin blob rcvd %d/%d/%d", __PRETTY_FUNCTION__, l, cumLen, len);
+                //qDebug("%s: bin blob rcvd %d/%d/%d", Q_FUNC_INFO, l, cumLen, len);
             }
 
             if (l < msgLen) {
@@ -232,7 +232,7 @@ _top:
                 inStream->BackUp(msgLen - l);
             }
 
-            qDebug("%s: bin blob rcvd %d/%d", __PRETTY_FUNCTION__, cumLen, len);
+            qDebug("%s: bin blob rcvd %d/%d", Q_FUNC_INFO, cumLen, len);
 
             if (cumLen < len)
                 goto _exit;
@@ -283,7 +283,7 @@ _top:
                 l = qMin(msgLen, int(len - cumLen));
                 buffer.append(QByteArray((char*)msg, l));
                 cumLen += l;
-                //qDebug("%s: buffer rcvd %d/%d/%d", __PRETTY_FUNCTION__, l, cumLen, len);
+                //qDebug("%s: buffer rcvd %d/%d/%d", Q_FUNC_INFO, l, cumLen, len);
             }
 
             if (l < msgLen) {
@@ -340,7 +340,7 @@ _top:
                 l = qMin(msgLen, int(len - cumLen));
                 errorBuf.append(QByteArray((char*)msg, l));
                 cumLen += l;
-                //qDebug("%s: error rcvd %d/%d/%d", __PRETTY_FUNCTION__, l, cumLen, len);
+                //qDebug("%s: error rcvd %d/%d/%d", Q_FUNC_INFO, l, cumLen, len);
             }
 
             if (l < msgLen) {
@@ -348,7 +348,7 @@ _top:
                 inStream->BackUp(msgLen - l);
             }
 
-            qDebug("%s: error rcvd %d/%d", __PRETTY_FUNCTION__, cumLen, len);
+            qDebug("%s: error rcvd %d/%d", Q_FUNC_INFO, cumLen, len);
 
             if (cumLen < len)
                 goto _exit;
@@ -411,7 +411,7 @@ _top:
         }
 
         default:
-            qWarning("%s: unexpected type %d", __PRETTY_FUNCTION__, type);
+            qWarning("%s: unexpected type %d", Q_FUNC_INFO, type);
             qWarning("aborting %s:%u", qPrintable(mServerHost), mServerPort);
             // emit a error for user reporting; we are not a SSL socket,
             // so we overload a SSL error to indicate abort

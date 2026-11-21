@@ -433,7 +433,7 @@ QVariant Ip4Protocol::fieldData(int index, FieldAttrib attrib,
                     break;
                 case OstProto::Ip4::e_im_random_host:
                     subnet = data.src_ip() & data.src_ip_mask();
-                    host = (qrand() & ~data.src_ip_mask());
+                    host = (QRandomGenerator::global()->generate() & ~data.src_ip_mask());
                     srcIp = subnet | host;
                     break;
                 default:
@@ -486,7 +486,7 @@ QVariant Ip4Protocol::fieldData(int index, FieldAttrib attrib,
                     break;
                 case OstProto::Ip4::e_im_random_host:
                     subnet = data.dst_ip() & data.dst_ip_mask();
-                    host = (qrand() & ~data.dst_ip_mask());
+                    host = (QRandomGenerator::global()->generate() & ~data.dst_ip_mask());
                     dstIp = subnet | host;
                     break;
                 default:
@@ -822,7 +822,7 @@ bool Ip4Protocol::setFieldData(int index, const QVariant &value,
         }
 
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }

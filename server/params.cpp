@@ -20,11 +20,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "params.h"
 #include "pcapextra.h"
 #include "turbo.h"
+#include "version.h"
 
-#include <unistd.h>
+#include <QCommandLineParser>
 
-extern char *version;
-extern char *revision;
+#include <cstdio>
+#include <cstdlib>
 
 Params::Params()
 {
@@ -32,44 +33,57 @@ Params::Params()
     myPort_ = 7878;
 }
 
+// Returns the number of recognized options plus positional arguments found,
+// like the previous getopt() based implementation did. Unknown single letter
+// options are offered to the turbo add-on (see turbo.h) before failing.
 int Params::parseCommandLine(int argc, char* argv[])
 {
-    int c, n = 0;
+    QStringList args;
+    for (int i = 0; i < argc; i++)
+        args << QString::fromLocal8Bit(argv[i]);
 
-    opterr = 0;
-    while ((c = getopt (argc, argv, "dhp:v")) != -1) {
-        switch (c)
-        {
-        case 'd':
-            logsDisabled_ = false;
-            break;
-        case 'p':
-            myPort_ = atoi(optarg);
-            break;
-        case 'v':
-            printf("Ostinato Drone %s rev %s\n", version, revision);
-            printf("PCAP Lib: %s\n", pcap_lib_version());
-#ifdef Q_OS_WIN32
-            printf("Service npf status %s\n", pcapServiceStatus(L"npf"));
-            printf("Service npcap status %s\n", pcapServiceStatus(L"npcap"));
-#endif
-            exit(0);
-        case 'h':
-        default:
-            if (c != 'h') {
-                if (processTurboOption(optopt))
-                    continue;
-            }
-            printf("usage: %s [-dhv] [-p <port-number>]\n", argv[0]);
-            exit(1);
+    QCommandLineParser parser;
+    parser.setSingleDashWordOptionMode(
+            QCommandLineParser::ParseAsCompactedShortOptions);
+    const QCommandLineOption enableLogs("d");
+    const QCommandLineOption help("h");
+    const QCommandLineOption port("p", QString(), "port-number");
+    const QCommandLineOption showVersion("v");
+    parser.addOptions({enableLogs, help, port, showVersion});
+
+    bool ok = parser.parse(args);
+    if (!ok && !parser.unknownOptionNames().isEmpty()) {
+        ok = true;
+        for (const QString &name : parser.unknownOptionNames()) {
+            if ((name.size() != 1) || !processTurboOption(name.at(0).toLatin1()))
+                ok = false;
         }
-        n++;
     }
 
-    for (int i = optind; i < argc; i++, n++)
-        args_ << argv[i];
+    if (!ok || parser.isSet(help)) {
+        printf("usage: %s [-dhv] [-p <port-number>]\n",
+                argc > 0 ? argv[0] : "drone");
+        exit(1);
+    }
 
-    return n;
+    if (parser.isSet(showVersion)) {
+        printf("Ostinato Drone %s rev %s\n", version, revision);
+        printf("PCAP Lib: %s\n", pcap_lib_version());
+#ifdef Q_OS_WIN32
+        printf("Service npf status %s\n", pcapServiceStatus(L"npf"));
+        printf("Service npcap status %s\n", pcapServiceStatus(L"npcap"));
+#endif
+        exit(0);
+    }
+
+    if (parser.isSet(enableLogs))
+        logsDisabled_ = false;
+    if (parser.isSet(port))
+        myPort_ = parser.value(port).toInt();
+
+    args_ = parser.positionalArguments();
+
+    return int(parser.optionNames().size() + args_.size());
 }
 
 bool Params::optLogsDisabled()

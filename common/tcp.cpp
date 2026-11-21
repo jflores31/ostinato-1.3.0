@@ -118,7 +118,7 @@ AbstractProtocol::FieldFlags TcpProtocol::fieldFlags(int index) const
             break;
 
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }
@@ -463,7 +463,7 @@ QVariant TcpProtocol::fieldData(int index, FieldAttrib attrib,
             break;
         }
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }
@@ -579,7 +579,7 @@ bool TcpProtocol::setFieldData(int index, const QVariant &value,
         }
 
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }

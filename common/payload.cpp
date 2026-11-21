@@ -149,7 +149,7 @@ QVariant PayloadProtocol::fieldData(int index, FieldAttrib attrib,
                         case OstProto::Payload::e_dp_random:
                             //! \todo (HIGH) cksum is incorrect for random pattern
                             for (int i = 0; i < dataLen; i++)
-                                fv[i] =  qrand() % (0xFF + 1);
+                                fv[i] =  QRandomGenerator::global()->generate() % (0xFF + 1);
                             break;
                         default:
                             qWarning("Unhandled data pattern %d", 
@@ -206,7 +206,7 @@ bool PayloadProtocol::setFieldData(int index, const QVariant &value,
             break;
         }
         default:
-        qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+        qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
         break;
     }

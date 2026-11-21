@@ -40,13 +40,13 @@ Stream::~Stream()
 
 void Stream::loadProtocolWidgets()
 {
-    qWarning("%s: DOES NOTHING", __PRETTY_FUNCTION__);
+    qWarning("%s: DOES NOTHING", Q_FUNC_INFO);
     return;
 }
 
 void Stream::storeProtocolWidgets()
 {
-    qWarning("%s: DOES NOTHING", __PRETTY_FUNCTION__);
+    qWarning("%s: DOES NOTHING", Q_FUNC_INFO);
     return;
 }
 

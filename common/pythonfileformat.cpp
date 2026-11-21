@@ -33,8 +33,7 @@ using google::protobuf::FieldDescriptor;
 
 PythonFileFormat pythonFileFormat;
 
-extern char *version;
-extern char *revision;
+#include "version.h"
 
 PythonFileFormat::PythonFileFormat()
 {

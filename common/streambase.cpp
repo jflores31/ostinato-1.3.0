@@ -27,6 +27,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "uint128.h"
 
 #include <QDebug>
+#include <QRandomGenerator>
 
 extern ProtocolManager *OstProtocolManager;
 extern quint64 getDeviceMacAddress(int portId, int streamId, int frameIndex);
@@ -234,13 +235,18 @@ quint16    StreamBase::frameLen(int streamIndex) const
             break;
         case e_fl_random:
             //! \todo (MED) This 'random' sequence is same across iterations
-            pktLen = 64; // to avoid the 'maybe used uninitialized' warning
-            qsrand(static_cast<uint>(reinterpret_cast<quintptr>(this)));
+        {
+            // A local generator seeded per stream keeps the sequence
+            // repeatable for this stream without touching global state
+            QRandomGenerator gen(
+                    static_cast<quint32>(reinterpret_cast<quintptr>(this)));
+            quint32 r = 64;
             for (int i = 0; i <= streamIndex; i++)
-                pktLen = qrand();
-            pktLen = frameLenMin() + (pktLen %
-                (frameLenMax() - frameLenMin() + 1));
+                r = gen.generate();
+            pktLen = frameLenMin() + int(r %
+                quint32(frameLenMax() - frameLenMin() + 1));
             break;
+        }
         case e_fl_imix: {
             // 64, 594, 1518 in 7:4:1 ratio
             // sizes mixed up intentionally below
@@ -622,13 +628,13 @@ int StreamBase::findReplace(quint32 protocolNumber, int fieldIndex,
         qDebug() << "findReplace:"
                  << "stream" <<  mStreamId->id()
                  << "field" << fieldValue
-                 << "findMask" << hex << findMask.value<T>() << dec
+                 << "findMask" << Qt::hex << findMask.value<T>() << Qt::dec
                  << "findValue" << findValue.value<T>();
         if ((fieldValue & findMask.value<T>()) == findValue.value<T>()) {
             T newValue = (fieldValue & ~replaceMask.value<T>())
                         | (replaceValue.value<T>() & replaceMask.value<T>());
             qDebug() << "findReplace:"
-                     << "replaceMask" << hex << replaceMask.value<T>() << dec
+                     << "replaceMask" << Qt::hex << replaceMask.value<T>() << Qt::dec
                      << "replaceValue" << replaceValue.value<T>()
                      << "newValue" << newValue;
 

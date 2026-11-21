@@ -28,8 +28,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QMetaType>
 
 extern Params appParams;
-extern const char* version;
-extern const char* revision;
+#include "version.h"
 
 Drone::Drone(QObject *parent)
      : QObject(parent)

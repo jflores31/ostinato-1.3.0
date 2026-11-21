@@ -121,7 +121,7 @@ AbstractProtocol::FieldFlags GmpProtocol::fieldFlags(int index) const
             break;
 
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }
@@ -549,7 +549,7 @@ QVariant GmpProtocol::fieldData(int index, FieldAttrib attrib,
         }
 
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }
@@ -723,7 +723,7 @@ bool GmpProtocol::setFieldData(int index, const QVariant &value,
             break;
         }
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }

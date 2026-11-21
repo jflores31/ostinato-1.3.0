@@ -86,7 +86,7 @@ void PcapRxStats::run()
         capture_filter = appSettings->value(kInternalRxStatsFilterKey)
                             .toString();
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
     qDebug("RxStats Filter: %s", qPrintable(capture_filter));
 
     handle_ = pcap_open_live(qPrintable(device_), 65535,
@@ -172,13 +172,13 @@ _skip_filter:
                 break;
             case -1:
                 qWarning("%s: error reading packet (%d): %s",
-                        __PRETTY_FUNCTION__, ret, pcap_geterr(handle_));
+                        Q_FUNC_INFO, ret, pcap_geterr(handle_));
                 break;
             case -2:
                 qDebug("Loop/signal break or some other error");
                 break;
             default:
-                qWarning("%s: Unexpected return value %d", __PRETTY_FUNCTION__,
+                qWarning("%s: Unexpected return value %d", Q_FUNC_INFO,
                         ret);
                 stop_ = true;
         }

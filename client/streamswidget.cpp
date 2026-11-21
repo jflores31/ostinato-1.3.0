@@ -152,7 +152,7 @@ void StreamsWidget::setCurrentPortIndex(const QModelIndex &portIndex)
     // XXX: We assume portIndex corresponds to sourceModel, not proxyModel;
     // caller should ensure this
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     currentPortIndex_ = portIndex;
     plm->getStreamModel()->setCurrentPortIndex(portIndex);

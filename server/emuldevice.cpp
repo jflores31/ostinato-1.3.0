@@ -91,7 +91,7 @@ void EmulDevice::receivePacket(PacketBuffer *pktBuf)
     quint16 ethType = qFromBigEndian<quint16>(pktBuf->data());
     pktBuf->pull(2);
 
-    qDebug("%s: ethType 0x%x", __PRETTY_FUNCTION__, ethType);
+    qDebug("%s: ethType 0x%x", Q_FUNC_INFO, ethType);
 
     switch(ethType)
     {

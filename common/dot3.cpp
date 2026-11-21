@@ -145,7 +145,7 @@ QVariant Dot3Protocol::fieldData(int index, FieldAttrib attrib,
         }
 
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }
@@ -178,7 +178,7 @@ bool Dot3Protocol::setFieldData(int index, const QVariant &value,
             break;
         }
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }

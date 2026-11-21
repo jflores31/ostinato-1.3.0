@@ -41,7 +41,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 using ::google::protobuf::NewCallback;
 
 extern QMainWindow *mainWindow;
-extern char *version;
+#include "version.h"
 
 quint32 PortGroup::mPortGroupAllocId = 0;
 
@@ -1325,7 +1325,7 @@ void PortGroup::processStreamConfigList(int portIndex,
     OstProto::StreamConfigList *streamConfigList
         = static_cast<OstProto::StreamConfigList*>(controller->response());
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     Q_ASSERT(portIndex < numPorts());
 
@@ -1494,7 +1494,7 @@ void PortGroup::processDeviceGroupConfigList(int portIndex,
     DeviceGroupConfigList *devGrpCfgList =
         static_cast<OstProto::DeviceGroupConfigList*>(controller->response());
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     Q_ASSERT(portIndex < numPorts());
 

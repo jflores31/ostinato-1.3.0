@@ -122,7 +122,7 @@ AbstractProtocol::FieldFlags Ip6Protocol::fieldFlags(int index) const
             break;
 
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }
@@ -338,9 +338,9 @@ QVariant Ip6Protocol::fieldData(int index, FieldAttrib attrib,
                         host = ((src & ~mask) - u) & ~mask;
                     } 
                     else if (data.src_addr_mode()==OstProto::Ip6::kRandomHost) {
-                        // XXX: qrand is int (32bit) not 64bit, some stdlib
-                        // implementations have RAND_MAX as low as 0x7FFF
-                        host = UInt128(qrand(), qrand()) & ~mask;
+                        host = UInt128(QRandomGenerator::global()->generate64(),
+                                       QRandomGenerator::global()->generate64())
+                                & ~mask;
                     }
                     src = prefix | host;
                     break;
@@ -401,9 +401,9 @@ QVariant Ip6Protocol::fieldData(int index, FieldAttrib attrib,
                         host = ((dst & ~mask) - u) & ~mask;
                     } 
                     else if (data.dst_addr_mode()==OstProto::Ip6::kRandomHost) {
-                        // XXX: qrand is int (32bit) not 64bit, some stdlib
-                        // implementations have RAND_MAX as low as 0x7FFF
-                        host = UInt128(qrand(), qrand()) & ~mask;
+                        host = UInt128(QRandomGenerator::global()->generate64(),
+                                       QRandomGenerator::global()->generate64())
+                                & ~mask;
                     }
                     dst = prefix | host;
                     break;
@@ -542,7 +542,7 @@ QVariant Ip6Protocol::fieldData(int index, FieldAttrib attrib,
             break;
         }
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }
@@ -745,7 +745,7 @@ bool Ip6Protocol::setFieldData(int index, const QVariant &value,
         }
 
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }

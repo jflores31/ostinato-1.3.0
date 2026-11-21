@@ -201,7 +201,7 @@ void Device::resolveNeighbor(PacketBuffer *pktBuf)
     quint16 ethType = qFromBigEndian<quint16>(pktBuf->data());
     pktBuf->pull(2);
 
-    qDebug("%s: ethType 0x%x", __PRETTY_FUNCTION__, ethType);
+    qDebug("%s: ethType 0x%x", Q_FUNC_INFO, ethType);
 
     switch(ethType)
     {
@@ -242,7 +242,7 @@ bool Device::isOrigin(const PacketBuffer *pktBuf)
     const uchar *pktData = pktBuf->data();
     quint16 ethType = qFromBigEndian<quint16>(pktData);
 
-    qDebug("%s: ethType 0x%x", __PRETTY_FUNCTION__, ethType);
+    qDebug("%s: ethType 0x%x", Q_FUNC_INFO, ethType);
     pktData += 2;
 
     // We know only about IP packets - adjust for ethType length (2 bytes)
@@ -286,7 +286,7 @@ quint64 Device::neighborMac(const PacketBuffer *pktBuf)
     const uchar *pktData = pktBuf->data();
     quint16 ethType = qFromBigEndian<quint16>(pktData);
 
-    qDebug("%s: ethType 0x%x", __PRETTY_FUNCTION__, ethType);
+    qDebug("%s: ethType 0x%x", Q_FUNC_INFO, ethType);
     pktData += 2;
 
     // We know only about IP packets

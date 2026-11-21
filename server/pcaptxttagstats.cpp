@@ -46,7 +46,7 @@ void PcapTxTtagStats::run()
             .arg(SignProtocol::magic(), 0, BASE_HEX)
             .arg(SignProtocol::kTypeLenTtag, 0, BASE_HEX);
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
     qDebug("pcap-filter: %s", qPrintable(capture_filter));
 
     handle_ = pcap_open_live(qPrintable(device_), 65535,
@@ -123,15 +123,15 @@ _skip_filter:
                 break;
             case -1:
                 qWarning("%s: error reading packet (%d): %s",
-                        __PRETTY_FUNCTION__, ret, pcap_geterr(handle_));
+                        Q_FUNC_INFO, ret, pcap_geterr(handle_));
                 break;
             case -2:
                 qDebug("%s: Loop/signal break or some other error",
-                        __PRETTY_FUNCTION__);
+                        Q_FUNC_INFO);
                 break;
             default:
                 qWarning("%s: Unexpected return value %d",
-                        __PRETTY_FUNCTION__, ret);
+                        Q_FUNC_INFO, ret);
                 stop_ = true;
         }
 

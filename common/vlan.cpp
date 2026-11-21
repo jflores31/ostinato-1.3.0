@@ -260,7 +260,7 @@ bool VlanProtocol::setFieldData(int index, const QVariant &value,
             break;
         }
         default:
-            qFatal("%s: unimplemented case %d in switch", __PRETTY_FUNCTION__,
+            qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
             break;
     }

@@ -32,8 +32,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <signal.h>
 
 extern ProtocolManager *OstProtocolManager;
-extern char *version;
-extern char *revision;
+#include "version.h"
 
 Drone *drone;
 QSettings *appSettings;

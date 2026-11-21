@@ -55,8 +55,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <ntstatus.h>
 #endif
 
-extern const char* version;
-extern const char* revision;
+#include "version.h"
 
 // Increment when adding/removing QDockWidgets to force layout reset on upgrade
 static const int kMainWindowLayoutVersion = 3;

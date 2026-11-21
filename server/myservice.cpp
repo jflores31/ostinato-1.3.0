@@ -43,7 +43,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 
 extern Drone *drone;
-extern char *version;
+#include "version.h"
 
 MyService::MyService()
 {
@@ -74,7 +74,7 @@ void MyService::getPortIdList(::google::protobuf::RpcController* /*controller*/,
     ::OstProto::PortIdList* response,
     ::google::protobuf::Closure* done)
 {
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     // No locks are needed here because the list does not change
     // and neither does the port_id
@@ -95,7 +95,7 @@ void MyService::getPortConfig(::google::protobuf::RpcController* /*controller*/,
     ::OstProto::PortConfigList* response,
     ::google::protobuf::Closure* done)
 {
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     for (int i = 0; i < request->port_id_size(); i++)
     {
@@ -128,7 +128,7 @@ void MyService::modifyPort(::google::protobuf::RpcController* /*controller*/,
     // notification needs to be on heap because signal/slot is across threads!
     OstProto::Notification *notif = new OstProto::Notification;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     for (int i = 0; i < request->port_size(); i++)
     {
@@ -183,7 +183,7 @@ void MyService::getStreamIdList(::google::protobuf::RpcController* controller,
 {
     int portId;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->id();
     if ((portId < 0) || (portId >= portInfo.size()))
@@ -216,7 +216,7 @@ void MyService::getStreamConfig(::google::protobuf::RpcController* controller,
 {
     int portId;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->port_id().id();
     if ((portId < 0) || (portId >= portInfo.size()))
@@ -256,7 +256,7 @@ void MyService::addStream(::google::protobuf::RpcController* controller,
     QString notes;
     int portId;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->port_id().id();
     if ((portId < 0) || (portId >= portInfo.size()))
@@ -320,7 +320,7 @@ void MyService::deleteStream(::google::protobuf::RpcController* controller,
     QString notes;
     int portId;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->port_id().id();
     if ((portId < 0) || (portId >= portInfo.size()))
@@ -369,7 +369,7 @@ void MyService::modifyStream(::google::protobuf::RpcController* controller,
     QString notes;
     int    portId;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->port_id().id();
     if ((portId < 0) || (portId >= portInfo.size()))
@@ -424,7 +424,7 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
     bool error = false;
     QString notes;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     // XXX: stream stats uses port tx duration to calculate per stream
     // rates; tx duration is for the last tx run only - so stream stats
@@ -485,7 +485,7 @@ void MyService::stopTransmit(::google::protobuf::RpcController* /*controller*/,
     bool error = false;
     QString notes;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     for (int i = 0; i < request->port_id_size(); i++)
     {
@@ -521,7 +521,7 @@ void MyService::startCapture(::google::protobuf::RpcController* /*controller*/,
     bool error = false;
     QString notes;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     for (int i = 0; i < request->port_id_size(); i++)
     {
@@ -557,7 +557,7 @@ void MyService::stopCapture(::google::protobuf::RpcController* /*controller*/,
     bool error = false;
     QString notes;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
     for (int i=0; i < request->port_id_size(); i++)
     {
         int portId;
@@ -591,7 +591,7 @@ void MyService::getCaptureBuffer(::google::protobuf::RpcController* controller,
 {
     int portId;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->id();
     if ((portId < 0) || (portId >= portInfo.size()))
@@ -618,7 +618,7 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
     ::OstProto::PortStatsList* response,
     ::google::protobuf::Closure* done)
 {
-    //qDebug("In %s", __PRETTY_FUNCTION__);
+    //qDebug("In %s", Q_FUNC_INFO);
 
     for (int i = 0; i < request->port_id_size(); i++)
     {
@@ -675,7 +675,7 @@ void MyService::clearStats(::google::protobuf::RpcController* /*controller*/,
     bool error = false;
     QString notes;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     for (int i = 0; i < request->port_id_size(); i++)
     {
@@ -709,7 +709,7 @@ void MyService::getStreamStats(
     ::OstProto::StreamStatsList* response,
     ::google::protobuf::Closure* done)
 {
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     for (int i = 0; i < request->port_id_list().port_id_size(); i++)
     {
@@ -741,7 +741,7 @@ void MyService::clearStreamStats(
     bool error = false;
     QString notes;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     for (int i = 0; i < request->port_id_list().port_id_size(); i++)
     {
@@ -783,7 +783,7 @@ void MyService::checkVersion(::google::protobuf::RpcController* controller,
     QString clientVersion;
     QStringList my, client;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     my = myVersion.split('.');
 
@@ -828,7 +828,7 @@ void MyService::build(::google::protobuf::RpcController* controller,
     int    portId;
     int    frameError = 0;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->port_id().id();
     if ((portId < 0) || (portId >= portInfo.size()))
@@ -883,7 +883,7 @@ void MyService::getDeviceGroupIdList(
     DeviceManager *devMgr;
     int portId;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->id();
     if ((portId < 0) || (portId >= portInfo.size()))
@@ -920,7 +920,7 @@ void MyService::getDeviceGroupConfig(
     DeviceManager *devMgr;
     int portId;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->port_id().id();
     if ((portId < 0) || (portId >= portInfo.size()))
@@ -962,7 +962,7 @@ void MyService::addDeviceGroup(
     DeviceManager *devMgr;
     int portId;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->port_id().id();
     if ((portId < 0) || (portId >= portInfo.size()))
@@ -1026,7 +1026,7 @@ void MyService::deleteDeviceGroup(
     DeviceManager *devMgr;
     int portId;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->port_id().id();
     if ((portId < 0) || (portId >= portInfo.size()))
@@ -1080,7 +1080,7 @@ void MyService::modifyDeviceGroup(
     DeviceManager *devMgr;
     int portId;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->port_id().id();
     if ((portId < 0) || (portId >= portInfo.size()))
@@ -1132,7 +1132,7 @@ void MyService::getDeviceList(
     DeviceManager *devMgr;
     int portId;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->id();
     if ((portId < 0) || (portId >= portInfo.size()))
@@ -1163,7 +1163,7 @@ void MyService::resolveDeviceNeighbors(
     bool error = false;
     QString notes;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     for (int i = 0; i < request->port_id_size(); i++)
     {
@@ -1204,7 +1204,7 @@ void MyService::clearDeviceNeighbors(
     bool error = false;
     QString notes;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     for (int i = 0; i < request->port_id_size(); i++)
     {
@@ -1241,7 +1241,7 @@ void MyService::getDeviceNeighbors(
     DeviceManager *devMgr;
     int portId;
 
-    qDebug("In %s", __PRETTY_FUNCTION__);
+    qDebug("In %s", Q_FUNC_INFO);
 
     portId = request->id();
     if ((portId < 0) || (portId >= portInfo.size()))
