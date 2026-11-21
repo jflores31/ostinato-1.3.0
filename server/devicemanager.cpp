@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
 #include "devicemanager.h"
+#include <algorithm>
 
 #include "abstractport.h"
 #include "emuldevice.h"
@@ -125,7 +126,10 @@ const OstProto::DeviceGroup* DeviceManager::deviceGroupAtIndex(int index)
     }
 
     // Sort List by 'id', get the id at 'index' and then corresponding devGrp
-    return deviceGroupList_.value(deviceGroupList_.uniqueKeys().value(index));
+    // (QHash iteration order is not sorted and differs between Qt versions)
+    QList<uint> ids = deviceGroupList_.keys();
+    std::sort(ids.begin(), ids.end());
+    return deviceGroupList_.value(ids.value(index));
 }
 
 const OstProto::DeviceGroup* DeviceManager::deviceGroup(uint deviceGroupId)

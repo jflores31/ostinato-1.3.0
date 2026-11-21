@@ -19,3 +19,13 @@ ost_add_test(tst_params
 ost_add_test(tst_userscript
     SOURCES linkstubs.cpp
     LIBS ostproto ostversion)
+
+# Drone's Params (same class name as the client's, separate executable)
+ost_add_test(tst_droneparams
+    SOURCES
+        ${PROJECT_SOURCE_DIR}/server/params.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcapextra.cpp
+        ${PROJECT_SOURCE_DIR}/server/turbo.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostversion npcap Qt6::Core)
+target_compile_definitions(tst_droneparams PRIVATE WIN32_LEAN_AND_MEAN)

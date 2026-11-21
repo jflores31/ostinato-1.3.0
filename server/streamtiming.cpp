@@ -172,7 +172,11 @@ int StreamTiming::deleteStaleRecords()
     // as the values are comparable
     int count = 0;
     struct timespec now;
+#ifdef Q_OS_WIN32
+    timespec_get(&now, TIME_UTC);
+#else
     clock_gettime(CLOCK_REALTIME, &now);
+#endif
 
     // XXX: processRecords() iterates and deletes all rx records irrespective
     // of whether it found a matching tx record. So for garbage collection we

@@ -29,6 +29,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QTimer>
 
 #include <time.h>
+#ifdef Q_OS_WIN32
+#include <winsock2.h> // struct timeval
+#endif
 
 class StreamTiming : public QObject
 {
@@ -123,7 +126,7 @@ bool StreamTiming::recordTxTime(uint portId, uint guid, uint ttagId,
         const struct timespec &timestamp)
 {
     TxRxKey key = makeKey(guid, ttagId);
-    TtagData value = { .timeStamp = timestamp, .portId = portId};
+    TtagData value = { timestamp, portId };
 
     timingDebug("[%d TX] %ld:%ld ttag %u guid %u", portId,
             timestamp.tv_sec, long(timestamp.tv_nsec), ttagId, guid);
@@ -139,7 +142,7 @@ bool StreamTiming::recordRxTime(uint portId, uint guid, uint ttagId,
         const struct timespec &timestamp)
 {
     TxRxKey key = makeKey(guid, ttagId);
-    TtagData value = { .timeStamp = timestamp, .portId = portId};
+    TtagData value = { timestamp, portId };
 
     timingDebug("[%d RX] %ld:%ld ttag %u guid %u", portId,
             timestamp.tv_sec, long(timestamp.tv_nsec), ttagId, guid);
@@ -177,7 +180,7 @@ inline
 bool StreamTiming::recordTxTime(uint portId, uint *ttagList, int count,
         const struct timespec &timestamp)
 {
-    TtagData value = { .timeStamp = timestamp, .portId = portId};
+    TtagData value = { timestamp, portId };
     QMutexLocker locker(&txHashLock_);
 
     for (int i = 0; i < count; i++) {

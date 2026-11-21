@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
 #include "portswindow.h"
+#include <QRegularExpression>
 
 #include "applymsg.h"
 #include "deviceswidget.h"
@@ -294,14 +295,14 @@ void PortsWindow::showMyReservedPortsOnly(bool enabled)
 
     if (enabled) {
         QString rx = "Port Group|\\["
-                    + QRegExp::escape(appSettings->value(kUserKey, 
+                    + QRegularExpression::escape(appSettings->value(kUserKey, 
                                             kUserDefaultValue).toString())
                     + "\\]";
         qDebug("%s: regexp: <%s>", __FUNCTION__, qPrintable(rx));
-        proxyPortModel->setFilterRegExp(QRegExp(rx));
+        proxyPortModel->setFilterRegularExpression(QRegularExpression(rx));
     }
     else
-        proxyPortModel->setFilterRegExp(QRegExp(""));
+        proxyPortModel->setFilterRegularExpression(QRegularExpression(""));
 }
 
 void PortsWindow::when_portView_currentChanged(const QModelIndex& currentIndex,

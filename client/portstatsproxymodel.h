@@ -32,7 +32,7 @@ public:
                         QObject *parent = 0)
         : QSortFilterProxyModel(parent), hiddenRows_(hiddenRows)
     {
-        setFilterRegExp(QRegExp(".*"));
+        setFilterRegularExpression(QRegularExpression(".*"));
     }
 
 protected:
@@ -42,7 +42,8 @@ protected:
         QModelIndex index = sourceModel()->index(0, sourceColumn, sourceParent);
         QString user = sourceModel()->data(index).toString();
 
-        return filterRegExp().exactMatch(user) ? true : false;
+        return QRegularExpression(QRegularExpression::anchoredPattern(
+                filterRegularExpression().pattern())).match(user).hasMatch();
     }
     bool filterAcceptsRow(int sourceRow, 
                           const QModelIndex &/*sourceParent*/) const

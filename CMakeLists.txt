@@ -24,6 +24,8 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
 endif()
 add_subdirectory(rpc)
 add_subdirectory(common)
+add_subdirectory(client)
+add_subdirectory(server)
 
 enable_testing()
 add_subdirectory(tests)

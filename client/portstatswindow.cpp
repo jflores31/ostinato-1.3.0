@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 
 #include "portstatswindow.h"
+#include <QRegularExpression>
 
 #include "icononlydelegate.h"
 #include "portstatsfilterdialog.h"
@@ -119,10 +120,10 @@ void PortStatsWindow::showMyReservedPortsOnly(bool enabled)
 
     if (enabled) {
         QString rx(appSettings->value(kUserKey, kUserDefaultValue).toString());
-        proxyStatsModel->setFilterRegExp(QRegExp::escape(rx));
+        proxyStatsModel->setFilterRegularExpression(QRegularExpression::escape(rx));
     }
     else
-        proxyStatsModel->setFilterRegExp(QRegExp(".*")); // match all
+        proxyStatsModel->setFilterRegularExpression(QRegularExpression(".*")); // match all
 }
 
 /* ------------- SLOTS (private) -------------- */

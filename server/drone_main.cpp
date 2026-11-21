@@ -31,8 +31,37 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <signal.h>
 
+#ifdef Q_OS_WIN32
+#include <windows.h>
+#endif
+
 extern ProtocolManager *OstProtocolManager;
 #include "version.h"
+
+#ifdef Q_OS_WIN32
+// wpcap.dll and Packet.dll are delay-loaded (see server/CMakeLists.txt).
+// Point the DLL search at %SystemRoot%\System32\Npcap before the first pcap
+// call, so stale WinPcap copies in System32 are never picked up.
+static void useNpcapDllDirectory()
+{
+    wchar_t dir[MAX_PATH];
+    UINT len = GetSystemDirectoryW(dir, MAX_PATH);
+    if ((len == 0) || (len >= MAX_PATH - 8)
+            || (wcscat_s(dir, MAX_PATH, L"\\Npcap") != 0)
+            || !SetDllDirectoryW(dir))
+        fprintf(stderr, "Warning: unable to add the Npcap DLL directory\n");
+}
+
+static void logLoadedPcapDll()
+{
+    wchar_t path[MAX_PATH];
+    HMODULE wpcap = GetModuleHandleW(L"wpcap.dll");
+    if (wpcap && GetModuleFileNameW(wpcap, path, MAX_PATH))
+        qDebug("PCAP DLL: %ls", path);
+    else
+        qDebug("PCAP DLL: not loaded");
+}
+#endif
 
 Drone *drone;
 QSettings *appSettings;
@@ -51,6 +80,11 @@ void cleanup(int /*signum*/)
 int main(int argc, char *argv[])
 {
     int exitCode = 0;
+
+#ifdef Q_OS_WIN32
+    useNpcapDllDirectory(); // before any pcap call, including '-v'
+#endif
+
     QCoreApplication app(argc, argv);
 
     app.setApplicationName("Drone");
@@ -100,6 +134,9 @@ int main(int argc, char *argv[])
 
     qDebug("Version: %s", version);
     qDebug("Revision: %s", revision);
+#ifdef Q_OS_WIN32
+    logLoadedPcapDll();
+#endif
 
 #ifdef Q_OS_UNIX
     struct sigaction sa;

@@ -37,7 +37,8 @@ protected:
     {
         QString title = sourceModel()->headerData(sourceColumn, Qt::Horizontal)
                                             .toString();
-        return filterRegExp().exactMatch(title) ? true : false;
+        return QRegularExpression(QRegularExpression::anchoredPattern(
+                filterRegularExpression().pattern())).match(title).hasMatch();
     }
     bool filterAcceptsRow(int /*sourceRow*/,
                           const QModelIndex &/*sourceParent*/) const
