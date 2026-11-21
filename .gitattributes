@@ -1,0 +1,12 @@
+# Keep LF in the working tree on every platform (sources came from Linux/MXE)
+* text=auto eol=lf
+
+# Binary assets
+*.png binary
+*.ico binary
+*.icns binary
+*.gif binary
+*.rcc binary
+*.ttf binary
+*.otf binary
+*.pcap binary
