@@ -144,9 +144,9 @@ bool PdmlReader::isDontCareProto()
 {
     Q_ASSERT(isStartElement() && name() == "proto");
 
-    QStringRef protoName = attributes().value("name");
+    QStringView protoName = attributes().value("name");
 
-    if (protoName.isEmpty() || (protoName == "expert"))
+    if (protoName.isEmpty() || (protoName == QLatin1String("expert")))
         return true;
 
     return false;

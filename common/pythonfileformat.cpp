@@ -62,7 +62,7 @@ bool PythonFileFormat::save(const OstProto::StreamConfigList streams,
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
         goto _open_fail;
 
-    out.setCodec("UTF-8");
+    out.setEncoding(QStringConverter::Utf8);
 
     // import standard modules
     emit status("Writing imports ...");

@@ -21,7 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define _MAC_EDIT_H
 
 #include <QLineEdit>
-#include <QRegExpValidator>
+#include <QRegularExpressionValidator>
 
 class MacEdit: public QLineEdit
 {
@@ -41,14 +41,14 @@ inline MacEdit::MacEdit(QWidget *parent)
     // Accept any common MAC format:
     //   AA:BB:CC:DD:EE:FF  AA-BB-CC-DD-EE-FF  AA.BB.CC.DD.EE.FF
     //   AABB.CCDD.EEFF (Cisco)  AA BB CC DD EE FF  AABBCCDDEEFF
-    QRegExp reMac("[0-9a-fA-F:.\\- ]{0,17}");
-    setValidator(new QRegExpValidator(reMac, this));
+    QRegularExpression reMac("[0-9a-fA-F:.\\- ]{0,17}");
+    setValidator(new QRegularExpressionValidator(reMac, this));
 }
 
 inline quint64 MacEdit::value()
 {
     // Strip separators, parse raw 12-char hex string
-    QString hex = text().remove(QRegExp("[^0-9a-fA-F]")).left(12);
+    QString hex = text().remove(QRegularExpression("[^0-9a-fA-F]")).left(12);
     while (hex.length() < 12)
         hex.append("0");
 
@@ -62,7 +62,7 @@ inline quint64 MacEdit::value()
 inline void MacEdit::setValue(quint64 val)
 {
     setText(QString("%1").arg(val, 6*2, 16, QChar('0'))
-        .replace(QRegExp("([0-9a-fA-F]{2}\\B)"), "\\1:").toUpper());
+        .replace(QRegularExpression("([0-9a-fA-F]{2}\\B)"), "\\1:").toUpper());
 }
 
 inline void MacEdit::focusOutEvent(QFocusEvent *e)

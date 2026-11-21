@@ -22,6 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QValidator>
 #include <QHostAddress>
+#include <QRegularExpression>
 
 class IPv6AddressValidator : public QValidator
 {
@@ -29,7 +30,7 @@ public:
     IPv6AddressValidator(QObject *parent = 0)
         : QValidator(parent) 
     {
-        _ip6ValidChars.setPattern("[0-9a-fA-F]{0,4}(:[0-9a-fA-F]{0,4}){0,7}");
+        _ip6ValidChars.setPattern(QRegularExpression::anchoredPattern("[0-9a-fA-F]{0,4}(:[0-9a-fA-F]{0,4}){0,7}"));
     }
     ~IPv6AddressValidator() {}
 
@@ -43,7 +44,7 @@ public:
         if (addr.protocol() == QAbstractSocket::IPv6Protocol)
             state = Acceptable;
         else
-            if (_ip6ValidChars.exactMatch(input))
+            if (_ip6ValidChars.match(input).hasMatch())
                 state = Intermediate;
             else
                 state = Invalid;
@@ -69,7 +70,7 @@ public:
         input = addr.toString();
     }
 private:
-    QRegExp _ip6ValidChars;
+    QRegularExpression _ip6ValidChars;
 };
 
 #endif
