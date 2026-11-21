@@ -19,6 +19,19 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "userscript.h"
 
+#include <QStringList>
+
+namespace {
+
+// QtScript returned an invalid value for properties that were never set;
+// QJSEngine returns undefined instead
+bool isUnset(const QJSValue &value)
+{
+    return value.isUndefined() || value.isNull();
+}
+
+} // namespace
+
 //
 // -------------------- UserScriptProtocol --------------------
 //
@@ -30,10 +43,13 @@ UserScriptProtocol::UserScriptProtocol(StreamBase *stream, AbstractProtocol *par
     isScriptValid_ = false;
     errorLineNumber_ = 0;
 
+    // userProtocol_ is a member, not heap allocated - keep C++ ownership so
+    // that the JS garbage collector never tries to delete it
+    QJSEngine::setObjectOwnership(&userProtocol_, QJSEngine::CppOwnership);
     userProtocolScriptValue_ = engine_.newQObject(&userProtocol_);
     engine_.globalObject().setProperty("protocol", userProtocolScriptValue_);
 
-    QScriptValue meta = engine_.newQMetaObject(userProtocol_.metaObject());
+    QJSValue meta = engine_.newQMetaObject(&UserProtocol::staticMetaObject);
     engine_.globalObject().setProperty("Protocol", meta);
 }
 
@@ -79,26 +95,24 @@ QString UserScriptProtocol::shortName() const
 
 quint32 UserScriptProtocol::protocolId(ProtocolIdType type) const
 {
-    QScriptValue userFunction;
-    QScriptValue userValue;
+    QJSValue userFunction;
+    QJSValue userValue;
 
     if (!isScriptValid_)
         goto _do_default;
 
     userFunction = userProtocolScriptValue_.property("protocolId");
 
-    if (!userFunction.isValid())
+    if (isUnset(userFunction))
         goto _do_default;
 
-    Q_ASSERT(userFunction.isFunction());
+    Q_ASSERT(userFunction.isCallable());
 
-    userValue = userFunction.call(QScriptValue(),
-        QScriptValueList() << QScriptValue(&engine_, type));
+    userValue = userFunction.call(QJSValueList() << QJSValue(int(type)));
 
-    Q_ASSERT(userValue.isValid());
     Q_ASSERT(userValue.isNumber());
 
-    return userValue.toUInt32();
+    return userValue.toUInt();
 
 _do_default:
     return AbstractProtocol::protocolId(type);
@@ -118,7 +132,7 @@ QVariant UserScriptProtocol::fieldData(int index, FieldAttrib attrib,
 
         switch(attrib)
         {
-        case FieldName:            
+        case FieldName:
             return QString("UserProtocol");
 
         case FieldValue:
@@ -130,26 +144,20 @@ QVariant UserScriptProtocol::fieldData(int index, FieldAttrib attrib,
             if (!isScriptValid_)
                 return QByteArray();
 
-            QScriptValue userFunction = userProtocolScriptValue_.property(
+            QJSValue userFunction = userProtocolScriptValue_.property(
                     "protocolFrameValue");
 
-            Q_ASSERT(userFunction.isValid());
-            Q_ASSERT(userFunction.isFunction());
+            Q_ASSERT(userFunction.isCallable());
 
-            QScriptValue userValue = userFunction.call(QScriptValue(),
-                QScriptValueList() << QScriptValue(&engine_, streamIndex));
+            QJSValue userValue = userFunction.call(
+                    QJSValueList() << QJSValue(streamIndex));
 
-            Q_ASSERT(userValue.isValid());
             Q_ASSERT(userValue.isArray());
 
-            QByteArray fv;
-            QList<int> pktBuf;
-               
-            qScriptValueToSequence(userValue, pktBuf); 
-
-            fv.resize(pktBuf.size());
-            for (int i = 0; i < pktBuf.size(); i++)
-                fv[i] = pktBuf.at(i) & 0xFF;
+            const int length = userValue.property("length").toInt();
+            QByteArray fv(length, '\0');
+            for (int i = 0; i < length; i++)
+                fv[i] = char(userValue.property(quint32(i)).toInt() & 0xFF);
 
             return fv;
         }
@@ -167,7 +175,7 @@ QVariant UserScriptProtocol::fieldData(int index, FieldAttrib attrib,
     return AbstractProtocol::fieldData(index, attrib, streamIndex);
 }
 
-bool UserScriptProtocol::setFieldData(int index, const QVariant &value, 
+bool UserScriptProtocol::setFieldData(int index, const QVariant &value,
         FieldAttrib attrib)
 {
     bool isOk = false;
@@ -198,18 +206,17 @@ int UserScriptProtocol::protocolFrameSize(int streamIndex) const
     if (!isScriptValid_)
         return 0;
 
-    QScriptValue userFunction = userProtocolScriptValue_.property(
+    QJSValue userFunction = userProtocolScriptValue_.property(
             "protocolFrameSize");
 
-    Q_ASSERT(userFunction.isValid());
-    Q_ASSERT(userFunction.isFunction());
+    Q_ASSERT(userFunction.isCallable());
 
-    QScriptValue userValue = userFunction.call(QScriptValue(), 
-            QScriptValueList() << QScriptValue(&engine_, streamIndex));
+    QJSValue userValue = userFunction.call(
+            QJSValueList() << QJSValue(streamIndex));
 
     Q_ASSERT(userValue.isNumber());
 
-    return userValue.toInt32();
+    return userValue.toInt();
 }
 
 bool UserScriptProtocol::isProtocolFrameSizeVariable() const
@@ -227,33 +234,31 @@ int UserScriptProtocol::protocolFrameVariableCount() const
 quint32 UserScriptProtocol::protocolFrameCksum(int streamIndex,
         CksumType cksumType, CksumFlags cksumFlags) const
 {
-    QScriptValue userFunction;
-    QScriptValue userValue;
+    QJSValue userFunction;
+    QJSValue userValue;
 
     if (!isScriptValid_)
         goto _do_default;
 
     userFunction = userProtocolScriptValue_.property("protocolFrameCksum");
 
-    qDebug("userscript protoFrameCksum(): isValid:%d/isFunc:%d",
-        userFunction.isValid(), userFunction.isFunction());
+    qDebug("userscript protoFrameCksum(): isUnset:%d/isFunc:%d",
+        isUnset(userFunction), userFunction.isCallable());
 
-    if (!userFunction.isValid())
+    if (isUnset(userFunction))
         goto _do_default;
 
-    Q_ASSERT(userFunction.isFunction());
+    Q_ASSERT(userFunction.isCallable());
 
     userValue = userFunction.call(
-                    QScriptValue(),
-                    QScriptValueList()
-                        << QScriptValue(&engine_, streamIndex)
-                        << QScriptValue(&engine_, cksumType)
-                        << QScriptValue(&engine_, cksumFlags));
+                    QJSValueList()
+                        << QJSValue(streamIndex)
+                        << QJSValue(int(cksumType))
+                        << QJSValue(int(cksumFlags.toInt())));
 
-    Q_ASSERT(userValue.isValid());
     Q_ASSERT(userValue.isNumber());
 
-    return userValue.toUInt32();
+    return userValue.toUInt();
 
 _do_default:
     return AbstractProtocol::protocolFrameCksum(
@@ -262,51 +267,55 @@ _do_default:
 
 void UserScriptProtocol::evaluateUserScript() const
 {
-    QScriptValue    userFunction;
-    QScriptValue    userValue;
+    QJSValue        userFunction;
+    QJSValue        userValue;
     QString         property;
+    QStringList     exceptionStackTrace;
 
     isScriptValid_ = false;
     errorLineNumber_ = userScriptLineCount();
 
     // Reset all properties including the dynamic ones
     userProtocol_.reset();
-    userProtocolScriptValue_.setProperty("protocolFrameValue", QScriptValue());
-    userProtocolScriptValue_.setProperty("protocolFrameSize", QScriptValue());
-    userProtocolScriptValue_.setProperty("protocolFrameCksum", QScriptValue());
-    userProtocolScriptValue_.setProperty("protocolId", QScriptValue());
+    userProtocolScriptValue_.setProperty("protocolFrameValue", QJSValue());
+    userProtocolScriptValue_.setProperty("protocolFrameSize", QJSValue());
+    userProtocolScriptValue_.setProperty("protocolFrameCksum", QJSValue());
+    userProtocolScriptValue_.setProperty("protocolId", QJSValue());
 
-    engine_.evaluate(fieldData(userScript_program, FieldValue).toString());
-    if (engine_.hasUncaughtException())
+    // On an uncaught exception, evaluate() and call() return the thrown
+    // value (an Error object for syntax and runtime errors)
+    userValue = engine_.evaluate(
+            fieldData(userScript_program, FieldValue).toString(),
+            QString(), 1, &exceptionStackTrace);
+    if (userValue.isError() || !exceptionStackTrace.isEmpty())
         goto _error_exception;
 
     // Validate protocolFrameValue()
     property = QString("protocolFrameValue");
     userFunction = userProtocolScriptValue_.property(property);
 
-    qDebug("userscript property %s: isValid:%d/isFunc:%d", 
+    qDebug("userscript property %s: isUnset:%d/isFunc:%d",
             qPrintable(property),
-            userFunction.isValid(), userFunction.isFunction());
+            isUnset(userFunction), userFunction.isCallable());
 
-    if (!userFunction.isValid())
+    if (isUnset(userFunction))
     {
         errorText_ = property + QString(" not set");
         goto _error_exit;
     }
 
-    if (!userFunction.isFunction())
+    if (!userFunction.isCallable())
     {
         errorText_ = property + QString(" is not a function");
         goto _error_exit;
     }
 
     userValue = userFunction.call();
-    if (engine_.hasUncaughtException())
+    if (userValue.isError())
         goto _error_exception;
 
-    qDebug("userscript property %s return value: isValid:%d/isArray:%d",
-            qPrintable(property),
-            userValue.isValid(), userValue.isArray());
+    qDebug("userscript property %s return value: isArray:%d",
+            qPrintable(property), userValue.isArray());
 
     if (!userValue.isArray())
     {
@@ -318,29 +327,28 @@ void UserScriptProtocol::evaluateUserScript() const
     property = QString("protocolFrameSize");
     userFunction = userProtocolScriptValue_.property(property);
 
-    qDebug("userscript property %s: isValid:%d/isFunc:%d", 
+    qDebug("userscript property %s: isUnset:%d/isFunc:%d",
             qPrintable(property),
-            userFunction.isValid(), userFunction.isFunction());
+            isUnset(userFunction), userFunction.isCallable());
 
-    if (!userFunction.isValid())
+    if (isUnset(userFunction))
     {
         errorText_ = property + QString(" not set");
         goto _error_exit;
     }
 
-    if (!userFunction.isFunction())
+    if (!userFunction.isCallable())
     {
         errorText_ = property + QString(" is not a function");
         goto _error_exit;
     }
 
     userValue = userFunction.call();
-    if (engine_.hasUncaughtException())
+    if (userValue.isError())
         goto _error_exception;
 
-    qDebug("userscript property %s return value: isValid:%d/isNumber:%d",
-            qPrintable(property),
-            userValue.isValid(), userValue.isNumber());
+    qDebug("userscript property %s return value: isNumber:%d",
+            qPrintable(property), userValue.isNumber());
 
     if (!userValue.isNumber())
     {
@@ -352,26 +360,25 @@ void UserScriptProtocol::evaluateUserScript() const
     property = QString("protocolFrameCksum");
     userFunction = userProtocolScriptValue_.property(property);
 
-    qDebug("userscript property %s: isValid:%d/isFunc:%d", 
+    qDebug("userscript property %s: isUnset:%d/isFunc:%d",
             qPrintable(property),
-            userFunction.isValid(), userFunction.isFunction());
+            isUnset(userFunction), userFunction.isCallable());
 
-    if (!userFunction.isValid())
+    if (isUnset(userFunction))
         goto _skip_cksum;
 
-    if (!userFunction.isFunction())
+    if (!userFunction.isCallable())
     {
         errorText_ = property + QString(" is not a function");
         goto _error_exit;
     }
 
     userValue = userFunction.call();
-    if (engine_.hasUncaughtException())
+    if (userValue.isError())
         goto _error_exception;
 
-    qDebug("userscript property %s return value: isValid:%d/isNumber:%d",
-            qPrintable(property),
-            userValue.isValid(), userValue.isNumber());
+    qDebug("userscript property %s return value: isNumber:%d",
+            qPrintable(property), userValue.isNumber());
 
     if (!userValue.isNumber())
     {
@@ -385,26 +392,25 @@ _skip_cksum:
     property = QString("protocolId");
     userFunction = userProtocolScriptValue_.property(property);
 
-    qDebug("userscript property %s: isValid:%d/isFunc:%d", 
+    qDebug("userscript property %s: isUnset:%d/isFunc:%d",
             qPrintable(property),
-            userFunction.isValid(), userFunction.isFunction());
+            isUnset(userFunction), userFunction.isCallable());
 
-    if (!userFunction.isValid())
+    if (isUnset(userFunction))
         goto _skip_protocol_id;
 
-    if (!userFunction.isFunction())
+    if (!userFunction.isCallable())
     {
         errorText_ = property + QString(" is not a function");
         goto _error_exit;
     }
 
     userValue = userFunction.call();
-    if (engine_.hasUncaughtException())
+    if (userValue.isError())
         goto _error_exception;
 
-    qDebug("userscript property %s return value: isValid:%d/isNumber:%d",
-            qPrintable(property),
-            userValue.isValid(), userValue.isNumber());
+    qDebug("userscript property %s return value: isNumber:%d",
+            qPrintable(property), userValue.isNumber());
 
     if (!userValue.isNumber())
     {
@@ -419,8 +425,9 @@ _skip_protocol_id:
     return;
 
 _error_exception:
-    errorLineNumber_ = engine_.uncaughtExceptionLineNumber();
-    errorText_ = engine_.uncaughtException().toString();
+    // userValue holds the thrown value
+    errorLineNumber_ = userValue.property("lineNumber").toInt();
+    errorText_ = userValue.toString();
 
 _error_exit:
     userProtocol_.reset();
@@ -527,17 +534,19 @@ int UserProtocol::protocolFramePayloadVariableCount() const
 }
 
 quint32 UserProtocol::protocolFrameHeaderCksum(int streamIndex,
-    AbstractProtocol::CksumType cksumType) const
+    UserProtocol::CksumType cksumType) const
 {
-    return parent_->protocolFrameHeaderCksum(streamIndex, cksumType);
+    return parent_->protocolFrameHeaderCksum(streamIndex,
+            static_cast<AbstractProtocol::CksumType>(cksumType));
 }
 
 quint32 UserProtocol::protocolFramePayloadCksum(int streamIndex,
-    AbstractProtocol::CksumType cksumType) const
+    UserProtocol::CksumType cksumType) const
 {
     quint32 cksum;
 
-    cksum = parent_->protocolFramePayloadCksum(streamIndex, cksumType);
+    cksum = parent_->protocolFramePayloadCksum(streamIndex,
+            static_cast<AbstractProtocol::CksumType>(cksumType));
     qDebug("UserProto:%s = %d", __FUNCTION__, cksum);
     return cksum;
 }

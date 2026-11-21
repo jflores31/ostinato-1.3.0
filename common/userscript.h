@@ -23,16 +23,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "abstractprotocol.h"
 #include "userscript.pb.h"
 
-#include <QScriptEngine>
-#include <QScriptValue>
+#include <QJSEngine>
+#include <QJSValue>
 
 class UserScriptProtocol;
 
+// Exposed to user scripts as the global 'protocol' object; its meta object
+// is exposed as 'Protocol' so scripts can use e.g. Protocol.ProtocolIdIp
 class UserProtocol : public QObject
 {
-    Q_OBJECT;
-    Q_ENUMS(ProtocolIdType);
-    Q_ENUMS(CksumType);
+    Q_OBJECT
 
     Q_PROPERTY(QString name READ name WRITE setName);
     Q_PROPERTY(bool protocolFrameSizeVariable
@@ -50,6 +50,7 @@ public:
         ProtocolIdIp = AbstractProtocol::ProtocolIdIp,
         ProtocolIdTcpUdp = AbstractProtocol::ProtocolIdTcpUdp
     };
+    Q_ENUM(ProtocolIdType)
 
     enum CksumType
     {
@@ -57,6 +58,7 @@ public:
         CksumIpPseudo = AbstractProtocol::CksumIpPseudo,
         CksumTcpUdp = AbstractProtocol::CksumTcpUdp
     };
+    Q_ENUM(CksumType)
 
     enum CksumFlag
     {
@@ -86,10 +88,12 @@ public slots:
     bool isProtocolFramePayloadSizeVariable() const;
     int protocolFramePayloadVariableCount() const;
 
+    // Same numeric values as AbstractProtocol::CksumType, but a Q_ENUM so
+    // that the JS engine can convert script numbers to it
     quint32 protocolFrameHeaderCksum(int streamIndex = 0,
-        AbstractProtocol::CksumType cksumType = AbstractProtocol::CksumIp) const;
+        UserProtocol::CksumType cksumType = UserProtocol::CksumIp) const;
     quint32 protocolFramePayloadCksum(int streamIndex = 0,
-        AbstractProtocol::CksumType cksumType = AbstractProtocol::CksumIp) const;
+        UserProtocol::CksumType cksumType = UserProtocol::CksumIp) const;
 
 private:
     AbstractProtocol *parent_;
@@ -150,9 +154,11 @@ private:
 
     OstProto::UserScript    data;
 
-    mutable QScriptEngine   engine_;
+    // Declaration order matters: the engine must outlive the wrapped
+    // userProtocol_ and the JS value referring to it
+    mutable QJSEngine       engine_;
     mutable UserProtocol    userProtocol_;
-    mutable QScriptValue    userProtocolScriptValue_;
+    mutable QJSValue        userProtocolScriptValue_;
 
     mutable bool            isScriptValid_;
     mutable int             errorLineNumber_;

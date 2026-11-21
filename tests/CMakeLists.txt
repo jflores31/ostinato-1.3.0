@@ -15,3 +15,7 @@ ost_add_test(tst_params
     SOURCES ${PROJECT_SOURCE_DIR}/client/params.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS ostversion Qt6::Core)
+
+ost_add_test(tst_userscript
+    SOURCES linkstubs.cpp
+    LIBS ostproto ostversion)
