@@ -148,9 +148,15 @@ QVariant PayloadProtocol::fieldData(int index, FieldAttrib attrib,
                             break;
                         case OstProto::Payload::e_dp_random:
                             //! \todo (HIGH) cksum is incorrect for random pattern
-                            for (int i = 0; i < dataLen; i++)
-                                fv[i] =  QRandomGenerator::global()->generate() % (0xFF + 1);
+                        {
+                            // One fillRange() for the whole buffer - each
+                            // global()->generate() call takes a mutex
+                            QList<quint32> words((dataLen / 4) + 1);
+                            QRandomGenerator::global()->fillRange(
+                                    words.data(), words.size());
+                            memcpy(fv.data(), words.constData(), dataLen);
                             break;
+                        }
                         default:
                             qWarning("Unhandled data pattern %d", 
                                 data.pattern_mode());

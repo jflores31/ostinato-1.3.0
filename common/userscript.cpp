@@ -20,8 +20,43 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "userscript.h"
 
 #include <QStringList>
+#include <QThread>
+
+//
+// -------------------- UserScriptContext --------------------
+//
+
+// Everything that belongs to one QJSEngine. It is created, used and
+// destroyed only in the thread it lives in. Member order matters: the JS
+// values and the wrapped userProtocol go before the engine is destroyed.
+class UserScriptContext : public QObject
+{
+public:
+    explicit UserScriptContext(AbstractProtocol *protocol);
+
+    QJSEngine engine;
+    UserProtocol userProtocol;
+    QJSValue protocolValue;     // the 'protocol' global
+    QJSValue invoker;           // see kInvokerSource
+};
 
 namespace {
+
+// Calls protocol[name](args...) reporting any thrown value: QJSValue::call()
+// returns a thrown value as if it were the result, so a thrown non-Error
+// value (throw 42) could not be told apart from a returned one
+const char *kInvokerSource =
+    "(function (name, args) {\n"
+    "    try {\n"
+    "        return { ok: true,\n"
+    "                 value: protocol[name].apply(undefined, args) };\n"
+    "    } catch (e) {\n"
+    "        return { ok: false, error: e };\n"
+    "    }\n"
+    "})";
+
+// Longest frame a stream can have (StreamBase::frameLen() is a quint16)
+const quint32 kMaxFrameValueSize = 65535;
 
 // QtScript returned an invalid value for properties that were never set;
 // QJSEngine returns undefined instead
@@ -30,7 +65,69 @@ bool isUnset(const QJSValue &value)
     return value.isUndefined() || value.isNull();
 }
 
+struct CallResult
+{
+    bool ok = false;
+    QJSValue value;
+    QString error;
+};
+
+CallResult callProtocolFunction(UserScriptContext *context, const char *name,
+                                const QJSValueList &args)
+{
+    QJSValue jsArgs = context->engine.newArray(uint(args.size()));
+    for (int i = 0; i < args.size(); i++)
+        jsArgs.setProperty(quint32(i), args.at(i));
+
+    CallResult result;
+    QJSValue outcome = context->invoker.call(QJSValueList()
+            << QJSValue(QString::fromLatin1(name)) << jsArgs);
+    if (outcome.isError()) {    // not expected, the invoker catches all
+        result.error = outcome.toString();
+        return result;
+    }
+
+    result.ok = outcome.property("ok").toBool();
+    if (result.ok)
+        result.value = outcome.property("value");
+    else
+        result.error = outcome.property("error").toString();
+    return result;
+}
+
+// Line of an uncaught exception: Error objects carry it; for other thrown
+// values use the innermost frame of the stack trace (function:line:col:file)
+int exceptionLineNumber(const QJSValue &thrown, const QStringList &stackTrace)
+{
+    if (thrown.isError()) {
+        QJSValue line = thrown.property("lineNumber");
+        if (line.isNumber())
+            return line.toInt();
+    }
+    for (const QString &frame : stackTrace) {
+        const QStringList parts = frame.split(QLatin1Char(':'));
+        bool isOk = false;
+        const int line = (parts.size() > 1) ? parts.at(1).toInt(&isOk) : 0;
+        if (isOk && (line > 0))
+            return line;
+    }
+    return 0;
+}
+
 } // namespace
+
+UserScriptContext::UserScriptContext(AbstractProtocol *protocol)
+    : userProtocol(protocol)
+{
+    // userProtocol is a member, not heap allocated - keep C++ ownership so
+    // that the JS garbage collector never tries to delete it
+    QJSEngine::setObjectOwnership(&userProtocol, QJSEngine::CppOwnership);
+    protocolValue = engine.newQObject(&userProtocol);
+    engine.globalObject().setProperty("protocol", protocolValue);
+    engine.globalObject().setProperty("Protocol",
+            engine.newQMetaObject(&UserProtocol::staticMetaObject));
+    invoker = engine.evaluate(QString::fromLatin1(kInvokerSource));
+}
 
 //
 // -------------------- UserScriptProtocol --------------------
@@ -38,23 +135,16 @@ bool isUnset(const QJSValue &value)
 
 UserScriptProtocol::UserScriptProtocol(StreamBase *stream, AbstractProtocol *parent)
     : AbstractProtocol(stream, parent),
-        userProtocol_(this)
+        context_(nullptr)
 {
     isScriptValid_ = false;
     errorLineNumber_ = 0;
-
-    // userProtocol_ is a member, not heap allocated - keep C++ ownership so
-    // that the JS garbage collector never tries to delete it
-    QJSEngine::setObjectOwnership(&userProtocol_, QJSEngine::CppOwnership);
-    userProtocolScriptValue_ = engine_.newQObject(&userProtocol_);
-    engine_.globalObject().setProperty("protocol", userProtocolScriptValue_);
-
-    QJSValue meta = engine_.newQMetaObject(&UserProtocol::staticMetaObject);
-    engine_.globalObject().setProperty("Protocol", meta);
+    sendTimeFailureReported_ = false;
 }
 
 UserScriptProtocol::~UserScriptProtocol()
 {
+    releaseScriptContext();
 }
 
 AbstractProtocol* UserScriptProtocol::createInstance(StreamBase *stream,
@@ -85,36 +175,31 @@ void UserScriptProtocol::protoDataCopyFrom(const OstProto::Protocol &protocol)
 
 QString UserScriptProtocol::name() const
 {
-    return QString("%1:{UserScript} [EXPERIMENTAL]").arg(userProtocol_.name());
+    return QString("%1:{UserScript} [EXPERIMENTAL]").arg(
+            context_ ? context_->userProtocol.name() : QString());
 }
 
 QString UserScriptProtocol::shortName() const
 {
-    return QString("%1:{Script} [EXPERIMENTAL]").arg(userProtocol_.name());
+    return QString("%1:{Script} [EXPERIMENTAL]").arg(
+            context_ ? context_->userProtocol.name() : QString());
 }
 
 quint32 UserScriptProtocol::protocolId(ProtocolIdType type) const
 {
-    QJSValue userFunction;
-    QJSValue userValue;
+    if (isScriptValid_) {
+        UserScriptContext *context = scriptContext();
+        if (isScriptValid_
+                && !isUnset(context->protocolValue.property("protocolId"))) {
+            CallResult result = callProtocolFunction(context, "protocolId",
+                    QJSValueList() << QJSValue(int(type)));
+            if (result.ok && result.value.isNumber())
+                return result.value.toUInt();
+            warnSendTimeFailure("protocolId", int(type), result.ok ?
+                    QString("did not return a number") : result.error);
+        }
+    }
 
-    if (!isScriptValid_)
-        goto _do_default;
-
-    userFunction = userProtocolScriptValue_.property("protocolId");
-
-    if (isUnset(userFunction))
-        goto _do_default;
-
-    Q_ASSERT(userFunction.isCallable());
-
-    userValue = userFunction.call(QJSValueList() << QJSValue(int(type)));
-
-    Q_ASSERT(userValue.isNumber());
-
-    return userValue.toUInt();
-
-_do_default:
     return AbstractProtocol::protocolId(type);
 }
 
@@ -144,20 +229,32 @@ QVariant UserScriptProtocol::fieldData(int index, FieldAttrib attrib,
             if (!isScriptValid_)
                 return QByteArray();
 
-            QJSValue userFunction = userProtocolScriptValue_.property(
-                    "protocolFrameValue");
+            UserScriptContext *context = scriptContext();
+            if (!isScriptValid_)
+                return QByteArray();
 
-            Q_ASSERT(userFunction.isCallable());
-
-            QJSValue userValue = userFunction.call(
+            CallResult result = callProtocolFunction(context,
+                    "protocolFrameValue",
                     QJSValueList() << QJSValue(streamIndex));
+            if (!result.ok || !result.value.isArray()) {
+                warnSendTimeFailure("protocolFrameValue", streamIndex,
+                        result.ok ? QString("did not return an array")
+                                  : result.error);
+                return QByteArray();
+            }
 
-            Q_ASSERT(userValue.isArray());
+            // The array (and its length) comes from the user script
+            quint32 length = result.value.property("length").toUInt();
+            if (length > kMaxFrameValueSize) {
+                warnSendTimeFailure("protocolFrameValue", streamIndex,
+                        QString("returned %1 bytes, truncated to %2")
+                            .arg(length).arg(kMaxFrameValueSize));
+                length = kMaxFrameValueSize;
+            }
 
-            const int length = userValue.property("length").toInt();
-            QByteArray fv(length, '\0');
-            for (int i = 0; i < length; i++)
-                fv[i] = char(userValue.property(quint32(i)).toInt() & 0xFF);
+            QByteArray fv(int(length), '\0');
+            for (quint32 i = 0; i < length; i++)
+                fv[int(i)] = char(result.value.property(i).toInt() & 0xFF);
 
             return fv;
         }
@@ -206,93 +303,131 @@ int UserScriptProtocol::protocolFrameSize(int streamIndex) const
     if (!isScriptValid_)
         return 0;
 
-    QJSValue userFunction = userProtocolScriptValue_.property(
-            "protocolFrameSize");
+    UserScriptContext *context = scriptContext();
+    if (!isScriptValid_)
+        return 0;
 
-    Q_ASSERT(userFunction.isCallable());
-
-    QJSValue userValue = userFunction.call(
+    CallResult result = callProtocolFunction(context, "protocolFrameSize",
             QJSValueList() << QJSValue(streamIndex));
+    if (result.ok && result.value.isNumber())
+        return result.value.toInt();
 
-    Q_ASSERT(userValue.isNumber());
-
-    return userValue.toInt();
+    warnSendTimeFailure("protocolFrameSize", streamIndex, result.ok ?
+            QString("did not return a number") : result.error);
+    return 0;
 }
 
 bool UserScriptProtocol::isProtocolFrameSizeVariable() const
 {
-    return userProtocol_.isProtocolFrameSizeVariable();
+    return context_ ? context_->userProtocol.isProtocolFrameSizeVariable()
+                    : false;
 }
 
 int UserScriptProtocol::protocolFrameVariableCount() const
 {
     return AbstractProtocol::lcm(
             AbstractProtocol::protocolFrameVariableCount(),
-            userProtocol_.protocolFrameVariableCount());
+            context_ ? context_->userProtocol.protocolFrameVariableCount()
+                     : 1);
 }
 
 quint32 UserScriptProtocol::protocolFrameCksum(int streamIndex,
         CksumType cksumType, CksumFlags cksumFlags) const
 {
-    QJSValue userFunction;
-    QJSValue userValue;
-
-    if (!isScriptValid_)
-        goto _do_default;
-
-    userFunction = userProtocolScriptValue_.property("protocolFrameCksum");
-
-    qDebug("userscript protoFrameCksum(): isUnset:%d/isFunc:%d",
-        isUnset(userFunction), userFunction.isCallable());
-
-    if (isUnset(userFunction))
-        goto _do_default;
-
-    Q_ASSERT(userFunction.isCallable());
-
-    userValue = userFunction.call(
-                    QJSValueList()
+    if (isScriptValid_) {
+        UserScriptContext *context = scriptContext();
+        if (isScriptValid_ && !isUnset(
+                    context->protocolValue.property("protocolFrameCksum"))) {
+            CallResult result = callProtocolFunction(context,
+                    "protocolFrameCksum", QJSValueList()
                         << QJSValue(streamIndex)
                         << QJSValue(int(cksumType))
                         << QJSValue(int(cksumFlags.toInt())));
+            if (result.ok && result.value.isNumber())
+                return result.value.toUInt();
+            warnSendTimeFailure("protocolFrameCksum", streamIndex, result.ok ?
+                    QString("did not return a number") : result.error);
+        }
+    }
 
-    Q_ASSERT(userValue.isNumber());
-
-    return userValue.toUInt();
-
-_do_default:
     return AbstractProtocol::protocolFrameCksum(
                                 streamIndex, cksumType, cksumFlags);
 }
 
 void UserScriptProtocol::evaluateUserScript() const
 {
+    if (context_ && (context_->thread() == QThread::currentThread()))
+        validateUserScript(context_);
+    else
+        scriptContext();    // creates the context and validates the script
+}
+
+UserScriptContext* UserScriptProtocol::scriptContext() const
+{
+    if (context_ && (context_->thread() == QThread::currentThread()))
+        return context_;
+
+    // First use, or use from a thread other than the engine's: create a
+    // context in this thread and evaluate the script again in it
+    releaseScriptContext();
+    context_ = new UserScriptContext(const_cast<UserScriptProtocol*>(this));
+    validateUserScript(context_);
+    return context_;
+}
+
+void UserScriptProtocol::releaseScriptContext() const
+{
+    if (!context_)
+        return;
+
+    QThread *owner = context_->thread();
+    if ((owner == QThread::currentThread()) || !owner || owner->isFinished())
+        delete context_;
+    else
+        context_->deleteLater();    // destroyed by its own thread
+    context_ = nullptr;
+}
+
+void UserScriptProtocol::warnSendTimeFailure(const char *function,
+        int streamIndex, const QString &error) const
+{
+    // Once per evaluation - a broken script would otherwise log per packet
+    if (sendTimeFailureReported_)
+        return;
+    sendTimeFailureReported_ = true;
+    qWarning("userscript: %s(%d) failed: %s", function, streamIndex,
+             qPrintable(error));
+}
+
+void UserScriptProtocol::validateUserScript(UserScriptContext *context) const
+{
     QJSValue        userFunction;
     QJSValue        userValue;
     QString         property;
-    QStringList     exceptionStackTrace;
+    QStringList     stackTrace;
 
     isScriptValid_ = false;
     errorLineNumber_ = userScriptLineCount();
+    sendTimeFailureReported_ = false;
 
     // Reset all properties including the dynamic ones
-    userProtocol_.reset();
-    userProtocolScriptValue_.setProperty("protocolFrameValue", QJSValue());
-    userProtocolScriptValue_.setProperty("protocolFrameSize", QJSValue());
-    userProtocolScriptValue_.setProperty("protocolFrameCksum", QJSValue());
-    userProtocolScriptValue_.setProperty("protocolId", QJSValue());
+    context->userProtocol.reset();
+    context->protocolValue.setProperty("protocolFrameValue", QJSValue());
+    context->protocolValue.setProperty("protocolFrameSize", QJSValue());
+    context->protocolValue.setProperty("protocolFrameCksum", QJSValue());
+    context->protocolValue.setProperty("protocolId", QJSValue());
 
-    // On an uncaught exception, evaluate() and call() return the thrown
-    // value (an Error object for syntax and runtime errors)
-    userValue = engine_.evaluate(
+    // Only the stack trace tells an uncaught exception apart from a program
+    // or function that merely returns an Error object
+    userValue = context->engine.evaluate(
             fieldData(userScript_program, FieldValue).toString(),
-            QString(), 1, &exceptionStackTrace);
-    if (userValue.isError() || !exceptionStackTrace.isEmpty())
+            QString(), 1, &stackTrace);
+    if (!stackTrace.isEmpty())
         goto _error_exception;
 
     // Validate protocolFrameValue()
     property = QString("protocolFrameValue");
-    userFunction = userProtocolScriptValue_.property(property);
+    userFunction = context->protocolValue.property(property);
 
     qDebug("userscript property %s: isUnset:%d/isFunc:%d",
             qPrintable(property),
@@ -310,8 +445,9 @@ void UserScriptProtocol::evaluateUserScript() const
         goto _error_exit;
     }
 
-    userValue = userFunction.call();
-    if (userValue.isError())
+    userValue = context->engine.evaluate(
+            QString("protocol.%1()").arg(property), QString(), 1, &stackTrace);
+    if (!stackTrace.isEmpty())
         goto _error_exception;
 
     qDebug("userscript property %s return value: isArray:%d",
@@ -325,7 +461,7 @@ void UserScriptProtocol::evaluateUserScript() const
 
     // Validate protocolFrameSize()
     property = QString("protocolFrameSize");
-    userFunction = userProtocolScriptValue_.property(property);
+    userFunction = context->protocolValue.property(property);
 
     qDebug("userscript property %s: isUnset:%d/isFunc:%d",
             qPrintable(property),
@@ -343,8 +479,9 @@ void UserScriptProtocol::evaluateUserScript() const
         goto _error_exit;
     }
 
-    userValue = userFunction.call();
-    if (userValue.isError())
+    userValue = context->engine.evaluate(
+            QString("protocol.%1()").arg(property), QString(), 1, &stackTrace);
+    if (!stackTrace.isEmpty())
         goto _error_exception;
 
     qDebug("userscript property %s return value: isNumber:%d",
@@ -358,7 +495,7 @@ void UserScriptProtocol::evaluateUserScript() const
 
     // Validate protocolFrameCksum() [optional]
     property = QString("protocolFrameCksum");
-    userFunction = userProtocolScriptValue_.property(property);
+    userFunction = context->protocolValue.property(property);
 
     qDebug("userscript property %s: isUnset:%d/isFunc:%d",
             qPrintable(property),
@@ -373,8 +510,9 @@ void UserScriptProtocol::evaluateUserScript() const
         goto _error_exit;
     }
 
-    userValue = userFunction.call();
-    if (userValue.isError())
+    userValue = context->engine.evaluate(
+            QString("protocol.%1()").arg(property), QString(), 1, &stackTrace);
+    if (!stackTrace.isEmpty())
         goto _error_exception;
 
     qDebug("userscript property %s return value: isNumber:%d",
@@ -390,7 +528,7 @@ void UserScriptProtocol::evaluateUserScript() const
 _skip_cksum:
     // Validate protocolId() [optional]
     property = QString("protocolId");
-    userFunction = userProtocolScriptValue_.property(property);
+    userFunction = context->protocolValue.property(property);
 
     qDebug("userscript property %s: isUnset:%d/isFunc:%d",
             qPrintable(property),
@@ -405,8 +543,9 @@ _skip_cksum:
         goto _error_exit;
     }
 
-    userValue = userFunction.call();
-    if (userValue.isError())
+    userValue = context->engine.evaluate(
+            QString("protocol.%1()").arg(property), QString(), 1, &stackTrace);
+    if (!stackTrace.isEmpty())
         goto _error_exception;
 
     qDebug("userscript property %s return value: isNumber:%d",
@@ -426,11 +565,11 @@ _skip_protocol_id:
 
 _error_exception:
     // userValue holds the thrown value
-    errorLineNumber_ = userValue.property("lineNumber").toInt();
+    errorLineNumber_ = exceptionLineNumber(userValue, stackTrace);
     errorText_ = userValue.toString();
 
 _error_exit:
-    userProtocol_.reset();
+    context->userProtocol.reset();
     return;
 }
 

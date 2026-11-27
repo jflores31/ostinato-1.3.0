@@ -236,15 +236,17 @@ quint16    StreamBase::frameLen(int streamIndex) const
         case e_fl_random:
             //! \todo (MED) This 'random' sequence is same across iterations
         {
-            // A local generator seeded per stream keeps the sequence
-            // repeatable for this stream without touching global state
-            QRandomGenerator gen(
-                    static_cast<quint32>(reinterpret_cast<quintptr>(this)));
-            quint32 r = 64;
-            for (int i = 0; i <= streamIndex; i++)
-                r = gen.generate();
-            pktLen = frameLenMin() + int(r %
-                quint32(frameLenMax() - frameLenMin() + 1));
+            // Repeatable for this stream and index, computed in O(1) with
+            // a SplitMix64 finalizer of a per stream seed and the index;
+            // no global state is touched
+            quint64 x = quint64(reinterpret_cast<quintptr>(this))
+                    + (quint64(streamIndex) + 1) * 0x9E3779B97F4A7C15ull;
+            x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+            x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+            x ^= x >> 31;
+            const int range = frameLenMax() - frameLenMin() + 1;
+            pktLen = (range > 0) ? frameLenMin() + int(x % quint64(range))
+                                 : frameLenMin();
             break;
         }
         case e_fl_imix: {

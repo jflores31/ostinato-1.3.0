@@ -26,6 +26,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QJSEngine>
 #include <QJSValue>
 
+class UserScriptContext;
 class UserScriptProtocol;
 
 // Exposed to user scripts as the global 'protocol' object; its meta object
@@ -151,18 +152,24 @@ public:
 
 private:
     int userScriptLineCount() const;
+    UserScriptContext* scriptContext() const;
+    void releaseScriptContext() const;
+    void validateUserScript(UserScriptContext *context) const;
+    void warnSendTimeFailure(const char *function, int streamIndex,
+                             const QString &error) const;
 
     OstProto::UserScript    data;
 
-    // Declaration order matters: the engine must outlive the wrapped
-    // userProtocol_ and the JS value referring to it
-    mutable QJSEngine       engine_;
-    mutable UserProtocol    userProtocol_;
-    mutable QJSValue        userProtocolScriptValue_;
+    // A QJSEngine must only be used from the thread it lives in, but drone
+    // serves each RPC client in its own thread; the engine and the JS
+    // objects are kept in a context that is re-created (and the script
+    // re-evaluated) when the protocol is used from another thread
+    mutable UserScriptContext   *context_;
 
     mutable bool            isScriptValid_;
     mutable int             errorLineNumber_;
     mutable QString         errorText_;
+    mutable bool            sendTimeFailureReported_;
 };
 
 #endif
