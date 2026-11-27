@@ -22,8 +22,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QLineEdit>
 #include <QRegularExpression>
-#include <QRegularExpressionValidator>
 #include <QStringList>
+#include <QValidator>
 
 class MacEdit: public QLineEdit
 {
@@ -35,35 +35,65 @@ public:
 
 protected:
     void focusOutEvent(QFocusEvent *e) override;
+
+private:
+    class Validator;
+
+    static QString hexDigits(const QString &text);
+};
+
+// Accepts any common MAC format:
+//   AA:BB:CC:DD:EE:FF  AA-BB-CC-DD-EE-FF  AA.BB.CC.DD.EE.FF
+//   AABB.CCDD.EEFF (Cisco)  AA BB CC DD EE FF  AABBCCDDEEFF
+// as long as it stands for at most 12 hex digits once short groups are
+// padded, so that value() never drops a digit the user typed
+class MacEdit::Validator : public QValidator
+{
+public:
+    using QValidator::QValidator;
+
+    State validate(QString &input, int &/*pos*/) const override
+    {
+        static const QRegularExpression macChars(
+                QRegularExpression::anchoredPattern("[0-9a-fA-F:.\\- ]*"));
+        if (!macChars.match(input).hasMatch())
+            return Invalid;
+        return (MacEdit::hexDigits(input).size() <= 12) ? Acceptable : Invalid;
+    }
 };
 
 inline MacEdit::MacEdit(QWidget *parent)
     : QLineEdit(parent)
 {
-    // Accept any common MAC format, with at most 12 hex digits:
-    //   AA:BB:CC:DD:EE:FF  AA-BB-CC-DD-EE-FF  AA.BB.CC.DD.EE.FF
-    //   AABB.CCDD.EEFF (Cisco)  AA BB CC DD EE FF  AABBCCDDEEFF
-    QRegularExpression reMac("[:.\\- ]*(?:[0-9a-fA-F][:.\\- ]*){0,12}");
-    setValidator(new QRegularExpressionValidator(reMac, this));
+    setValidator(new Validator(this));
 }
 
 // Groups typed with fewer digits are padded on the left - to 4 digits for
-// the 3 group Cisco format, to 2 otherwise - so "1" is 00:00:00:00:00:01
-// and "0:1:2:3:4:5" is 00:01:02:03:04:05. Longer input keeps its first 12
-// hex digits.
-inline quint64 MacEdit::value() const
+// the Cisco format (3 groups separated by dots only), to 2 otherwise - so
+// "1" is 00:00:00:00:00:01, "0:1:2:3:4:5" is 00:01:02:03:04:05 and "1.2.3"
+// is 00:01:00:02:00:03. Anything but hex digits and separators is ignored.
+inline QString MacEdit::hexDigits(const QString &text)
 {
-    const QStringList groups = text()
-            .remove(QRegularExpression("[^0-9a-fA-F:.\\- ]"))
-            .split(QRegularExpression("[:.\\- ]+"), Qt::SkipEmptyParts);
-    const int width = (groups.size() == 3) ? 4 : 2;
+    static const QRegularExpression notMacChars("[^0-9a-fA-F:.\\- ]");
+    static const QRegularExpression separators("[:.\\- ]+");
+    static const QRegularExpression byteSeparators("[:\\- ]");
+
+    const QString mac = QString(text).remove(notMacChars).trimmed();
+    const QStringList groups = mac.split(separators, Qt::SkipEmptyParts);
+    const bool cisco = (groups.size() == 3) && !mac.contains(byteSeparators);
+    const int width = cisco ? 4 : 2;
 
     QString hex;
     for (const QString &group : groups)
         hex += group.rightJustified(width, QLatin1Char('0'));
-    hex.truncate(12);
+    return hex;
+}
 
-    return hex.toULongLong(nullptr, 16);
+// The validator does not check text set with setText(): if that is longer,
+// its first 12 hex digits are used
+inline quint64 MacEdit::value() const
+{
+    return hexDigits(text()).left(12).toULongLong(nullptr, 16);
 }
 
 inline void MacEdit::setValue(quint64 val)

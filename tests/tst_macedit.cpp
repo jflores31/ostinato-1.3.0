@@ -33,6 +33,12 @@ void TestMacEdit::value_data()
     QTest::newRow("dashes") << "aa-bb-cc-dd-ee-ff" << Q_UINT64_C(0xAABBCCDDEEFF);
     QTest::newRow("cisco") << "AABB.CCDD.EEFF" << Q_UINT64_C(0xAABBCCDDEEFF);
     QTest::newRow("cisco short groups") << "1.2.3" << Q_UINT64_C(0x000100020003);
+    // 3 groups are the Cisco format only with dots; otherwise bytes
+    QTest::newRow("three colon groups") << "aa:bb:cc" << Q_UINT64_C(0x000000AABBCC);
+    QTest::newRow("three dash groups") << "aa-bb-cc" << Q_UINT64_C(0x000000AABBCC);
+    QTest::newRow("three space groups") << "aa bb cc" << Q_UINT64_C(0x000000AABBCC);
+    QTest::newRow("three long colon groups") << "aabb:ccdd:eeff"
+                                             << Q_UINT64_C(0xAABBCCDDEEFF);
     QTest::newRow("no separators") << "aabbccddeeff" << Q_UINT64_C(0xAABBCCDDEEFF);
     QTest::newRow("spaces") << "aa bb cc dd ee ff" << Q_UINT64_C(0xAABBCCDDEEFF);
     QTest::newRow("colons") << "AA:BB:CC:DD:EE:FF" << Q_UINT64_C(0xAABBCCDDEEFF);
@@ -62,6 +68,12 @@ void TestMacEdit::validator_data()
     QTest::newRow("empty") << "" << QValidator::Acceptable;
     QTest::newRow("13 hex digits") << "aabbccddeeff0" << QValidator::Invalid;
     QTest::newRow("7 groups") << "aa:bb:cc:dd:ee:ff:00" << QValidator::Invalid;
+    QTest::newRow("cisco being typed") << "AABB.CCDD.E" << QValidator::Acceptable;
+    // Fewer than 13 digits typed, but more than 12 once groups are padded:
+    // value() would have to drop digits, so they cannot be typed
+    QTest::newRow("7 short groups") << "1:2:3:4:5:6:7" << QValidator::Invalid;
+    QTest::newRow("misplaced cisco dot") << "AABBC.CDD.EEFF" << QValidator::Invalid;
+    QTest::newRow("short last group") << "aabbccddeef:f" << QValidator::Invalid;
     QTest::newRow("not hex") << "aa:zz" << QValidator::Invalid;
     QTest::newRow("comma") << "aa,bb" << QValidator::Invalid;
 }
