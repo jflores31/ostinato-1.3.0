@@ -101,8 +101,8 @@ void RpcConnection::start()
         this, SLOT(on_clientSock_dataAvail()));
     connect(clientSock, SIGNAL(disconnected()), 
         this, SLOT(on_clientSock_disconnected()));
-    connect(clientSock, SIGNAL(error(QAbstractSocket::SocketError)), 
-        this, SLOT(on_clientSock_error(QAbstractSocket::SocketError)));
+    connect(clientSock, &QAbstractSocket::errorOccurred,
+        this, &RpcConnection::on_clientSock_error);
 }
 
 void RpcConnection::writeHeader(char* header, quint16 type, quint16 method, 

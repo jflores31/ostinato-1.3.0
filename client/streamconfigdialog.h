@@ -111,7 +111,7 @@ private:
     void storeProtocolWidgets();
 
 private slots:
-    void on_cmbPktLenMode_currentIndexChanged(QString mode);
+    void on_cmbPktLenMode_currentTextChanged(const QString &mode);
     void update_NumPacketsAndNumBursts();
 
     void on_twTopLevel_currentChanged(int index);

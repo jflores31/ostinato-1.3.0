@@ -20,6 +20,31 @@ ost_add_test(tst_userscript
     SOURCES linkstubs.cpp
     LIBS ostproto ostversion)
 
+ost_add_test(tst_validators
+    LIBS ostproto Qt6::Gui)
+
+ost_add_test(tst_streamrandom
+    SOURCES linkstubs.cpp
+    LIBS ostproto ostversion)
+
+# Connections to signals removed in Qt 6 (widgets created offscreen)
+ost_add_test(tst_signalconnections
+    SOURCES
+        # client/stream.cpp provides getDeviceMacAddress() & co., no stubs
+        ${PROJECT_SOURCE_DIR}/client/findreplace.h
+        ${PROJECT_SOURCE_DIR}/client/findreplace.cpp
+        ${PROJECT_SOURCE_DIR}/client/findreplace.ui
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.h
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.cpp
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.h
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.cpp
+        ${PROJECT_SOURCE_DIR}/client/stream.h
+        ${PROJECT_SOURCE_DIR}/client/stream.cpp
+    # icmpconfig.h includes the uic header generated for libostprotogui
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
+
 # Drone's Params (same class name as the client's, separate executable)
 ost_add_test(tst_droneparams
     SOURCES

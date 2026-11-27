@@ -122,14 +122,13 @@ protobuf_generate(TARGET ostproto LANGUAGE cpp
 target_include_directories(ostproto PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_BINARY_DIR})
-# Qt6::Core5Compat is temporary (QRegExp, QLinkedList, QStringRef) until Task A6.
 target_link_libraries(ostproto PUBLIC
     protobuf::libprotobuf
     Qt6::Core
     Qt6::Network
     Qt6::Xml
     Qt6::Qml
-    Qt6::Core5Compat)
+    )
 
 add_library(ostprotogui STATIC
     fileformat.proto
@@ -269,4 +268,4 @@ target_link_libraries(ostprotogui PUBLIC
     Qt6::Widgets
     Qt6::Network
     Qt6::Xml
-    Qt6::Core5Compat)
+    )

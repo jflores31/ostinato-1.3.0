@@ -65,4 +65,4 @@ target_link_libraries(drone PRIVATE
     Qt6::Network
     Qt6::Xml
     Qt6::Qml
-    Qt6::Core5Compat)
+    )

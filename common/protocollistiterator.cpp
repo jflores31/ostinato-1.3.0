@@ -23,7 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 ProtocolListIterator::ProtocolListIterator(ProtocolList &list)
 {
-    _iter = new QMutableLinkedListIterator<AbstractProtocol*>(list);
+    _iter = new QMutableListIterator<AbstractProtocol*>(list);
 }
 
 ProtocolListIterator::~ProtocolListIterator()

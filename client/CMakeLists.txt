@@ -80,7 +80,7 @@ target_link_libraries(ostinato PRIVATE
     Qt6::Xml
     Qt6::Svg
     Qt6::Qml
-    Qt6::Core5Compat)
+    )
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_link_libraries(ostinato PRIVATE modeltest Qt6::Test)
 endif()

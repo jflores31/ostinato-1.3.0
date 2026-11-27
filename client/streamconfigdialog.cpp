@@ -80,8 +80,8 @@ StreamConfigDialog::StreamConfigDialog(
     {
         bgProto[i]->setProperty("ProtocolLevel", i);
         bgProto[i]->setProperty("ProtocolId", ButtonIdNone);
-        connect(bgProto[i], SIGNAL(buttonClicked(int)),
-            this, SLOT(updateProtocol(int)));
+        connect(bgProto[i], &QButtonGroup::idClicked,
+            this, &StreamConfigDialog::updateProtocol);
     }
 
     //! \todo causes a crash!
@@ -408,7 +408,7 @@ void StreamConfigDialog::storeProtocolWidgets()
     delete iter;
 }
 
-void StreamConfigDialog::on_cmbPktLenMode_currentIndexChanged(QString mode)
+void StreamConfigDialog::on_cmbPktLenMode_currentTextChanged(const QString &mode)
 {
     if (mode == "Fixed")
     {

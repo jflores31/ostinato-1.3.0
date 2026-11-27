@@ -33,9 +33,8 @@ IcmpConfigForm::IcmpConfigForm(QWidget *parent)
     // auto-connect's not working, for some reason I can't figure out!
     // slot name changed to when_ instead of on_ so that connectSlotsByName()
     // doesn't complain
-    connect(versionGroup, 
-            SIGNAL(buttonClicked(int)), 
-            SLOT(when_versionGroup_buttonClicked(int)));
+    connect(versionGroup, &QButtonGroup::idClicked,
+            this, &IcmpConfigForm::when_versionGroup_buttonClicked);
 
     versionGroup->addButton(icmp4Button, OstProto::Icmp::kIcmp4);
     versionGroup->addButton(icmp6Button, OstProto::Icmp::kIcmp6);

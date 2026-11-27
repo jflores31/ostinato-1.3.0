@@ -75,7 +75,7 @@ FindReplaceDialog::~FindReplaceDialog()
     delete mandatoryFields_;
 }
 
-void FindReplaceDialog::on_protocol_currentIndexChanged(const QString &name)
+void FindReplaceDialog::on_protocol_currentTextChanged(const QString &name)
 {
     field->clear();
     fieldAttrib_.clear();

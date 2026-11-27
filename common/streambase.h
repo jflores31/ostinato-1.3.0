@@ -21,7 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define _STREAM_BASE_H
 
 #include <QString>
-#include <QLinkedList>
+#include <QList>
 #include <QVariant>
 
 #include "protocol.pb.h"

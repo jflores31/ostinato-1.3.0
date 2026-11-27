@@ -17,11 +17,11 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
-#include <QLinkedList>
+#include <QList>
 
 class AbstractProtocol;
 
-class ProtocolList : public QLinkedList<AbstractProtocol*>
+class ProtocolList : public QList<AbstractProtocol*>
 {
 public:
     void destroy();

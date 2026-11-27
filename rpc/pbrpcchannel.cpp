@@ -55,8 +55,8 @@ PbRpcChannel::PbRpcChannel(QString serverName, quint16 port,
         this, SLOT(on_mpSocket_disconnected()));
     connect(mpSocket, SIGNAL(stateChanged(QAbstractSocket::SocketState)),
         this, SLOT(on_mpSocket_stateChanged(QAbstractSocket::SocketState)));
-    connect(mpSocket, SIGNAL(error(QAbstractSocket::SocketError)),
-        this, SLOT(on_mpSocket_error(QAbstractSocket::SocketError)));
+    connect(mpSocket, &QAbstractSocket::errorOccurred,
+        this, &PbRpcChannel::on_mpSocket_error);
 
     connect(mpSocket, SIGNAL(readyRead()),
         this, SLOT(on_mpSocket_readyRead()));
