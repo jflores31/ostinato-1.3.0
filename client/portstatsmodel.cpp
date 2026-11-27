@@ -224,13 +224,13 @@ QVariant PortStatsModel::data(const QModelIndex &index, int role) const
             QString linkIcon;
             switch (stats.state().link_state()) {
                 case OstProto::LinkStateUp:
-                    linkIcon = ":/icons/bullet_green.png";
+                    linkIcon = ":/icons/frag_link_up.png";
                     break;
                 case OstProto::LinkStateDown:
-                    linkIcon = ":/icons/bullet_red.png";
+                    linkIcon = ":/icons/frag_link_down.png";
                     break;
                 case OstProto::LinkStateUnknown:
-                    linkIcon = ":/icons/bullet_white.png";
+                    linkIcon = ":/icons/frag_link_unknown.png";
                     break;
             }
             // FIXME: Ideally, the text should be vertically centered wrt icon
@@ -458,19 +458,25 @@ QPixmap PortStatsModel::statusIcons(
     painter.drawPixmap(0, 0,
             transmit ? QPixmap(":/icons/transmit_on.png") : blank);
 
+    // Same RJ45 link icons as the port list: a down link is told apart by
+    // its shape (crossed out), not by its colour alone
+    QString linkIcon;
     switch (linkState) {
     case OstProto::LinkStateUp:
-        painter.drawPixmap(sz, 0, QPixmap(":/icons/bullet_green.png"));
+        linkIcon = ":/icons/frag_link_up.png";
         break;
     case OstProto::LinkStateDown:
-        painter.drawPixmap(sz, 0, QPixmap(":/icons/bullet_red.png"));
+        linkIcon = ":/icons/frag_link_down.png";
         break;
     case OstProto::LinkStateUnknown:
-        painter.drawPixmap(sz, 0, QPixmap(":/icons/bullet_white.png"));
+        linkIcon = ":/icons/frag_link_unknown.png";
         break;
     default:
-        painter.drawPixmap(sz, 0, blank);
+        break;
     }
+    painter.drawPixmap(sz, 0, linkIcon.isEmpty() ? blank
+            : QPixmap(linkIcon).scaled(sz, sz, Qt::KeepAspectRatio,
+                                       Qt::SmoothTransformation));
 
     painter.drawPixmap(sz*2, 0,
             capture ? QPixmap(":/icons/sound_none.png") : blank);

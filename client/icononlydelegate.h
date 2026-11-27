@@ -20,30 +20,67 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _ICON_ONLY_DELEGATE
 #define _ICON_ONLY_DELEGATE
 
+#include <QApplication>
+#include <QIcon>
+#include <QPainter>
+#include <QStyle>
 #include <QStyledItemDelegate>
 
+// Draws only the decoration of an item - e.g. the composite port status
+// pixmap of PortStatsModel - scaled down to fit the cell (keeping its aspect
+// ratio) and centered. The item's text is neither drawn nor taken into
+// account by sizeHint().
 class IconOnlyDelegate : public QStyledItemDelegate
 {
+public:
     using QStyledItemDelegate::QStyledItemDelegate;
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option,
-               const QModelIndex &index) const
+               const QModelIndex &index) const override
     {
-        QStyledItemDelegate::paint(painter, option, index);
-        QIcon icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
-        if (icon.isNull())
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);   // QPixmap/QImage/QIcon -> opt.icon
+
+        const QIcon icon = opt.icon;
+        const QSize natural = opt.decorationSize;
+
+        // Background, selection and focus only (initStyleOption() has
+        // already dropped the text)
+        opt.features &= ~QStyleOptionViewItem::HasDecoration;
+        opt.icon = QIcon();
+        const QWidget *widget = opt.widget;
+        QStyle *style = widget ? widget->style() : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, widget);
+
+        if (icon.isNull() || natural.isEmpty())
             return;
-        int sz = qMin(option.rect.height(), option.rect.width()) - 4;
-        if (sz < 1) sz = 1;
-        QPixmap px = icon.pixmap(sz, sz);
-        int x = option.rect.left() + (option.rect.width()  - px.width())  / 2;
-        int y = option.rect.top()  + (option.rect.height() - px.height()) / 2;
-        painter->drawPixmap(x, y, px);
+
+        const QRect room = opt.rect.adjusted(2, 2, -2, -2);
+        QSize size = natural;
+        if ((size.width() > room.width()) || (size.height() > room.height()))
+            size = natural.scaled(room.size(), Qt::KeepAspectRatio);
+        if (size.isEmpty())
+            return;
+
+        const QIcon::Mode mode = !(opt.state & QStyle::State_Enabled)
+                ? QIcon::Disabled
+                : (opt.state & QStyle::State_Selected) ? QIcon::Selected
+                                                       : QIcon::Normal;
+        // QIcon::paint() honours the device pixel ratio of the painter
+        icon.paint(painter, QStyle::alignedRect(opt.direction, Qt::AlignCenter,
+                                                size, opt.rect),
+                   Qt::AlignCenter, mode);
     }
 
-    QString displayText(const QVariant&, const QLocale&) const
+protected:
+    // Without the text here, sizeHint() - used to fit the column to its
+    // contents, e.g. on a double click on the header handle - ignores it too
+    void initStyleOption(QStyleOptionViewItem *option,
+                         const QModelIndex &index) const override
     {
-        return QString();
+        QStyledItemDelegate::initStyleOption(option, index);
+        option->features &= ~QStyleOptionViewItem::HasDisplay;
+        option->text.clear();
     }
 };
 
