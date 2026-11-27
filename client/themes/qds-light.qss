@@ -2211,3 +2211,59 @@ PlotWidget {
   padding: 0px;
 }
 /* QDarkStyleSheet v3.0.2 */
+
+/* ---------------------------------------------------------------------------
+   Ostinato overrides - the same rules end all the theme style sheets. Keep
+   them last (later rules win) and do not edit the generated sections above.
+
+   ostinato-link-color: #1a72bb
+   (read by ThemeManager: style sheets cannot set the colour of links)
+--------------------------------------------------------------------------- */
+
+/* Resize handle between the ports (central widget) and the docks: a thin
+   quiet bar instead of the grip image, the accent colour on hover */
+QMainWindow::separator {
+  background-color: rgba(0, 0, 0, 0.08);
+  border: none;
+  margin: 0px;
+  padding: 0px;
+  image: none;
+}
+
+QMainWindow::separator:horizontal {
+  width: 5px;
+  margin: 0px;
+  image: none;
+}
+
+QMainWindow::separator:vertical {
+  height: 5px;
+  margin: 0px;
+  image: none;
+}
+
+QMainWindow::separator:hover {
+  background-color: #1A72BB;
+}
+
+/* Statistic names as written, not upper case */
+QHeaderView::section:vertical {
+  text-transform: none;
+}
+
+/* Stream statistics: the model colours rows and columns only without a
+   style sheet, so stripe its rows here */
+QTableView#streamStats {
+  qproperty-alternatingRowColors: true;
+}
+
+/* Push buttons: keyboard focus feedback, and the dialog's default button
+   (Enter) told apart by an accent border (1 px less padding: same size) */
+QPushButton:focus {
+  background-color: #B9BDC1;
+}
+
+QPushButton:default {
+  border: 1px solid #1A72BB;
+  padding: 1px;
+}
