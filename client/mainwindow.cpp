@@ -62,6 +62,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // format changes, e.g. the Qt 6 port) to force a layout reset on upgrade
 static const int kMainWindowLayoutVersion = 4;
 
+// Default height of the port stats dock: the status row and the first
+// counters are visible without dragging the separator
+static const int kDefaultStatsDockHeight = 300;
+
 PortGroupList    *pgl;
 LogsModel        *appLogs;
 ClipboardHelper  *clipboardHelper;
@@ -371,9 +375,9 @@ void MainWindow::on_actionPreferences_triggered()
     delete preferences;
 }
 
-// Port stats and logs tabbed in the bottom dock area, port stats on top
-// and 200 px high. resizeDocks() only takes effect once the window has its
-// real size, so this runs after the window has been shown.
+// Port stats and logs tabbed in the bottom dock area, port stats on top and
+// kDefaultStatsDockHeight high. resizeDocks() only takes effect once the
+// window has its real size, so this runs after the window has been shown.
 void MainWindow::applyDefaultDockLayout()
 {
     statsDock->setFloating(false);
@@ -383,7 +387,7 @@ void MainWindow::applyDefaultDockLayout()
     tabifyDockWidget(statsDock, logsDock_);
     statsDock->show();
     statsDock->raise();
-    resizeDocks({statsDock}, {200}, Qt::Vertical);
+    resizeDocks({statsDock}, {kDefaultStatsDockHeight}, Qt::Vertical);
 }
 
 void MainWindow::on_actionViewRestoreDefaults_triggered()
