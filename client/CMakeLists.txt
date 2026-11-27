@@ -84,3 +84,6 @@ target_link_libraries(ostinato PRIVATE
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_link_libraries(ostinato PRIVATE modeltest Qt6::Test)
 endif()
+
+# Theme style sheets and resources, built next to ostinato.exe
+add_subdirectory(themes)
