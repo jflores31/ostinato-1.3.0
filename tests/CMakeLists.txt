@@ -23,6 +23,10 @@ ost_add_test(tst_userscript
 ost_add_test(tst_validators
     LIBS ostproto Qt6::Gui)
 
+ost_add_test(tst_macedit
+    INCLUDES ${PROJECT_SOURCE_DIR}/common
+    LIBS Qt6::Widgets)
+
 ost_add_test(tst_streamrandom
     SOURCES linkstubs.cpp
     LIBS ostproto ostversion)

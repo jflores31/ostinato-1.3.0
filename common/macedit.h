@@ -21,42 +21,49 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define _MAC_EDIT_H
 
 #include <QLineEdit>
+#include <QRegularExpression>
 #include <QRegularExpressionValidator>
+#include <QStringList>
 
 class MacEdit: public QLineEdit
 {
 public:
     MacEdit(QWidget *parent = 0);
 
-    quint64 value();
+    quint64 value() const;
     void setValue(quint64 val);
 
 protected:
-    virtual void focusOutEvent(QFocusEvent *e);
+    void focusOutEvent(QFocusEvent *e) override;
 };
 
 inline MacEdit::MacEdit(QWidget *parent)
     : QLineEdit(parent)
 {
-    // Accept any common MAC format:
+    // Accept any common MAC format, with at most 12 hex digits:
     //   AA:BB:CC:DD:EE:FF  AA-BB-CC-DD-EE-FF  AA.BB.CC.DD.EE.FF
     //   AABB.CCDD.EEFF (Cisco)  AA BB CC DD EE FF  AABBCCDDEEFF
-    QRegularExpression reMac("[0-9a-fA-F:.\\- ]{0,17}");
+    QRegularExpression reMac("[:.\\- ]*(?:[0-9a-fA-F][:.\\- ]*){0,12}");
     setValidator(new QRegularExpressionValidator(reMac, this));
 }
 
-inline quint64 MacEdit::value()
+// Groups typed with fewer digits are padded on the left - to 4 digits for
+// the 3 group Cisco format, to 2 otherwise - so "1" is 00:00:00:00:00:01
+// and "0:1:2:3:4:5" is 00:01:02:03:04:05. Longer input keeps its first 12
+// hex digits.
+inline quint64 MacEdit::value() const
 {
-    // Strip separators, parse raw 12-char hex string
-    QString hex = text().remove(QRegularExpression("[^0-9a-fA-F]")).left(12);
-    while (hex.length() < 12)
-        hex.append("0");
+    const QStringList groups = text()
+            .remove(QRegularExpression("[^0-9a-fA-F:.\\- ]"))
+            .split(QRegularExpression("[:.\\- ]+"), Qt::SkipEmptyParts);
+    const int width = (groups.size() == 3) ? 4 : 2;
 
-    quint64 mac = 0;
-    for (int i = 0; i < 6; i++)
-        mac |= (hex.mid(i*2, 2).toULongLong(NULL, 16) & 0xff) << (5-i)*8;
+    QString hex;
+    for (const QString &group : groups)
+        hex += group.rightJustified(width, QLatin1Char('0'));
+    hex.truncate(12);
 
-    return mac;
+    return hex.toULongLong(nullptr, 16);
 }
 
 inline void MacEdit::setValue(quint64 val)

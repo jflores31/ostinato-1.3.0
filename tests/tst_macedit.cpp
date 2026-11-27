@@ -1,0 +1,108 @@
+// MacEdit (common/macedit.h) accepts any common MAC address format. Short
+// groups must be padded on the left ("1" is 00:00:00:00:00:01, not
+// 10:00:00:00:00:00) and more than 12 hex digits must not be accepted.
+#include "macedit.h"
+
+#include <QApplication>
+#include <QFocusEvent>
+#include <QtTest>
+
+Q_DECLARE_METATYPE(QValidator::State)
+
+class TestMacEdit : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void value_data();
+    void value();
+    void validator_data();
+    void validator();
+    void setValueFormats();
+    void normalizesOnFocusOut();
+};
+
+void TestMacEdit::value_data()
+{
+    QTest::addColumn<QString>("text");
+    QTest::addColumn<quint64>("mac");
+
+    QTest::newRow("single digit") << "1" << Q_UINT64_C(0x000000000001);
+    QTest::newRow("short groups") << "0:1:2:3:4:5" << Q_UINT64_C(0x000102030405);
+    QTest::newRow("two groups") << "1:2" << Q_UINT64_C(0x000000000102);
+    QTest::newRow("dashes") << "aa-bb-cc-dd-ee-ff" << Q_UINT64_C(0xAABBCCDDEEFF);
+    QTest::newRow("cisco") << "AABB.CCDD.EEFF" << Q_UINT64_C(0xAABBCCDDEEFF);
+    QTest::newRow("cisco short groups") << "1.2.3" << Q_UINT64_C(0x000100020003);
+    QTest::newRow("no separators") << "aabbccddeeff" << Q_UINT64_C(0xAABBCCDDEEFF);
+    QTest::newRow("spaces") << "aa bb cc dd ee ff" << Q_UINT64_C(0xAABBCCDDEEFF);
+    QTest::newRow("colons") << "AA:BB:CC:DD:EE:FF" << Q_UINT64_C(0xAABBCCDDEEFF);
+    QTest::newRow("empty") << "" << Q_UINT64_C(0);
+}
+
+void TestMacEdit::value()
+{
+    QFETCH(QString, text);
+    QFETCH(quint64, mac);
+
+    MacEdit edit;
+    edit.setText(text);
+    const MacEdit &constEdit = edit;
+    QCOMPARE(constEdit.value(), mac);
+}
+
+void TestMacEdit::validator_data()
+{
+    QTest::addColumn<QString>("text");
+    QTest::addColumn<QValidator::State>("state");
+
+    QTest::newRow("colons") << "aa:bb:cc:dd:ee:ff" << QValidator::Acceptable;
+    QTest::newRow("cisco") << "AABB.CCDD.EEFF" << QValidator::Acceptable;
+    QTest::newRow("no separators") << "aabbccddeeff" << QValidator::Acceptable;
+    QTest::newRow("partial") << "aa:bb" << QValidator::Acceptable;
+    QTest::newRow("empty") << "" << QValidator::Acceptable;
+    QTest::newRow("13 hex digits") << "aabbccddeeff0" << QValidator::Invalid;
+    QTest::newRow("7 groups") << "aa:bb:cc:dd:ee:ff:00" << QValidator::Invalid;
+    QTest::newRow("not hex") << "aa:zz" << QValidator::Invalid;
+    QTest::newRow("comma") << "aa,bb" << QValidator::Invalid;
+}
+
+void TestMacEdit::validator()
+{
+    QFETCH(QString, text);
+    QFETCH(QValidator::State, state);
+
+    MacEdit edit;
+    QVERIFY(edit.validator());
+    int pos = 0;
+    QCOMPARE(edit.validator()->validate(text, pos), state);
+}
+
+void TestMacEdit::setValueFormats()
+{
+    MacEdit edit;
+    edit.setValue(Q_UINT64_C(0x0001020304AB));
+    QCOMPARE(edit.text(), QString("00:01:02:03:04:AB"));
+    edit.setValue(0);
+    QCOMPARE(edit.text(), QString("00:00:00:00:00:00"));
+}
+
+void TestMacEdit::normalizesOnFocusOut()
+{
+    MacEdit edit;
+    edit.setText("1");
+    QFocusEvent focusOut(QEvent::FocusOut);
+    QApplication::sendEvent(&edit, &focusOut);
+    QCOMPARE(edit.text(), QString("00:00:00:00:00:01"));
+}
+
+int main(int argc, char *argv[])
+{
+    // Widgets are created without showing them; no display needed
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM"))
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    QApplication app(argc, argv);
+    TestMacEdit test;
+    return QTest::qExec(&test, argc, argv);
+}
+
+#include "tst_macedit.moc"
