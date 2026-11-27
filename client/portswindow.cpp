@@ -35,6 +35,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QMessageBox>
 #include <QProgressDialog>
 #include <QSortFilterProxyModel>
+#include <QTimer>
 
 extern QMainWindow *mainWindow;
 
@@ -49,30 +50,9 @@ PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
     portDetail->layout()->removeWidget(frame);
     portConfig->setCornerWidget(frame, Qt::TopRightCorner);
 
-    {
-        QString theme = appSettings->value(kThemeKey).toString();
-        QPixmap logoPx(":/icons/logo.png");
-        if (theme.contains("dark", Qt::CaseInsensitive)) {
-            QImage img = logoPx.toImage();
-            img.invertPixels(QImage::InvertRgb);
-            logoPx = QPixmap::fromImage(img);
-        }
-        emptyLogo->setPixmap(logoPx.scaled(90, 90, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        emptyLogo->setAlignment(Qt::AlignCenter);
-    }
+    emptyLogo->setAlignment(Qt::AlignCenter);
+    updateThemedIcons();
 
-    {
-        QString theme = appSettings->value(kThemeKey).toString();
-        QString iconPath;
-        if (theme.startsWith("material-dark", Qt::CaseInsensitive))
-            iconPath = ":/icons/apply_dark.png";   // fondo amarillo
-        else if (theme.contains("dark", Qt::CaseInsensitive)
-                 || theme.contains("qds", Qt::CaseInsensitive))
-            iconPath = ":/icons/apply_white.png";  // fondo accent oscuro
-        else
-            iconPath = ":/icons/apply_white.png";  // fondo accent claro
-        pbApply->setIcon(QIcon(iconPath));
-    }
     applyMsg_ = new ApplyMessage();
     portWidget->setPortGroupList(plm);
     streamsWidget->setPortGroupList(plm);
@@ -149,6 +129,38 @@ PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
     // Initially we don't have any ports/streams/devices
     //  - so send signal triggers
     when_portView_currentChanged(QModelIndex(), QModelIndex());
+}
+
+// The empty-view logo and the Apply icon depend on the theme
+void PortsWindow::updateThemedIcons()
+{
+    themedIconsUpdatePending_ = false;
+    const QString theme = appSettings->value(kThemeKey).toString();
+
+    QPixmap logoPx(":/icons/logo.png");
+    if (theme.contains("dark", Qt::CaseInsensitive)) {
+        QImage img = logoPx.toImage();
+        img.invertPixels(QImage::InvertRgb);
+        logoPx = QPixmap::fromImage(img);
+    }
+    emptyLogo->setPixmap(logoPx.scaled(90, 90, Qt::KeepAspectRatio,
+                                       Qt::SmoothTransformation));
+
+    pbApply->setIcon(QIcon(theme.startsWith("material-dark", Qt::CaseInsensitive)
+                ? ":/icons/apply_dark.png"      // yellow accent background
+                : ":/icons/apply_white.png"));  // dark/light accent background
+}
+
+void PortsWindow::changeEvent(QEvent *event)
+{
+    // ThemeManager::setTheme() changes the application style sheet (one
+    // StyleChange per change) and saves the theme name only afterwards, so
+    // update once control is back in the event loop
+    if ((event->type() == QEvent::StyleChange) && !themedIconsUpdatePending_) {
+        themedIconsUpdatePending_ = true;
+        QTimer::singleShot(0, this, &PortsWindow::updateThemedIcons);
+    }
+    QWidget::changeEvent(event);
 }
 
 PortsWindow::~PortsWindow()

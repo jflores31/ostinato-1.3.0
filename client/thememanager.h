@@ -34,6 +34,7 @@ public:
 
 private:
     QString themeDir_;
+    QString registeredRcc_;     // theme resource registered by setTheme()
 
     static ThemeManager *instance_;
 };

@@ -83,11 +83,17 @@ private slots:
     void when_actionPort_Configuration_triggered(
             const QModelIndex &portIndex = QModelIndex());
 
+protected:
+    void changeEvent(QEvent *event) override;
+
 private:
+    void updateThemedIcons();
+
     PortGroupList *plm;
     QString lastNewPortGroup;
     QSortFilterProxyModel *proxyPortModel;
     ApplyMessage *applyMsg_;
+    bool themedIconsUpdatePending_ = false;
 };
 
 #endif

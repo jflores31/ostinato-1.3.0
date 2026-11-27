@@ -346,13 +346,19 @@ void PortStatsWindow::on_tbGetStreamStats_clicked()
         dock->setWindowTitle(dock->widget()->windowTitle());
         dock->setObjectName("streamStatsDock");
         dock->setAttribute(Qt::WA_DeleteOnClose);
+        // MainWindow creates the "statsDock" dock (see mainwindow.cpp)
         QDockWidget *statsDock = mainWindow->findChild<QDockWidget*>(
                                                             "statsDock");
+        Q_ASSERT(statsDock);
         mainWindow->addDockWidget(Qt::BottomDockWidgetArea, dock);
 
         // Add stream stats tab to the immediate right of port-stats ...
-        mainWindow->tabifyDockWidget(statsDock, dock);
-        mainWindow->splitDockWidget(statsDock, dock, Qt::Horizontal);
+        if (statsDock) {
+            mainWindow->tabifyDockWidget(statsDock, dock);
+            mainWindow->splitDockWidget(statsDock, dock, Qt::Horizontal);
+        }
+        else
+            qWarning("statsDock not found, stream stats dock not tabified");
 
         // ... make it the currently visible tab  ...
         dock->show();

@@ -59,7 +59,7 @@ ThemeManager::ThemeManager()
     else if (themeDir_.contains(QRegularExpression("^/opt/.*/bin/")))
         themeDir_.replace("/bin/", "/share/");
 #endif
-    qDebug("Themes directory: %s", qPrintable(themeDir_));
+    qDebug("Themes directory: %s", qUtf8Printable(themeDir_));
 }
 
 QStringList ThemeManager::themeList()
@@ -82,15 +82,18 @@ void ThemeManager::setTheme(QString theme)
 {
     // Remove current theme, if we have one
     QString oldTheme = appSettings->value(kThemeKey).toString();
-    if (!oldTheme.isEmpty()) {
+    if (!oldTheme.isEmpty() || !registeredRcc_.isEmpty()) {
         // Remove stylesheet first so that there are
         // no references to resources when unregistering 'em
         qApp->setStyleSheet("");
-        QString rccFile = themeDir_ + oldTheme + ".rcc";
-        if (QResource::unregisterResource(rccFile)) {
+        // Only the resource this process registered: at startup the saved
+        // theme is not registered yet
+        if (!registeredRcc_.isEmpty()
+                && !QResource::unregisterResource(registeredRcc_)) {
             qDebug("Unable to unregister theme rccFile %s",
-                   qPrintable(rccFile));
+                   qUtf8Printable(registeredRcc_));
         }
+        registeredRcc_.clear();
         appSettings->setValue(kThemeKey, QVariant());
     }
 
@@ -101,14 +104,16 @@ void ThemeManager::setTheme(QString theme)
     QFile qssFile(themeDir_ + theme + ".qss");
     if (!qssFile.open(QFile::ReadOnly)) {
         qDebug("Unable to open theme qssFile %s",
-               qPrintable(qssFile.fileName()));
+               qUtf8Printable(qssFile.fileName()));
         return;
     }
 
     // Register theme resource before applying theme style sheet
     QString rccFile = themeDir_ + theme + ".rcc";
-    if (!QResource::registerResource(rccFile))
-        qDebug("Unable to register theme rccFile %s", qPrintable(rccFile));
+    if (QResource::registerResource(rccFile))
+        registeredRcc_ = rccFile;
+    else
+        qDebug("Unable to register theme rccFile %s", qUtf8Printable(rccFile));
 
 #if 0 // FIXME: debug only
     QDirIterator it(":", QDirIterator::Subdirectories);

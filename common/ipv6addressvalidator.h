@@ -62,8 +62,12 @@ public:
 
         while (addr.protocol() != QAbstractSocket::IPv6Protocol)
         {
-            len--;
-            Q_ASSERT(len >= 0);
+            // No prefix is a valid address (e.g. ":1") - QString::left(-1)
+            // returns the whole string, so stop before looping forever
+            if (--len < 0) {
+                input = QStringLiteral("::");
+                return;
+            }
             addr.setAddress(input.left(len));
         }
 

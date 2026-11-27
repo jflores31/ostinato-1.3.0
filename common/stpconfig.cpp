@@ -22,7 +22,6 @@ This module is developed by PLVision  <developers@plvision.eu>
 #include "stpconfig.h"
 #include "stp.h"
 
-#include <QRegularExpressionValidator>
 #include <QIntValidator>
 
 #define ONE_BYTE_MAX 255
@@ -59,11 +58,10 @@ public:
 StpConfigForm::StpConfigForm(QWidget *parent)
     : AbstractProtocolConfigForm(parent)
 {
-    QRegularExpression reMac("([0-9,a-f,A-F]{2,2}[:-]){5,5}[0-9,a-f,A-F]{2,2}");
     setupUi(this);
 
-    QRegularExpressionValidator *validateMACAddress =
-        new QRegularExpressionValidator(reMac, this);
+    // ui_root_id and ui_bridge_id are MacEdits: they keep their own
+    // validator, which accepts every common MAC address format
     UNumberValidator *validateByte =
         new UNumberValidator(0, ONE_BYTE_MAX, this);
     UNumberValidator *validate2Byte =
@@ -77,12 +75,10 @@ StpConfigForm::StpConfigForm(QWidget *parent)
     ui_bpdu_type->setValidator(validateByte);
 
     ui_root_id_priority->setValidator(validate2Byte);
-    ui_root_id->setValidator(validateMACAddress);
 
     ui_root_path_cost->setValidator(validate4Byte);
 
     ui_bridge_id_priority->setValidator(validate2Byte);
-    ui_bridge_id->setValidator(validateMACAddress);
 
     ui_port_id_priority->setValidator(validateByte);
     ui_port_id_number->setValidator(validateByte);

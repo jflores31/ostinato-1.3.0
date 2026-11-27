@@ -193,8 +193,11 @@ pcap_if_t* PortManager::GetPortList()
             if (guid2Luid(&guid, &luid) == NO_ERROR) {
                 WCHAR conn[256];
                 if (luid2Alias(&luid, conn, 256) == NO_ERROR) {
+                    // UTF-8: the description travels in a protobuf string
+                    // and the client decodes it as UTF-8 (the ANSI code
+                    // page garbled names like "Conexión de área local")
                     *(newDescriptions_.last()) = QString().fromWCharArray(conn)
-                                                            .toLocal8Bit();
+                                                            .toUtf8();
                     device->description = newDescriptions_.last()->data();
                 }
             }

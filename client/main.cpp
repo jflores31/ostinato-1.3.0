@@ -52,19 +52,33 @@ void NoMsgHandler(QtMsgType type, const QMessageLogContext &context,
 
 int main(int argc, char* argv[])
 {
-    QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
-    QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
+    // High DPI scaling and pixmaps are always enabled in Qt 6
     QApplication app(argc, argv);
     int exitCode;
 
     app.setWindowIcon(QIcon(":/icons/logo.ico"));
 
-    // Cargar Inter desde fonts/ junto al ejecutable
-    QString fontsDir = QCoreApplication::applicationDirPath() + "/fonts/";
-    QFontDatabase::addApplicationFont(fontsDir + "Inter-Regular.ttf");
-    QFontDatabase::addApplicationFont(fontsDir + "Inter-Medium.ttf");
-    QFontDatabase::addApplicationFont(fontsDir + "Inter-SemiBold.ttf");
-    QFontDatabase::addApplicationFont(fontsDir + "Inter-Bold.ttf");
+    // Use the Inter font family shipped in fonts/ next to the executable;
+    // without it the system font is kept
+    {
+        const QString fontsDir = QCoreApplication::applicationDirPath()
+                                    + "/fonts/";
+        QString family;
+        for (const char *file : {"Inter-Regular.ttf", "Inter-Medium.ttf",
+                                 "Inter-SemiBold.ttf", "Inter-Bold.ttf"}) {
+            const int id = QFontDatabase::addApplicationFont(fontsDir + file);
+            if (id < 0)
+                qWarning("Unable to load font %s%s", qUtf8Printable(fontsDir),
+                         file);
+            else if (family.isEmpty())
+                family = QFontDatabase::applicationFontFamilies(id).value(0);
+        }
+        if (!family.isEmpty()) {
+            QFont font = QApplication::font();
+            font.setFamily(family);
+            QApplication::setFont(font);
+        }
+    }
 
     app.setApplicationName("Ostinato");
     app.setOrganizationName("Ostinato");
