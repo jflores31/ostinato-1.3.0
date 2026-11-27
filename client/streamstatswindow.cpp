@@ -40,7 +40,7 @@ StreamStatsWindow::StreamStatsWindow(QAbstractItemModel *model, QWidget *parent)
     count++;
 
     filterModel_ = new StreamStatsFilterModel(this);
-    filterModel_->setFilterRegularExpression(QRegularExpression(kDefaultFilter_));
+    filterModel_->setColumnFilter(kDefaultFilter_);
     filterModel_->setSourceModel(model);
     streamStats->setModel(filterModel_);
 
@@ -64,9 +64,9 @@ StreamStatsWindow::~StreamStatsWindow()
 void StreamStatsWindow::on_actionShowDetails_triggered(bool checked)
 {
     if (checked)
-        filterModel_->setFilterRegularExpression(QRegularExpression(".*"));
+        filterModel_->setColumnFilter(".*");
     else
-        filterModel_->setFilterRegularExpression(QRegularExpression(kDefaultFilter_));
+        filterModel_->setColumnFilter(kDefaultFilter_);
 
     streamStats->resizeColumnsToContents();
 }

@@ -22,6 +22,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "ui_streamstatswindow.h"
 
+class StreamStatsFilterModel;
+
 class QAbstractItemModel;
 class QSortFilterProxyModel;
 
@@ -37,7 +39,7 @@ private slots:
 
 private:
     QString kDefaultFilter_{"^(?!Port).*"};
-    QSortFilterProxyModel *filterModel_;
+    StreamStatsFilterModel *filterModel_;
 };
 
 #endif

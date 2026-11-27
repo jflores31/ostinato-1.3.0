@@ -26,6 +26,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portgrouplist.h"
 #include "portstatsmodel.h"
 
+class PortStatsProxyModel;
+
 class QSortFilterProxyModel;
 class QStyledItemDelegate;
 
@@ -64,7 +66,7 @@ private slots:
 private:
     PortGroupList           *pgl;
     PortStatsModel          *model;
-    QSortFilterProxyModel   *proxyStatsModel;
+    PortStatsProxyModel   *proxyStatsModel;
     QStyledItemDelegate     *statusDelegate;
     QModelIndexList         selectedColumns;
 

@@ -120,10 +120,10 @@ void PortStatsWindow::showMyReservedPortsOnly(bool enabled)
 
     if (enabled) {
         QString rx(appSettings->value(kUserKey, kUserDefaultValue).toString());
-        proxyStatsModel->setFilterRegularExpression(QRegularExpression::escape(rx));
+        proxyStatsModel->setColumnFilter(QRegularExpression::escape(rx));
     }
     else
-        proxyStatsModel->setFilterRegularExpression(QRegularExpression(".*")); // match all
+        proxyStatsModel->setColumnFilter(".*"); // match all
 }
 
 /* ------------- SLOTS (private) -------------- */

@@ -27,6 +27,14 @@ ost_add_test(tst_streamrandom
     SOURCES linkstubs.cpp
     LIBS ostproto ostversion)
 
+# Header-only Q_OBJECT proxies: listed so AUTOMOC generates their meta objects
+ost_add_test(tst_proxyfilters
+    SOURCES
+        ${PROJECT_SOURCE_DIR}/client/portstatsproxymodel.h
+        ${PROJECT_SOURCE_DIR}/client/streamstatsfiltermodel.h
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS Qt6::Gui)
+
 # Connections to signals removed in Qt 6 (widgets created offscreen)
 ost_add_test(tst_signalconnections
     SOURCES
