@@ -34,6 +34,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QPixmap>
 #include <QSettings>
 #include <QSplashScreen>
+#include <QTimer>
 #include <QtGlobal>
 
 #include <google/protobuf/stubs/common.h>
@@ -106,9 +107,13 @@ int main(int argc, char* argv[])
     ThemeManager::instance()->setTheme(appSettings->value(kThemeKey).toString());
 
 
-    mainWindow = new MainWindow;
-    mainWindow->show();
-    splash.finish(mainWindow);
+    MainWindow *window = new MainWindow;
+    mainWindow = window;
+    window->show();
+    splash.finish(window);
+    // Queued, so that it runs with the splash screen closed and the window
+    // up: opening a session can show dialogs
+    QTimer::singleShot(0, window, &MainWindow::openCommandLineSession);
     exitCode =  app.exec();
 
     delete mainWindow;

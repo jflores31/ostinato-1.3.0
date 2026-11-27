@@ -58,8 +58,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "version.h"
 
-// Increment when adding/removing QDockWidgets to force layout reset on upgrade
-static const int kMainWindowLayoutVersion = 3;
+// Increment when adding/removing QDockWidgets (or when the saved state
+// format changes, e.g. the Qt 6 port) to force a layout reset on upgrade
+static const int kMainWindowLayoutVersion = 4;
 
 PortGroupList    *pgl;
 LogsModel        *appLogs;
@@ -81,18 +82,16 @@ MainWindow::MainWindow(QWidget *parent)
         serverApp.append("/drone");
 #endif
 
-        qDebug("staring local server - %s", qPrintable(serverApp));
+        qDebug("staring local server - %s", qUtf8Printable(serverApp));
         localServer_ = new QProcess(this);
-        connect(localServer_, SIGNAL(finished(int, QProcess::ExitStatus)),
-                SLOT(onLocalServerFinished(int, QProcess::ExitStatus)));
-
-#if QT_VERSION >= 0x050600
-        connect(localServer_, SIGNAL(errorOccurred(QProcess::ProcessError)),
-                SLOT(onLocalServerError(QProcess::ProcessError)));
-#else
-        connect(localServer_, SIGNAL(error(QProcess::ProcessError)),
-                SLOT(onLocalServerError(QProcess::ProcessError)));
-#endif
+        connect(localServer_, &QProcess::finished,
+                this, &MainWindow::onLocalServerFinished);
+        // Queued: on Windows a drone that fails to start is reported from
+        // within start(), i.e. from this constructor, while the splash
+        // screen is still up and this window not shown yet. (A queued
+        // SIGNAL()/SLOT() connection cannot carry QProcess::ProcessError.)
+        connect(localServer_, &QProcess::errorOccurred,
+                this, &MainWindow::onLocalServerError, Qt::QueuedConnection);
         localServer_->setProcessChannelMode(QProcess::ForwardedChannels);
         localServer_->start(serverApp, QStringList());
         QTimer::singleShot(5000, this, SLOT(stopLocalServerMonitor()));
@@ -148,23 +147,26 @@ MainWindow::MainWindow(QWidget *parent)
 
     portsWindow->setFocus();
 
-    // Save default geometry+layout (200px stats) before any user state is restored
+    // Default geometry, before the last used one is restored, for
+    // "Restore Defaults"
     defaultGeometry_ = geometry();
-#if QT_VERSION >= 0x050600
-    resizeDocks({statsDock}, {200}, Qt::Vertical);
-#endif
-    defaultLayout_ = saveState(0);
 
-    // ... before restoring the last used settings
     QRect geom = appSettings->value(kApplicationWindowGeometryKey).toRect();
     if (!geom.isNull())
         setGeometry(geom);
-    // Skip restore if layout version changed (avoids corrupt state from old portsDock layout)
-    if (appSettings->value("mainWindow/layoutVersion", 0).toInt() == kMainWindowLayoutVersion) {
+
+    // Skip restore if layout version changed (avoids corrupt state from old
+    // portsDock layout or an older Qt)
+    bool layoutRestored = false;
+    if (appSettings->value(kLayoutVersionKey, 0).toInt() == kMainWindowLayoutVersion) {
         QByteArray layout = appSettings->value(kApplicationWindowLayout).toByteArray();
         if (layout.size())
-            restoreState(layout, 0);
+            layoutRestored = restoreState(layout, 0);
     }
+    // Otherwise use the default dock layout - once the window is shown, as
+    // resizeDocks() needs the window's real size
+    if (!layoutRestored)
+        QTimer::singleShot(0, this, &MainWindow::applyDefaultDockLayout);
 
     connect(actionFileExit, SIGNAL(triggered()), this, SLOT(close()));
     connect(actionAboutQt, SIGNAL(triggered()), qApp, SLOT(aboutQt()));
@@ -181,14 +183,8 @@ MainWindow::MainWindow(QWidget *parent)
         pgl->addPortGroup(*pg);
     }
 
-    if (appParams.argumentCount()) {
-        QString fileName = appParams.argument(0);
-        if (QFile::exists(fileName))
-            openSession(fileName);
-        else
-            QMessageBox::information(NULL, qApp->applicationName(),
-                    QString("File not found: " + fileName));
-    }
+    // A session file given on the command line is opened by main(), with
+    // openCommandLineSession(), once the splash screen is closed
 
 #if 0
     {
@@ -219,7 +215,7 @@ MainWindow::~MainWindow()
         delete dock;
     Q_ASSERT(findChildren<QDockWidget*>("streamStatsDock").size() == 0);
 
-    appSettings->setValue("mainWindow/layoutVersion", kMainWindowLayoutVersion);
+    appSettings->setValue(kLayoutVersionKey, kMainWindowLayoutVersion);
     QByteArray layout = saveState(0);
     appSettings->setValue(kApplicationWindowLayout, layout);
     appSettings->setValue(kApplicationWindowGeometryKey, geometry());
@@ -285,6 +281,21 @@ _exit:
 void MainWindow::on_actionOpenSession_triggered()
 {
     openSession();
+}
+
+// Opens the session file given on the command line, if any. It may show
+// dialogs, so main() calls it once the splash screen is closed.
+void MainWindow::openCommandLineSession()
+{
+    if (!appParams.argumentCount())
+        return;
+
+    const QString fileName = appParams.argument(0);
+    if (QFile::exists(fileName))
+        openSession(fileName);
+    else
+        QMessageBox::warning(this, qApp->applicationName(),
+                             tr("File not found: %1").arg(fileName));
 }
 
 void MainWindow::on_actionSaveSession_triggered()
@@ -360,13 +371,28 @@ void MainWindow::on_actionPreferences_triggered()
     delete preferences;
 }
 
+// Port stats and logs tabbed in the bottom dock area, port stats on top
+// and 200 px high. resizeDocks() only takes effect once the window has its
+// real size, so this runs after the window has been shown.
+void MainWindow::applyDefaultDockLayout()
+{
+    statsDock->setFloating(false);
+    logsDock_->setFloating(false);
+    addDockWidget(Qt::BottomDockWidgetArea, statsDock);
+    addDockWidget(Qt::BottomDockWidgetArea, logsDock_);
+    tabifyDockWidget(statsDock, logsDock_);
+    statsDock->show();
+    statsDock->raise();
+    resizeDocks({statsDock}, {200}, Qt::Vertical);
+}
+
 void MainWindow::on_actionViewRestoreDefaults_triggered()
 {
     // Use the saved default geometry/layout, however keep the
     // window location same
     defaultGeometry_.moveTo(geometry().topLeft());
     setGeometry(defaultGeometry_);
-    restoreState(defaultLayout_, 0);
+    applyDefaultDockLayout();
 
     // Add streamStats as tabs
     QList<QDockWidget*> streamStatsDocks
@@ -419,15 +445,12 @@ void MainWindow::on_actionHelpAbout_triggered()
 void MainWindow::stopLocalServerMonitor()
 {
     // We are only interested in startup errors
-#if QT_VERSION >= 0x050600
-    disconnect(localServer_, SIGNAL(errorOccurred(QProcess::ProcessError)),
-            this, SLOT(onLocalServerError(QProcess::ProcessError)));
-#else
-    disconnect(localServer_, SIGNAL(error(QProcess::ProcessError)),
-            this, SLOT(onLocalServerError(QProcess::ProcessError)));
-#endif
-    disconnect(localServer_, SIGNAL(finished(int, QProcess::ExitStatus)),
-            this, SLOT(onLocalServerFinished(int, QProcess::ExitStatus)));
+    if (!localServer_)      // no local drone (-c)
+        return;
+    disconnect(localServer_, &QProcess::errorOccurred,
+               this, &MainWindow::onLocalServerError);
+    disconnect(localServer_, &QProcess::finished,
+               this, &MainWindow::onLocalServerFinished);
 }
 
 void MainWindow::onLocalServerFinished(int exitCode,

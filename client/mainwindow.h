@@ -48,11 +48,12 @@ private:
     QDockWidget        *logsDock_;
 
     QRect defaultGeometry_;
-    QByteArray defaultLayout_;
 
 public:
     MainWindow(QWidget *parent = 0);
     ~MainWindow();
+
+    void openCommandLineSession();
 
 public slots:
     void on_actionOpenSession_triggered();
@@ -65,6 +66,7 @@ public slots:
     void on_actionHelpAbout_triggered();
 
 private slots:
+    void applyDefaultDockLayout();
     void stopLocalServerMonitor();
     void onLocalServerFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onLocalServerError(QProcess::ProcessError error);
