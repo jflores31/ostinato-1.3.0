@@ -25,7 +25,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 class ThemeManager
 {
 public:
-    ThemeManager();
+    // themeDir: where the themes are, by default next to the executable
+    explicit ThemeManager(const QString &themeDir = QString());
 
     QStringList themeList();
     void setTheme(QString theme);
@@ -33,8 +34,13 @@ public:
     static ThemeManager* instance();
 
 private:
+    void applyThemeLook(const QString &theme, const QString &styleSheet);
+    void applyNativeLook();
+
     QString themeDir_;
     QString registeredRcc_;     // theme resource registered by setTheme()
+    QString nativeStyle_;       // style replaced by Fusion, to restore
+    bool linkColorSet_ = false; // application palette with a theme link colour
 
     static ThemeManager *instance_;
 };

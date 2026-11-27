@@ -31,6 +31,13 @@ ost_add_test(tst_icononlydelegate
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS Qt6::Widgets)
 
+# Applies the themes built next to the executables by client/themes
+ost_add_test(tst_thememanager
+    SOURCES ${PROJECT_SOURCE_DIR}/client/thememanager.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS Qt6::Widgets)
+add_dependencies(tst_thememanager ostinato_themes)
+
 ost_add_test(tst_streamrandom
     SOURCES linkstubs.cpp
     LIBS ostproto ostversion)

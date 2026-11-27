@@ -92,12 +92,12 @@
               <property name="text"><string>Usa &lt;b&gt;File → New Port Group&lt;/b&gt; para agregar un grupo de puertos, luego selecciona un puerto en la lista de la izquierda.</string></property>
               <property name="alignment"><set>Qt::AlignLeft|Qt::AlignVCenter</set></property>
               <property name="wordWrap"><bool>true</bool></property>
-              <property name="styleSheet"><string notr="true">font-size: 10pt; color: #888888;</string></property>
+              <property name="styleSheet"><string notr="true">font-size: 10pt;</string></property>
              </widget>
             </item>
             <item>
              <widget class="QLabel" name="emptyHelp">
-              <property name="text"><string>&lt;a href=&quot;https://ostinato.org/quick-start&quot; style=&quot;color:#0078d4;&quot;&gt;Ver guía de inicio rápido&lt;/a&gt;</string></property>
+              <property name="text"><string>&lt;a href=&quot;https://ostinato.org/quick-start&quot;&gt;Ver guía de inicio rápido&lt;/a&gt;</string></property>
               <property name="alignment"><set>Qt::AlignLeft|Qt::AlignVCenter</set></property>
               <property name="openExternalLinks"><bool>true</bool></property>
               <property name="styleSheet"><string notr="true">font-size: 9pt;</string></property>

@@ -137,8 +137,10 @@ void PortsWindow::updateThemedIcons()
     themedIconsUpdatePending_ = false;
     const QString theme = appSettings->value(kThemeKey).toString();
 
+    // The logo is dark: inverted on a dark background - that of the theme
+    // style sheet, or of the system palette without a theme
     QPixmap logoPx(":/icons/logo.png");
-    if (theme.contains("dark", Qt::CaseInsensitive)) {
+    if (palette().color(QPalette::Window).lightness() < 128) {
         QImage img = logoPx.toImage();
         img.invertPixels(QImage::InvertRgb);
         logoPx = QPixmap::fromImage(img);
@@ -153,10 +155,14 @@ void PortsWindow::updateThemedIcons()
 
 void PortsWindow::changeEvent(QEvent *event)
 {
-    // ThemeManager::setTheme() changes the application style sheet (one
-    // StyleChange per change) and saves the theme name only afterwards, so
-    // update once control is back in the event loop
-    if ((event->type() == QEvent::StyleChange) && !themedIconsUpdatePending_) {
+    // ThemeManager::setTheme() changes the application style sheet, and the
+    // style between a theme and none (several StyleChange events), and saves
+    // the theme name only afterwards, so update once control is back in the
+    // event loop. Without a theme, the system palette follows the light or
+    // dark mode of the system (PaletteChange).
+    const bool themeChange = (event->type() == QEvent::StyleChange)
+                             || (event->type() == QEvent::PaletteChange);
+    if (themeChange && !themedIconsUpdatePending_) {
         themedIconsUpdatePending_ = true;
         QTimer::singleShot(0, this, &PortsWindow::updateThemedIcons);
     }

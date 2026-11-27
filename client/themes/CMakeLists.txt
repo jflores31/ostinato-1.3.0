@@ -63,7 +63,7 @@ foreach(theme IN LISTS fluent_themes)
     qt_add_binary_resources(ostinato_theme_${theme}
         "${CMAKE_CURRENT_BINARY_DIR}/${theme}.qrc"
         DESTINATION "${theme_dir}/${theme}.rcc")
-    add_dependencies(ostinato ostinato_theme_${theme})
+    add_dependencies(ostinato_themes ostinato_theme_${theme})
 
     install(FILES "${theme_dir}/${theme}.qss" "${theme_dir}/${theme}.rcc"
             DESTINATION "${CMAKE_INSTALL_BINDIR}/themes")
