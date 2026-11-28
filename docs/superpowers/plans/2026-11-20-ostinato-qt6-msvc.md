@@ -283,10 +283,12 @@ Comprobado en la app real: el `.ossn` antiguo se abre desde `…\测试-ñ\sesi�
   - Se usan los 6 temas y el estilo nativo claro y oscuro.
   - El contraste, medido contra el fondo real de los píxeles, va de 4,73:1 (nativo claro) a 8,03:1. No se vieron en la pantalla real.
 
-**Hallazgo nuevo, sin corregir:** con qds-dark y qds-light, los campos de las páginas de "Protocol Data" no tienen borde ni fondo propio.
-- Afecta a las cajas de texto (MAC, IPv4, "Override …"), a los combos, al marco del grupo Source/Destination y a los botones "…" y "Compile".
-- **Causa:** la regla de QDarkStyle `QToolBox QScrollArea QWidget QWidget { padding: 0px; border: 0px; background-color: … }` alcanza a todos los widgets de la página, porque QToolBox mete cada página en un QScrollArea.
-- Viene de upstream. Los temas fluent y material no la tienen.
+**Hallazgo nuevo, corregido el mismo día:** con qds-dark y qds-light, los campos de las páginas de "Protocol Data" no tenían borde ni fondo propio.
+- Afectaba a las cajas de texto (MAC, IPv4, "Override …"), a los combos, al marco del grupo Source/Destination y al botón "Compile".
+- **Causa:** la regla de QDarkStyle `QToolBox QScrollArea QWidget QWidget { padding: 0px; border: 0px; background-color: … }`, pensada para la página, alcanza a todos sus widgets, porque QToolBox mete cada página en un QScrollArea. Viene de upstream; fluent y material no la tienen.
+- **Arreglo:** overrides al final de `qds-*.qss`, que devuelven a cada control su regla con un selector de tipo más. Las reglas de estado (`:hover`, `:focus`, `:default`…) siguen ganando.
+- **Test:** `toolBoxPagesLookAsElsewhere` pone los controles de los `.ui` de protocolo en un widget normal y en una página de QToolBox, y compara tamaño y píxeles con los 6 temas. Fallaba con qds en 11 controles; ahora pasa con los 6 temas.
+- **Comprobado** en la galería offscreen con `mac.ui`, `ip4.ui` y `userscript.ui` dentro de `streamconfigdialog.ui`.
 
 **Sin verificar:** Ctrl+C en `Drone.exe`.
 

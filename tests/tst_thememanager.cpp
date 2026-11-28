@@ -12,15 +12,26 @@
 #include "settings.h"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QFile>
+#include <QGroupBox>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QLoggingCategory>
 #include <QPalette>
+#include <QPushButton>
+#include <QRadioButton>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSettings>
+#include <QSpinBox>
 #include <QStyle>
 #include <QTemporaryDir>
+#include <QTextEdit>
+#include <QToolBox>
+#include <QToolButton>
 #include <QtTest>
 
 QSettings *appSettings = nullptr;
@@ -76,6 +87,17 @@ protected:
     }
 };
 
+// What widget draws, on the same background whatever its parent: grab()
+// would first fill with the Window colour of the widget's palette, which
+// it inherits from the parent
+QImage drawn(QWidget *widget)
+{
+    QImage image(widget->size(), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::magenta);
+    widget->render(&image, QPoint(), QRegion(), QWidget::DrawChildren);
+    return image;
+}
+
 } // namespace
 
 class TestThemeManager : public QObject
@@ -98,6 +120,8 @@ private slots:
     void sameThemeIsNotAppliedAgain();
     void themesFollowSystemFontSize_data();
     void themesFollowSystemFontSize();
+    void toolBoxPagesLookAsElsewhere_data();
+    void toolBoxPagesLookAsElsewhere();
 
 private:
     QTemporaryDir dir_;
@@ -256,6 +280,94 @@ void TestThemeManager::themesFollowSystemFontSize()
         headerSize = it.next().captured(1).trimmed();
     QVERIFY2(headerSize.isEmpty() || (headerSize == "13.5pt"),
              qPrintable("header sections: font-size " + headerSize));
+}
+
+// The stream dialog shows the protocol widgets as pages of a QToolBox, which
+// puts each page in a QScrollArea: a theme must draw the controls there as
+// anywhere else. QDarkStyle's "QToolBox QScrollArea QWidget QWidget" rule
+// took the frame, background and padding of every widget on a page, so the
+// address fields had no visible box.
+void TestThemeManager::toolBoxPagesLookAsElsewhere_data()
+{
+    QTest::addColumn<QString>("theme");
+    for (const char *theme : {"fluent-dark", "fluent-light", "material-dark",
+                              "material-light", "qds-dark", "qds-light"})
+        QTest::newRow(theme) << QString(theme);
+}
+
+void TestThemeManager::toolBoxPagesLookAsElsewhere()
+{
+    QFETCH(QString, theme);
+
+    ThemeManager themes;
+    const auto removeTheme = qScopeGuard([&themes] { themes.setTheme("default"); });
+    themes.setTheme(theme);
+
+    // The controls of the protocol forms (common/*.ui), one below the other
+    auto addControls = [](QWidget *parent) {
+        auto *combo = new QComboBox(parent);
+        combo->addItems({"Fixed", "Increment"});
+        auto *list = new QListWidget(parent);
+        list->addItems({"Option 1", "Option 2"});
+        auto *edit = new QTextEdit("text", parent);
+        auto *spin = new QSpinBox(parent);
+        spin->setValue(16);
+        auto *tool = new QToolButton(parent);
+        tool->setText("...");
+        const QList<QWidget*> controls{
+            new QLineEdit("00:11:22:33:44:55", parent),
+            new QLabel("Destination", parent),
+            new QCheckBox("Override Length", parent),
+            new QRadioButton("Fixed", parent),
+            combo, spin, tool,
+            new QPushButton("Compile", parent),
+            new QGroupBox("Source", parent),
+            edit, list,
+            combo->view()};
+        int y = 0;
+        for (QWidget *control : controls) {
+            control->setFocusPolicy(Qt::NoFocus);   // no focus frame
+            if (control == combo->view())
+                continue;
+            control->ensurePolished();
+            QSize size = control->sizeHint().expandedTo(QSize(180, 0));
+            if (qobject_cast<QAbstractScrollArea*>(control)
+                    || qobject_cast<QGroupBox*>(control))
+                size = QSize(220, 90);
+            control->setGeometry(QRect(QPoint(0, y), size));
+            y += size.height() + 8;
+        }
+        combo->view()->resize(180, 60);
+        return controls;
+    };
+
+    QWidget plain;
+    const QList<QWidget*> outside = addControls(&plain);
+    QToolBox toolBox;
+    auto *page = new QWidget;
+    toolBox.addItem(page, "Protocol");
+    const QList<QWidget*> inside = addControls(page);
+    plain.resize(400, 900);
+    toolBox.resize(400, 940);
+    plain.show();
+    toolBox.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&toolBox));
+    // The cursor may be on a control of either window: no hover state
+    for (QWidget *control : outside + inside)
+        control->setAttribute(Qt::WA_UnderMouse, false);
+
+    QStringList differ;
+    for (int i = 0; i < outside.size(); i++) {
+        const char *name = outside.at(i)->metaObject()->className();
+        if (inside.at(i)->sizeHint() != outside.at(i)->sizeHint()) {
+            differ << QString("%1 size hint").arg(name);
+            continue;
+        }
+        if (drawn(inside.at(i)) != drawn(outside.at(i)))
+            differ << QString(name);
+    }
+    QVERIFY2(differ.isEmpty(), qPrintable("drawn otherwise on a tool box page: "
+                                          + differ.join(", ")));
 }
 
 void TestThemeManager::registersOnlyCurrentTheme()

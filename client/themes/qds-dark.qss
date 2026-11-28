@@ -2275,3 +2275,60 @@ QPushButton:default {
 QHeaderView::section {
   font-size: system-font-size;
 }
+
+/* Protocol pages of the stream dialog: QToolBox puts each page in a
+   QScrollArea, and the upstream rule "QToolBox QScrollArea QWidget QWidget"
+   - meant for the page - also took the border, padding and background of
+   every control on it: address fields without a box, flat buttons. The
+   controls get their own rules back, with one type selector more than that
+   rule (:hover, :focus and other state rules still win) */
+QToolBox QScrollArea QWidget QWidget QCheckBox,
+QToolBox QScrollArea QWidget QWidget QRadioButton {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+QToolBox QScrollArea QWidget QWidget QGroupBox,
+QToolBox QScrollArea QWidget QWidget QAbstractScrollArea {
+  border: 1px solid #455364;
+  padding: 2px;
+}
+
+QToolBox QScrollArea QWidget QWidget QStackedWidget {
+  border: 1px solid #19232D;
+  padding: 2px;
+}
+
+QToolBox QScrollArea QWidget QWidget QProgressBar {
+  border: 1px solid #455364;
+}
+
+QToolBox QScrollArea QWidget QWidget QAbstractSpinBox,
+QToolBox QScrollArea QWidget QWidget QLineEdit {
+  border: 1px solid #455364;
+  padding: 2px 4px;
+}
+
+QToolBox QScrollArea QWidget QWidget QComboBox {
+  border: 1px solid #455364;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+QToolBox QScrollArea QWidget QWidget QLabel,
+QToolBox QScrollArea QWidget QWidget QTabWidget,
+QToolBox QScrollArea QWidget QWidget QTabBar,
+QToolBox QScrollArea QWidget QWidget QAbstractItemView QLineEdit {
+  padding: 2px;
+}
+
+QToolBox QScrollArea QWidget QWidget QPushButton,
+QToolBox QScrollArea QWidget QWidget QToolButton {
+  background-color: #455364;
+  border: none;
+  padding: 2px;
+}
+
+QToolBox QScrollArea QWidget QWidget QHeaderView {
+  background-color: #455364;
+}
