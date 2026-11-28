@@ -314,7 +314,11 @@ Comprobado en la app real: el `.ossn` antiguo se abre desde `…\测试-ñ\sesi�
   - Lleva `ostinato-1.3.0-custom.1-windows-x64.zip` (46 archivos, 17,7 MB, SHA-256 `4d62bb59…fa10`) y `SHA256SUMS`.
   - La distribución es la de `cmake --install` sin `bin/streams/`, donde el usuario guarda sus streams.
 - **Paquete NuGet** `Ostinato` 1.3.0-custom.1 en GitHub Packages, enlazado al repositorio, con la distribución bajo `tools/ostinato-windows`.
-- **Comprobado:** los dos archivos descargados de GitHub tienen el mismo SHA-256 que los locales. Ambos son privados, como el repositorio.
+- **Comprobado:** los dos archivos descargados de GitHub tienen el mismo SHA-256 que los locales. Al publicarse eran privados, como el repositorio.
+- **Visibilidad:** el 2026-11-28 el usuario hizo público el repositorio.
+  - El Release y su zip se descargan sin sesión (HTTP 200).
+  - El paquete NuGet conserva su visibilidad propia, privada, que solo se cambia en su configuración en github.com y no se puede deshacer.
+  - Antes se revisó el historial: no tiene tokens, claves ni archivos de credenciales.
 - **Script:** `packaging/make_release.py` genera los tres archivos y reproduce el zip publicado byte a byte. El proceso está en el README ("Releasing") y en la skill (4b).
 
 **Nota:** Windows Defender puso en cuarentena como `Trojan:Win32/Bearfoos.A!ml` (heurística) un `ostinato.exe` recién compilado que se ejecutó desde `%TEMP%`. El usuario lo revisó; las pruebas se repitieron desde `out\`.
