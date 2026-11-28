@@ -46,6 +46,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QMessageBox>
 #include <QProcess>
 #include <QProgressDialog>
+#include <QTextDocumentFragment>
 #include <QTimer>
 #include <QUrl>
 
@@ -458,9 +459,14 @@ void MainWindow::stopLocalServerMonitor()
 }
 
 void MainWindow::onLocalServerFinished(int exitCode,
-                                       QProcess::ExitStatus /*exitStatus*/)
+                                       QProcess::ExitStatus exitStatus)
 {
-    if (exitCode)
+    // A crash also emits errorOccurred(Crashed): reported once, by
+    // onLocalServerError(). On Windows QProcess counts as a crash the exit
+    // codes 0x80000000 to 0xCFFFFFFF (e.g. a DLL not found) and that of
+    // kill(); others, 0xE06D7363 (C++ exception) or -1 included, are a
+    // NormalExit reported here
+    if ((exitStatus == QProcess::NormalExit) && exitCode)
         reportLocalServerError();
 }
 
@@ -479,7 +485,8 @@ void MainWindow::reportLocalServerError()
                           "error 0x%1, exit status 0x%2 exit code 0x%3.</p>")
             .arg(localServer_->error(), 0, 16)
             .arg(localServer_->exitStatus(), 0, 16)
-            .arg(localServer_->exitCode(), 0, 16);
+            // unsigned: Windows exit codes such as 0xC0000135 are negative
+            .arg(quint32(localServer_->exitCode()), 0, 16);
     if (localServer_->error() == QProcess::FailedToStart)
         errorStr.append(tr("<p>The drone program does not exist at %1 or you "
                            "don't have sufficient permissions to execute it."
@@ -490,13 +497,22 @@ void MainWindow::reportLocalServerError()
                            "TCP port 7878 - maybe a drone process is already "
                            "running?</p>"));
 #ifdef Q_OS_WIN32
-    if (localServer_->exitCode() == STATUS_DLL_NOT_FOUND)
+    // drone delay-loads wpcap.dll/Packet.dll: without Npcap it does not fail
+    // to load but at the first pcap call, with the delay-load exception
+    // VcppException(ERROR_SEVERITY_ERROR, ERROR_MOD_NOT_FOUND)
+    const DWORD kDelayLoadModuleNotFound = 0xC06D007E;
+    const DWORD exitCode = DWORD(localServer_->exitCode());
+    if ((exitCode == STATUS_DLL_NOT_FOUND)
+            || (exitCode == kDelayLoadModuleNotFound))
         errorStr.append(tr("<p>This is most likely because Packet.dll "
                            "was not found - make sure you have "
                            "<a href='%1'>npcap installed and accessible</a>."
                            "</p>")
                                 .arg(jumpUrl("winpcap")));
 #endif
+    qWarning("Local drone: %s",
+             qUtf8Printable(QTextDocumentFragment::fromHtml(errorStr)
+                                .toPlainText()));
     msgBox.setText(errorStr);
     msgBox.setInformativeText(tr("Try running drone directly."));
     msgBox.exec();

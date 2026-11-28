@@ -25,6 +25,7 @@ private slots:
     void clientDefaults();
     void clientFlags();
     void clientCompactedFlags();
+    void clientArgumentsKeepUnicode();
 };
 
 void TestParams::clientDefaults()
@@ -55,6 +56,19 @@ void TestParams::clientCompactedFlags()
     QCOMPARE(params.optLocalDrone(), false);
     QCOMPARE(params.optLogsDisabled(), false);
     QCOMPARE(params.argumentCount(), 0);
+}
+
+// main() passes QCoreApplication::arguments(), which on Windows comes from
+// the UTF-16 command line; argv is in the ANSI code page, where a session
+// path with other characters arrives as '?'
+void TestParams::clientArgumentsKeepUnicode()
+{
+    Params params;
+    const QString session = QStringLiteral("C:/tmp/\u6d4b\u8bd5-\u00f1.ossn");
+    QCOMPARE(params.parseCommandLine(QStringList{"ostinato", "-c", session}), 2);
+    QCOMPARE(params.optLocalDrone(), false);
+    QCOMPARE(params.argumentCount(), 1);
+    QCOMPARE(params.argument(0), session);
 }
 
 QTEST_APPLESS_MAIN(TestParams)

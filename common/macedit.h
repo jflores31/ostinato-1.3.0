@@ -20,6 +20,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _MAC_EDIT_H
 #define _MAC_EDIT_H
 
+#include "macstring.h"
+
 #include <QLineEdit>
 #include <QRegularExpression>
 #include <QStringList>
@@ -98,8 +100,7 @@ inline quint64 MacEdit::value() const
 
 inline void MacEdit::setValue(quint64 val)
 {
-    setText(QString("%1").arg(val, 6*2, 16, QChar('0'))
-        .replace(QRegularExpression("([0-9a-fA-F]{2}\\B)"), "\\1:").toUpper());
+    setText(macToString(val));
 }
 
 inline void MacEdit::focusOutEvent(QFocusEvent *e)

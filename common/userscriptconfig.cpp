@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
 #include "userscriptconfig.h"
+#include "statuscolor.h"
 #include "userscript.h"
 
 #include <QMessageBox>
@@ -74,15 +75,16 @@ void UserScriptConfigForm::compileScript()
     storeWidget(protocol_);
     if (protocol_->isScriptValid())
     {
-        statusLabel->setText(QString("<font color=\"green\">Success</font>"));
+        statusLabel->setText(QString("<font color=\"%1\">Success</font>").arg(
+                statusColor(StatusColor::Success, statusLabel).name()));
         compileButton->setDisabled(true);
     }
     else
     {
-        statusLabel->setText(
-                QString("<font color=\"red\">Error: %1: %2</font>").arg(
-                protocol_->userScriptErrorLineNumber()).arg(
-                protocol_->userScriptErrorText()));
+        statusLabel->setText(QString("<font color=\"%1\">Error: %2: %3</font>")
+                .arg(statusColor(StatusColor::Error, statusLabel).name(),
+                     QString::number(protocol_->userScriptErrorLineNumber()),
+                     protocol_->userScriptErrorText().toHtmlEscaped()));
         compileButton->setEnabled(true);
     }
 }

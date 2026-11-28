@@ -18,13 +18,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
 #include "devicemodel.h"
-#include <QRegularExpression>
 
 #include "arpstatusmodel.h"
 #include "ndpstatusmodel.h"
 #include "port.h"
 
 #include "emulproto.pb.h"
+#include "macstring.h"
 #include "uint128.h"
 
 #include <QBrush>
@@ -119,9 +119,7 @@ QVariant DeviceModel::data(const QModelIndex &index, int role) const
         case kMacAddress:
             switch (role) {
                 case Qt::DisplayRole:
-                    return QString("%1").arg(dev->mac(), 6*2, 16, QChar('0'))
-                            .replace(QRegularExpression("([0-9a-fA-F]{2}\\B)"), "\\1:")
-                            .toUpper();
+                    return macToString(dev->mac());
                 default:
                     break;
             }

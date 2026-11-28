@@ -272,7 +272,8 @@ void GmpConfigForm::on_addGroupRecord_clicked()
     grpRec["groupRecordSourceList"] = QStringList();
     grpRec["overrideAuxDataLength"] = defRec.is_override_aux_data_length();
     grpRec["auxDataLength"] = defRec.aux_data_length();
-    grpRec["auxData"] = QString().fromStdString(defRec.aux_data()).toUtf8();
+    // protobuf bytes: kept as they are, not decoded as UTF-8 text
+    grpRec["auxData"] = QByteArray::fromStdString(defRec.aux_data());
 
     item->setData(Qt::UserRole, grpRec);
     item->setText(QString("%1: %2")

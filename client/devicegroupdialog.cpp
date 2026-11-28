@@ -120,17 +120,19 @@ DeviceGroupDialog::DeviceGroupDialog(
     // setup dialog to auto-resize as widgets are hidden or shown
     layout()->setSizeConstraint(QLayout::SetFixedSize);
 
-    connect(devicePerVlanCount, SIGNAL(valueChanged(const QString&)),
-            this, SLOT(updateTotalDeviceCount()));
+    // Pointer-to-member: QSpinBox::valueChanged(QString) no longer exists in
+    // Qt 6 and a SIGNAL() connect to it fails only at run time
+    connect(devicePerVlanCount, &QSpinBox::valueChanged,
+            this, &DeviceGroupDialog::updateTotalDeviceCount);
 
-    connect(ip4Address, SIGNAL(textEdited(const QString&)),
-            this, SLOT(updateIp4Gateway()));
-    connect(ip4PrefixLength, SIGNAL(valueChanged(const QString&)),
-            this, SLOT(updateIp4Gateway()));
-    connect(ip6Address, SIGNAL(textEdited(const QString&)),
-            this, SLOT(updateIp6Gateway()));
-    connect(ip6PrefixLength, SIGNAL(valueChanged(const QString&)),
-            this, SLOT(updateIp6Gateway()));
+    connect(ip4Address, &QLineEdit::textEdited,
+            this, &DeviceGroupDialog::updateIp4Gateway);
+    connect(ip4PrefixLength, &QSpinBox::valueChanged,
+            this, &DeviceGroupDialog::updateIp4Gateway);
+    connect(ip6Address, &QLineEdit::textEdited,
+            this, &DeviceGroupDialog::updateIp6Gateway);
+    connect(ip6PrefixLength, &QSpinBox::valueChanged,
+            this, &DeviceGroupDialog::updateIp6Gateway);
 
     loadDeviceGroup();
 }

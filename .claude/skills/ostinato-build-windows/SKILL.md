@@ -76,6 +76,8 @@ Layout: `Ostinato.exe` and `Drone.exe` (launchers, `launcher/`) at the top; `bin
 | link text unreadable on a theme | palette Link not set | declare `ostinato-link-color` in the theme |
 | layout restored badly after a Qt upgrade or dock change | saved `restoreState()` data | bump `kMainWindowLayoutVersion` (`mainwindow.cpp`) |
 | PowerShell script mixes up two variables | PowerShell names ignore case (`$G` is `$g`) | distinct names |
+| "the file contains a virus or potentially unwanted software"; `ostinato.exe` (build tree or a copy) unreadable or gone | Windows Defender heuristic detection (`Trojan:Win32/Bearfoos.A!ml`) of a freshly built, unsigned exe, seen when run from a `%TEMP%` copy | never touch Defender settings or exclusions: tell the user, who can review it in Windows Security > Protection history (allow, or submit as a false positive); relinking writes a new file |
+| `QObject::connect: No such signal QSpinBox::valueChanged(QString)` (or another overload) | string `SIGNAL()` connect to a signal overload Qt 6 removed: compiles, fails at run time | pointer-to-member `connect`; add the dialog to `tst_signalconnections` |
 
 ## 7. Before committing
 

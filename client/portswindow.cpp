@@ -27,6 +27,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portgrouplist.h"
 #include "portwidget.h"
 #include "settings.h"
+#include "statuscolor.h"
 #include "streamswidget.h"
 
 #include <QImage>
@@ -151,6 +152,8 @@ void PortsWindow::updateThemedIcons()
     pbApply->setIcon(QIcon(theme.startsWith("material-dark", Qt::CaseInsensitive)
                 ? ":/icons/apply_dark.png"      // yellow accent background
                 : ":/icons/apply_white.png"));  // dark/light accent background
+
+    renderApplyHint();
 }
 
 void PortsWindow::changeEvent(QEvent *event)
@@ -367,10 +370,9 @@ void PortsWindow::when_portView_currentChanged(const QModelIndex& currentIndex,
                 updateApplyHint(plm->port(current).portGroupId(),
                                 plm->port(current).id(), true);
             else if (plm->port(current).numStreams())
-                applyHint->setText("Click <img src=':/icons/control_play'/> "
-                                   "to transmit packets");
+                setApplyHint("Click {transmit} to transmit packets");
             else
-                applyHint->setText("");
+                setApplyHint(QString());
         }
     }
 
@@ -421,15 +423,37 @@ void PortsWindow::updateApplyHint(int /*portGroupId*/, int /*portId*/,
         bool configChanged)
 {
     if (configChanged)
-        applyHint->setText("Configuration has changed - "
-                           "<font color='red'><b>click Apply</b></font> "
-                           "to activate the changes");
+        setApplyHint("Configuration has changed - "
+                     "<font color='{error}'><b>click Apply</b></font> "
+                     "to activate the changes");
     else if (plm->getStreamModel()->rowCount() > 0)
-        applyHint->setText("Configuration activated - "
-                           "click <img src=':/icons/control_play'/> "
-                           "to transmit packets");
+        setApplyHint("Configuration activated - click {transmit} "
+                     "to transmit packets");
     else
-        applyHint->setText("Configuration activated");
+        setApplyHint("Configuration activated");
+}
+
+// The hint embeds the transmit icon and the error colour, which depend on
+// the theme (font size, light or dark background): hint keeps them as
+// {transmit} and {error}, rendered again by updateThemedIcons()
+void PortsWindow::setApplyHint(const QString &hint)
+{
+    applyHintText_ = hint;
+    renderApplyHint();
+}
+
+void PortsWindow::renderApplyHint()
+{
+    // control_play.png is 32x32: drawn at its own size it was taller than
+    // the hint line and covered the text
+    const int iconSize = applyHint->fontMetrics().height();
+    QString html = applyHintText_;
+    html.replace("{transmit}",
+                 QString("<img src=':/icons/control_play' width='%1' "
+                         "height='%1' style='vertical-align: middle'/>")
+                    .arg(iconSize));
+    html.replace("{error}", statusColor(StatusColor::Error, applyHint).name());
+    applyHint->setText(html);
 }
 
 void PortsWindow::updatePortViewActions(const QModelIndex& currentIndex)

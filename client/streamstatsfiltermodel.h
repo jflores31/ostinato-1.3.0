@@ -20,47 +20,31 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _STREAM_STATS_FILTER_MODEL_H
 #define _STREAM_STATS_FILTER_MODEL_H
 
-#include <QRegularExpression>
-#include <QSortFilterProxyModel>
+#include "columnfilterproxymodel.h"
 
-class StreamStatsFilterModel : public QSortFilterProxyModel
+// setColumnFilter() shows only the columns whose header title fully matches
+// the pattern
+class StreamStatsFilterModel : public ColumnFilterProxyModel
 {
     Q_OBJECT
 public:
     StreamStatsFilterModel(QObject *parent = 0)
-        : QSortFilterProxyModel(parent)
+        : ColumnFilterProxyModel(parent)
     {
-        setColumnFilter(".*");
-    }
-
-    // Shows only the columns whose header title fully matches pattern.
-    // Kept apart from filterRegularExpression() because in Qt 6
-    // setFilterRegularExpression() re-filters rows only.
-    void setColumnFilter(const QString &pattern)
-    {
-        // The titles contain newlines ("Total\nTx Pkts") and
-        // QRegExp::exactMatch() let '.' match them
-        columnFilter_ = QRegularExpression(
-                QRegularExpression::anchoredPattern(pattern),
-                QRegularExpression::DotMatchesEverythingOption);
-        invalidateColumnsFilter();
     }
 
 protected:
-    bool filterAcceptsColumn(int sourceColumn,
+    QString columnFilterText(int sourceColumn,
                              const QModelIndex &/*sourceParent*/) const override
     {
-        QString title = sourceModel()->headerData(sourceColumn, Qt::Horizontal)
-                                            .toString();
-        return columnFilter_.match(title).hasMatch();
+        return sourceModel()->headerData(sourceColumn, Qt::Horizontal)
+                    .toString();
     }
     bool filterAcceptsRow(int /*sourceRow*/,
                           const QModelIndex &/*sourceParent*/) const override
     {
         return true;
     }
-private:
-    QRegularExpression columnFilter_;
 };
 
 #endif

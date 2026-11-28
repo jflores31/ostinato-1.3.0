@@ -32,14 +32,18 @@ Params::Params()
     logsDisabled_ = true;
 }
 
-// Returns the number of options plus positional arguments found, like the
-// previous getopt() based implementation did
 int Params::parseCommandLine(int argc, char* argv[])
 {
     QStringList args;
     for (int i = 0; i < argc; i++)
         args << QString::fromLocal8Bit(argv[i]);
+    return parseCommandLine(args);
+}
 
+// Returns the number of options plus positional arguments found, like the
+// previous getopt() based implementation did
+int Params::parseCommandLine(const QStringList &args)
+{
     QCommandLineParser parser;
     parser.setSingleDashWordOptionMode(
             QCommandLineParser::ParseAsCompactedShortOptions);
@@ -50,7 +54,8 @@ int Params::parseCommandLine(int argc, char* argv[])
     parser.addOptions({remoteDrone, enableLogs, help, showVersion});
 
     if (!parser.parse(args) || parser.isSet(help)) {
-        printf("usage: %s [-cdhv]\n", argc > 0 ? argv[0] : "ostinato");
+        printf("usage: %s [-cdhv]\n",
+               args.isEmpty() ? "ostinato" : qPrintable(args.first()));
         exit(1);
     }
 

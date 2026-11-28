@@ -77,10 +77,10 @@ distribución en el árbol, instalar skills con `npx autoskills`.
 
 ### Task A1: Toolchain
 **Files:** Create `vcpkg.json`, `vcpkg-configuration.json`.
-- [ ] 👤 Qt Online Installer (tu cuenta Qt): Qt 6 LTS, kit MSVC 2022 64-bit + Qt 5 Compatibility Module.
-- [ ] 👤 Descargar el Npcap SDK → `D:\SDK\npcap-sdk`. Opcional: desinstalar WinPcap 4.1.3.
-- [ ] `vcpkg.json`: dependencia `protobuf`, `overrides: [{ "name": "protobuf", "version": "3.21.12" }]`, `builtin-baseline`. Comprobar con `vcpkg x-history protobuf`.
-- [ ] Verificar: `vcpkg install --triplet x64-windows-static-md` termina OK y `protoc --version` = `libprotoc 3.21.12`.
+- [x] 👤 Qt Online Installer (tu cuenta Qt): Qt 6 LTS, kit MSVC 2022 64-bit + Qt 5 Compatibility Module.
+- [x] 👤 Descargar el Npcap SDK → `D:\SDK\npcap-sdk`. Opcional: desinstalar WinPcap 4.1.3.
+- [x] `vcpkg.json`: dependencia `protobuf`, `overrides: [{ "name": "protobuf", "version": "3.21.12" }]`, `builtin-baseline`. Comprobar con `vcpkg x-history protobuf`.
+- [x] Verificar: `vcpkg install --triplet x64-windows-static-md` termina OK y `protoc --version` = `libprotoc 3.21.12`.
 
 ### Task A2: Limpieza + CMake de las librerías (skill `qt-cmake-project`)
 **Files:** Delete los generados (Makefiles, `.qmake.stash`, `*/release`, `*/debug`, `ui_*.h`, `object_script.*`, `common/*.pb.*`).
@@ -90,7 +90,7 @@ PUBLIC `protobuf::libprotobuf Qt6::Core Qt6::Network Qt6::Xml Qt6::Qml`), `ostpr
 `pbrpc`, `qhexedit2`, `modeltest` (solo Debug). Presets `msvc-debug`/`msvc-release` (Ninja, toolchain vcpkg,
 `binaryDir out/build/${presetName}`, `installDir out/ostinato-windows`). Cache `NPCAP_SDK_DIR` (por defecto `D:/SDK/npcap-sdk`).
 Opciones comunes: `/permissive- /Zc:__cplusplus /utf-8`, `NOMINMAX`, `WIN32_LEAN_AND_MEAN`, `_WIN32_WINNT=0x0A00`.
-- [ ] Verificar: `cmake --preset msvc-release` configura; `cmake --build --preset msvc-release --target ostproto pbrpc qhexedit2` sin errores. Commit.
+- [x] Verificar: `cmake --preset msvc-release` configura; `cmake --build --preset msvc-release --target ostproto pbrpc qhexedit2` sin errores. Commit.
 
 ### Task A3: Portabilidad MSVC (skill `ecc:cpp-build`)
 **Files:** Create `common/version.h`, `client/version.cpp.in`, `tests/CMakeLists.txt`, `tests/tst_params.cpp`.
@@ -99,8 +99,8 @@ Modify `client/params.cpp`, `server/params.cpp`, los ~30 `__PRETTY_FUNCTION__` (
 que hoy declaran `extern char *version` (`client/params.cpp:24`, `client/portgroup.cpp:44`, `server/params.cpp:26`,
 `server/drone_main.cpp:35`, `server/myservice.cpp:46`, `common/pythonfileformat.cpp:36`, …). **Con MSVC el tipo forma parte del nombre decorado**, así que la diferencia `char*`/`const char*` da `LNK2001`.
 `int Params::parseCommandLine(int argc, char* argv[])` mantiene su firma pública y pasa a usar `QCommandLineParser::parse(QStringList)`.
-- [ ] Test que falla `tst_params::clientFlags`: `{"ostinato","-c","-d","a.ossn"}` → `optLocalDrone()==false`, `optLogsDisabled()==false`, `argumentCount()==1`, `argument(0)=="a.ossn"`, retorno `2`. Lo mismo para drone con `-p 7879` → puerto 7879.
-- [ ] Implementar y pasar `ctest --preset msvc-release -R tst_params`. `configure_file` genera `version.cpp` con 1.3.0 y `custom@`. Commit.
+- [x] Test que falla `tst_params::clientFlags`: `{"ostinato","-c","-d","a.ossn"}` → `optLocalDrone()==false`, `optLogsDisabled()==false`, `argumentCount()==1`, `argument(0)=="a.ossn"`, retorno `2`. Lo mismo para drone con `-p 7879` → puerto 7879.
+- [x] Implementar y pasar `ctest --preset msvc-release -R tst_params`. `configure_file` genera `version.cpp` con 1.3.0 y `custom@`. Commit.
 
 ### Task A4: QtScript → QJSEngine
 **Files:** Modify `common/userscript.h:26-27,153-155`, `common/userscript.cpp` (27 usos). Create `tests/tst_userscript.cpp`.
@@ -108,77 +108,77 @@ que hoy declaran `extern char *version` (`client/params.cpp:24`, `client/portgro
 `newQMetaObject(&UserProtocol::staticMetaObject)`, `QJSValue::call(QJSValueList)`, errores con `isError()` + `property("lineNumber")`.
 La API pública de `UserScriptProtocol` y `UserProtocol` (`userscript.h:31,102`) no cambia: el script sigue
 definiendo `protocol.protocolFrameSize`, `protocolFrameValue`, `protocolFrameCksum` y `protocolId`.
-- [ ] Test que falla: un script con `protocolFrameSize` → 4 y `protocolFrameValue` → `[0xde,0xad,0xbe,0xef]`
+- [x] Test que falla: un script con `protocolFrameSize` → 4 y `protocolFrameValue` → `[0xde,0xad,0xbe,0xef]`
   hace que `UserScriptProtocol::protocolFrameValue(0)` == `QByteArray("\xde\xad\xbe\xef",4)`. Un script con error de sintaxis devuelve el error con su número de línea.
-- [ ] Implementar, pasar el test y commit.
+- [x] Implementar, pasar el test y commit.
 
 ### Task A5: Ejecutables cliente y drone (Core5Compat temporal)
 **Files:** Create `client/CMakeLists.txt`, `server/CMakeLists.txt`. Modify `server/drone_main.cpp`, `server/drone.rc` (rutas absolutas vía CMake).
 **Interfaces:** `ostinato` (`WIN32_EXECUTABLE`, `ostinato.qrc`, `ostinato.rc`, `Qt6::Core5Compat` temporal),
 `drone` (consola, `drone.rc`, `${NPCAP_SDK_DIR}/Lib/x64/{wpcap,Packet}.lib`, `iphlpapi`, `delayimp`,
 `/DELAYLOAD:wpcap.dll /DELAYLOAD:Packet.dll`). Al empezar `main` de drone: `SetDllDirectoryW(<GetSystemDirectory>\Npcap)`.
-- [ ] Verificar: `cmake --build --preset msvc-release` completo sin errores. Ir arreglando errores MSVC (VLAs, conversiones) con `ecc:cpp-build`.
-- [ ] Verificar: `drone.exe` registra la ruta de `wpcap.dll` cargada (`GetModuleFileName`), que debe contener `\Npcap\`; lista interfaces y escucha en 7878. Commit.
+- [x] Verificar: `cmake --build --preset msvc-release` completo sin errores. Ir arreglando errores MSVC (VLAs, conversiones) con `ecc:cpp-build`.
+- [x] Verificar: `drone.exe` registra la ruta de `wpcap.dll` cargada (`GetModuleFileName`), que debe contener `\Npcap\`; lista interfaces y escucha en 7878. Commit.
 
 ### Task A6: Retirar Core5Compat + rupturas silenciosas (skills `qt-development-skills:qt-cpp-review` + MCP `qt-docs`)
 **Files:** Modify los 37 archivos con APIs retiradas: `QRegExp`/`QRegExpValidator` (~45 usos), `qrand`/`qsrand` (~20),
 `QLinkedList` (`common/abstractprotocol.h:26`, `common/protocollist.h`, `common/streambase.h:24`), `QStringRef` (`common/pdmlreader.cpp:147`), `SkipEmptyParts`, `toTime_t`.
 Señales: `client/findreplace.cpp:78` y `client/streamconfigdialog.cpp:413` → `currentTextChanged`; `common/icmpconfig.cpp:37` y `client/streamconfigdialog.cpp:82` → `idClicked(int)`.
 Create `tests/tst_validators.cpp`, `tests/tst_streamrandom.cpp`.
-- [ ] Tests que fallan:
+- [x] Tests que fallan:
   - IPv4: `192.168.1.1` Acceptable; `192.168.1.1x` Invalid; `192.168.` Intermediate.
   - IPv6: `fe80::1` Acceptable; `fe80::g` Invalid.
   - Aleatoriedad: con `lenMode = e_fl_random`, min 64 y max 1518, `quint16 StreamBase::frameLen(int streamIndex) const` da el mismo valor dos veces para `i = 0..99`, y todos los valores están en `[64,1518]`.
-- [ ] Sustituir:
+- [x] Sustituir:
   - `QRegularExpression` + `anchoredPattern` donde había `exactMatch`
   - en `streambase.cpp:238`, un `QRandomGenerator gen(seed)` **local** en vez del `qsrand` global (que además afectaba a otros usuarios de `qrand`)
   - `QList`, `QStringView`, `Qt::SkipEmptyParts`, `toSecsSinceEpoch`
   - Quitar `Core5Compat` del CMake.
-- [ ] Verificar: build limpio + `ctest` verde + arrancar `ostinato.exe` (Debug) sin `No such signal` ni `connectSlotsByName: No matching signal` en la salida.
-- [ ] Revisión de interfaz: `qt-development-skills:qt-cpp-review` sobre los diálogos y validadores tocados (`findreplace`, `streamconfigdialog`, `icmpconfig`, `*addressvalidator.h`). Confirmar con `qt-docs` las señales que Qt 6 eliminó y resolver los hallazgos. Commit.
+- [x] Verificar: build limpio + `ctest` verde + arrancar `ostinato.exe` (Debug) sin `No such signal` ni `connectSlotsByName: No matching signal` en la salida.
+- [x] Revisión de interfaz: `qt-development-skills:qt-cpp-review` sobre los diálogos y validadores tocados (`findreplace`, `streamconfigdialog`, `icmpconfig`, `*addressvalidator.h`). Confirmar con `qt-docs` las señales que Qt 6 eliminó y resolver los hallazgos. Commit.
 
 ## Plan B — Bugs de la personalización (complejidad: BAJA-MEDIA; depende de A)
 
 ### Task B1: MacEdit (alta)
 **Files:** Modify `common/macedit.h:24-66`; Create `tests/tst_macedit.cpp`.
 **Interfaces:** `quint64 MacEdit::value() const` (pasa a `const`); `QRegularExpressionValidator` con ≤12 dígitos hex.
-- [ ] Test que falla (texto → valor):
+- [x] Test que falla (texto → valor):
   - `1` → `0x000000000001`; `0:1:2:3:4:5` → `0x000102030405`; `1:2` → `0x000000000102`
   - `aa-bb-cc-dd-ee-ff`, `AABB.CCDD.EEFF`, `aabbccddeeff`, `aa bb cc dd ee ff` → `0xAABBCCDDEEFF`
   - `aabbccddeeff0` → validador Invalid
-- [ ] Regla: si hay 3 grupos, cada uno se rellena a 4; si hay otro número de grupos, cada uno a 2; después `rightJustified(12,'0')`. Pasar el test y commit.
+- [x] Regla: si hay 3 grupos, cada uno se rellena a 4; si hay otro número de grupos, cada uno a 2; después `rightJustified(12,'0')`. Pasar el test y commit.
 
 ### Task B2: IconOnlyDelegate (media)
 **Files:** Modify `client/icononlydelegate.h`. Sobrescribir `initStyleOption` (quitar `HasDisplay`, `decorationSize` = tamaño del icono escalado a la fila, respetando `devicePixelRatio`), con `override` e `#include <QPainter>`.
-- [ ] Verificar: fila `e_COMBO_STATE` con icono centrado, sin texto ni doble pintado, al 100 % y al 150 % de escala.
-- [ ] Revisión de interfaz: `qt-development-skills:qt-ui-design` (tabla de estadísticas de puertos) + `qt-development-skills:qt-cpp-review` (`icononlydelegate.h`, `portstatsmodel.cpp`). Commit.
+- [x] Verificar: fila `e_COMBO_STATE` con icono centrado, sin texto ni doble pintado, al 100 % y al 150 % de escala.
+- [x] Revisión de interfaz: `qt-development-skills:qt-ui-design` (tabla de estadísticas de puertos) + `qt-development-skills:qt-cpp-review` (`icononlydelegate.h`, `portstatsmodel.cpp`). Commit.
 
 ### Task B3: Arranque y layout (media)
 **Files:** Modify `client/main.cpp:81-113`, `client/mainwindow.cpp:62,152-156,163,222`, `client/settings.h`.
 **Interfaces:** `const QString kLayoutVersionKey("mainWindow/layoutVersion")` en `settings.h`; `kMainWindowLayoutVersion = 4`.
-- [ ] `splash.close()` antes de los diálogos modales (o `openSession` diferido); `resizeDocks`/`saveState(0)` tras el primer `show()` con `QTimer::singleShot(0)`.
-- [ ] Verificar: abrir un `.ossn` con doble clic muestra el diálogo visible; "Restaurar layout" deja statsDock en 200 px.
-- [ ] Revisión de interfaz: `qt-development-skills:qt-ui-design` (splash, ventana principal, docks y separador) + `qt-development-skills:qt-cpp-review` (`main.cpp`, `mainwindow.cpp`). Commit.
+- [x] `splash.close()` antes de los diálogos modales (o `openSession` diferido); `resizeDocks`/`saveState(0)` tras el primer `show()` con `QTimer::singleShot(0)`.
+- [x] Verificar: abrir un `.ossn` con doble clic muestra el diálogo visible; "Restaurar layout" deja statsDock en 200 px.
+- [x] Revisión de interfaz: `qt-development-skills:qt-ui-design` (splash, ventana principal, docks y separador) + `qt-development-skills:qt-cpp-review` (`main.cpp`, `mainwindow.cpp`). Commit.
 
 ### Task B4: Arreglos menores (baja)
-- [ ] `portstatswindow.cpp:348` null-check + `Q_ASSERT` de `statsDock`
-- [ ] `main.cpp:64` comprobar el `-1` de `addApplicationFont` y aplicar Inter con `QApplication::setFont`
-- [ ] `FileDescription` distinto en cada `.rc`
-- [ ] Logo e iconos se actualizan al cambiar de tema (`portswindow.cpp:51-74`)
-- [ ] Upstream: `thememanager.cpp:90` condición invertida; `macaddressvalidator.h:32` sin comas; `stpconfig.cpp:80,85` no debe pisar el validador de `MacEdit`
-- [ ] Revisión de interfaz con `qt-development-skills:qt-ui-design` + `qt-cpp-review` sobre los archivos tocados
-- [ ] Commit
+- [x] `portstatswindow.cpp:348` null-check + `Q_ASSERT` de `statsDock`
+- [x] `main.cpp:64` comprobar el `-1` de `addApplicationFont` y aplicar Inter con `QApplication::setFont`
+- [x] `FileDescription` distinto en cada `.rc`
+- [x] Logo e iconos se actualizan al cambiar de tema (`portswindow.cpp:51-74`)
+- [x] Upstream: `thememanager.cpp:90` condición invertida; `macaddressvalidator.h:32` sin comas; `stpconfig.cpp:80,85` no debe pisar el validador de `MacEdit`
+- [x] Revisión de interfaz con `qt-development-skills:qt-ui-design` + `qt-cpp-review` sobre los archivos tocados
+- [x] Commit
 
 ## Plan C — Distribución reproducible (complejidad: MEDIA; depende de A)
 
 ### Task C1: Temas (skill `qt-development-skills:qt-ui-design`)
 **Files:** Create `client/themes/fluent-dark.qss`, `fluent-light.qss`, `client/themes/fluent-*/` (SVG + `.qrc`). Modify los 4 `.qss` upstream (solo añadir al final).
-- [ ] Overrides en los 6 temas:
+- [x] Overrides en los 6 temas:
   - `QMainWindow::separator`: 5 px, semitransparente, acento al pasar el ratón
   - cabecera vertical con `text-transform: none`
   - `QTableView#streamStats`
-- [ ] Los `.rcc` de fluent se generan con `qt_add_binary_resources`. Verificar que los 6 aparecen en Preferencias y se aplican.
-- [ ] Auditoría de los 6 temas con `qt-development-skills:qt-ui-design`:
+- [x] Los `.rcc` de fluent se generan con `qt_add_binary_resources`. Verificar que los 6 aparecen en Preferencias y se aplican.
+- [x] Auditoría de los 6 temas con `qt-development-skills:qt-ui-design`:
   - contraste de texto y acento
   - estados hover, pressed, disabled y focus
   - coherencia de iconos y del separador entre temas claro y oscuro
@@ -186,18 +186,18 @@ Create `tests/tst_validators.cpp`, `tests/tst_streamrandom.cpp`.
   Resolver los hallazgos y hacer commit.
 
 ### Task C2: Fuentes
-- [ ] 👤 Aprobar la descarga de Inter 4.x → `client/fonts/` (Regular/Medium/SemiBold/Bold) + `OFL.txt`. Instalar en `bin/fonts`.
-- [ ] Revisión tipográfica con `qt-development-skills:qt-ui-design` (tamaños, pesos, legibilidad de tablas y cabeceras). Commit.
+- [x] 👤 Aprobar la descarga de Inter 4.x → `client/fonts/` (Regular/Medium/SemiBold/Bold) + `OFL.txt`. Instalar en `bin/fonts`.
+- [x] Revisión tipográfica con `qt-development-skills:qt-ui-design` (tamaños, pesos, legibilidad de tablas y cabeceras). Commit.
 
 ### Task C3: Lanzadores e instalación
 **Files:** Create `launcher/ostinato_launcher.cpp` (WIN32, lanza `bin\ostinato.exe`), `launcher/drone_launcher.cpp` (consola, lanza `bin\drone.exe` y espera), `launcher/CMakeLists.txt`.
 **Interfaces:** `cmake --install` → `out/ostinato-windows/{Ostinato.exe, Drone.exe, bin/{ostinato.exe, drone.exe, themes/, fonts/}}` + `windeployqt --release --no-translations` (`platforms/`, `imageformats/` qico/qsvg/qgif, `styles/`).
-- [ ] Verificar: `dumpbin /dependents` sin DLL ausentes; arrancar desde una carpeta copiada fuera del árbol. Commit.
+- [x] Verificar: `dumpbin /dependents` sin DLL ausentes; arrancar desde una carpeta copiada fuera del árbol. Commit.
 
 ### Task C4: Documentación
-- [ ] Reescribir `CLAUDE.md` con el flujo Windows/MSVC/CMake y corregir lo desfasado (`kMainWindowLayoutVersion`, `client/macedit.h` inexistente, 9 pt).
-- [ ] Crear la skill de proyecto `.claude/skills/ostinato-build-windows/SKILL.md` con `anthropic-skills:skill-creator`: presets, build, install, trampas (protobuf 3.21.12, WinPcap, QSS solo al final, `extern const char*`).
-- [ ] Commit.
+- [x] Reescribir `CLAUDE.md` con el flujo Windows/MSVC/CMake y corregir lo desfasado (`kMainWindowLayoutVersion`, `client/macedit.h` inexistente, 9 pt).
+- [x] Crear la skill de proyecto `.claude/skills/ostinato-build-windows/SKILL.md` con `anthropic-skills:skill-creator`: presets, build, install, trampas (protobuf 3.21.12, WinPcap, QSS solo al final, `extern const char*`).
+- [x] Commit.
 
 ---
 
@@ -227,10 +227,52 @@ Create `tests/tst_validators.cpp`, `tests/tst_streamrandom.cpp`.
    - `qt-ui-design` sobre la app desplegada, con capturas de los 6 temas.
    - `qt-cpp-review` sobre `client/` y los `*config.cpp` de `common/`.
 
+### Resultado (2026-11-27, sobre `f97b19f`)
+
+Prueba hecha con una copia de `out/ostinato-windows/` en modo portable, manejada con UI Automation (PowerShell + `System.Windows.Automation`).
+
+| Punto | Resultado |
+|---|---|
+| 1 | Build al día y `ctest` 10/10 verde. |
+| 2 | drone carga Npcap 1.88, lista 9 puertos (incluido `\Device\NPF_Loopback`) y escucha en 7878. |
+| 3 | Transmisión en Loopback de 3 streams × 100 tramas: Tx = 300 exactas, a 100 fps; termina sola (Goto = Stop). Rx recibe las tramas de vuelta: ~354 en 9 s, con un fondo de ~8/s. Las tramas llevan una cabecera DLT_NULL generada por un userscript en drone. |
+| 3 | Longitud aleatoria (64–1518): 102.792 B enviados, media de ~800 B/trama en el stream aleatorio. |
+| 3 | Userscript en el cliente: compila (QJSEngine) y Packet View decodifica `02 00 00 00` + IPv4 + UDP + `DE AD BE EF`. |
+| 3 | Buscar/reemplazar IPv4 Destination 127.0.0.1 → 127.0.0.2: "3 fields replaced in 3 streams". |
+| 3 | Log: ningún `No such signal`, `connectSlotsByName`, `QObject::connect` ni `Cannot queue`. |
+| 4 | No había ningún archivo de la versión antigua. Se generaron un `.ossn` y un `.ostm` byte a byte, con un script independiente (protobuf a mano + CRC32C) según `fileformat.proto`. El código de formato no cambia desde la base. |
+| 4 | El `.ossn` abre desde la línea de órdenes: casa el puerto Loopback por nombre y carga los 3 streams. El `.ostm` abre desde Streams → Open Streams → Append: quedan 6 streams. Sin errores. |
+| 5 | Los 6 temas cargan con la sesión y los streams. |
+| 7 | `qt-cpp-review` sobre el diff `0b45670..HEAD`, 36 archivos de `client/` y `common/*config*`: linter con 0 avisos en líneas cambiadas, más los 6 agentes. |
+
+**Hallazgos y su corrección (2026-11-28)**
+
+Corregidos, con test que fallaba antes (`ctest` 11/11):
+- **`devicegroupdialog.cpp`.** Conectaba `SIGNAL(valueChanged(const QString&))` sobre `QSpinBox`, una firma que Qt 6 ya no tiene: no se actualizaban el total de dispositivos ni las puertas de enlace IPv4/IPv6. Ahora usa conexiones por puntero a miembro (`tst_signalconnections`).
+- **"My Reserved Ports Only".** No volvía a filtrar las columnas al cambiar el usuario de un puerto. Ahora los dos proxies derivan de `ColumnFilterProxyModel`, que refiltra con el `headerDataChanged()` horizontal; así desaparece también el filtro duplicado (`tst_proxyfilters`).
+- **Ruta de sesión con caracteres fuera de la página ANSI.** Daba "File not found". Ahora `main.cpp` lee `QCoreApplication::arguments()` (`tst_params`).
+- **Columna MAC.** Los modelos de dispositivos/ARP/NDP y los protocolos MAC/ARP/STP construían una `QRegularExpression` en cada llamada. Ahora usan `macToString()` (`common/macstring.h`), con un texto idéntico al de la regex (`tst_macedit`).
+- **"Success"/"Error" del userscript y "click Apply".** `green`/`red` fijos no llegaban a 4,5:1 en todos los temas. Ahora `statusColor()` (`common/statuscolor.h`) da la variante clara u oscura según el color del texto del tema (`tst_statuscolor`, con los fondos y textos de los 6 temas y de Windows).
+- **Aviso de drone.** Un drone que sale con un código de crash se notificaba dos veces. Además, sin Npcap (`0xC06D007E`, carga diferida) se perdía la pista "instala Npcap" y el código salía como `0x-3f92ff82`.
+  - Comprobado con un drone falso y Ostinato en `offscreen`: un solo aviso, con la pista correcta y el código `0xc06d007e`; con salida 1, un solo aviso con la pista del puerto 7878.
+- **Aviso de transmitir.** El icono de 32×32 tapaba el texto en los 6 temas. Ahora se dibuja a la altura de la fuente y se vuelve a renderizar al cambiar de tema. Visto en la app real con los 6 temas.
+- **`gmpconfig.cpp`.** Un campo protobuf `bytes` ya no pasa por UTF-16.
+
+Comprobado en la app real: el `.ossn` antiguo se abre desde `…\测试-ñ\sesión 测试.ossn`.
+
+**Abiertos**
+- **Pestañas "Port Statistics"/"Logs" del dock sin texto.** Es intermitente: pasa en material y qds (en una tanda, material-light y qds-light; en otra, material-light y material-dark) y nunca en fluent. UI Automation da la geometría correcta de las pestañas, pero por píxeles solo hay el fondo del tema. La galería offscreen no lo reproduce, así que la paleta oscura de Windows no es la causa. Sospecha: un widget con el fondo opaco del tema por encima de la barra; candidato, la animación de alerta de `LogsWindow` (`alert_` no se oculta al terminar). Pendiente de inspeccionar en la app real.
+- **Colores de estado sin ver en pantalla** (diálogo de userscript, "click Apply"): los cubre el test de contraste, pero la captura del diálogo no se pudo hacer.
+- **Por investigar:** el aviso de error de drone puede salir con el splash aún visible; `setTheme()` vuelve a aplicar el tema en cada OK de Preferences; el icono reducido del aviso se escala sin suavizado (no se aprecia en las capturas al 100 %).
+
+**Sin verificar:** Ctrl+C en `Drone.exe`, y la escala de texto de Windows con los temas Material (fijan 9 pt).
+
+**Nota:** Windows Defender puso en cuarentena como `Trojan:Win32/Bearfoos.A!ml` (heurística) un `ostinato.exe` recién compilado que se ejecutó desde `%TEMP%`. El usuario lo revisó; las pruebas se repitieron desde `out\`.
+
 ## Aceptación
-- [ ] Todas las tareas completadas y commiteadas
-- [ ] `ctest` verde (params, userscript, validators, streamrandom, macedit)
-- [ ] Sin `Qt6::Core5Compat` ni `QT += script`
-- [ ] `out/ostinato-windows/` funciona copiado a otra carpeta
-- [ ] Patrones del árbol imitados, no reinventados
-- [ ] Revisión de interfaz con `qt-development-skills` (`qt-ui-design` + `qt-cpp-review`) hecha y sus hallazgos resueltos
+- [x] Todas las tareas completadas y commiteadas
+- [x] `ctest` verde (params, userscript, validators, streamrandom, macedit + icononlydelegate, thememanager, proxyfilters, signalconnections, statuscolor, droneparams)
+- [x] Sin `Qt6::Core5Compat` ni `QT += script`
+- [x] `out/ostinato-windows/` funciona copiado a otra carpeta
+- [x] Patrones del árbol imitados, no reinventados
+- [ ] Revisión de interfaz con `qt-development-skills` (`qt-ui-design` + `qt-cpp-review`) hecha y sus hallazgos resueltos (hecha y corregida; quedan abiertas las pestañas del dock)

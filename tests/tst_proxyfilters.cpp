@@ -19,6 +19,8 @@ private slots:
     void streamStatsTitlesWithNewlines();
     void streamStatsFilterChangeAfterSourceSet();
     void portStatsFilterChangeAfterSourceSet();
+    void portStatsFilterFollowsUserChange();
+    void streamStatsFilterFollowsTitleChange();
 };
 
 namespace {
@@ -77,6 +79,44 @@ void TestProxyFilters::portStatsFilterChangeAfterSourceSet()
     QCOMPARE(proxy.columnCount(), 2);
     proxy.setColumnFilter(".*");
     QCOMPARE(proxy.columnCount(), 3);
+}
+
+// QSortFilterProxyModel re-filters columns only on resets and column
+// inserts, not on dataChanged(). PortStatsModel signals a port config change
+// (e.g. the port reserved by another user) with headerDataChanged().
+void TestProxyFilters::portStatsFilterFollowsUserChange()
+{
+    QStandardItemModel source(e_STAT_MAX, 3);
+    source.setData(source.index(e_INFO_USER, 0), "alice");
+    source.setData(source.index(e_INFO_USER, 1), "bob");
+    source.setData(source.index(e_INFO_USER, 2), "alice");
+
+    PortStatsProxyModel proxy;
+    proxy.setSourceModel(&source);
+    proxy.setColumnFilter(QRegularExpression::escape("alice"));
+    QCOMPARE(proxy.columnCount(), 2);
+
+    source.setData(source.index(e_INFO_USER, 1), "alice");
+    source.setHeaderData(1, Qt::Horizontal, "Port 0-1");
+    QCOMPARE(proxy.columnCount(), 3);
+
+    source.setData(source.index(e_INFO_USER, 0), "bob");
+    source.setHeaderData(0, Qt::Horizontal, "Port 0-0");
+    QCOMPARE(proxy.columnCount(), 2);
+}
+
+void TestProxyFilters::streamStatsFilterFollowsTitleChange()
+{
+    QStandardItemModel source;
+    setStreamStatsHeaders(source);
+
+    StreamStatsFilterModel proxy;
+    proxy.setColumnFilter("^(?!Port).*");
+    proxy.setSourceModel(&source);
+    QCOMPARE(proxy.columnCount(), 2);
+
+    source.setHeaderData(2, Qt::Horizontal, "Port 0-2\nTx Pkts");
+    QCOMPARE(proxy.columnCount(), 1);
 }
 
 QTEST_GUILESS_MAIN(TestProxyFilters)

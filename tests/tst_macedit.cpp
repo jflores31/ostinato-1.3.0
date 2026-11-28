@@ -2,9 +2,11 @@
 // groups must be padded on the left ("1" is 00:00:00:00:00:01, not
 // 10:00:00:00:00:00) and more than 12 hex digits must not be accepted.
 #include "macedit.h"
+#include "macstring.h"
 
 #include <QApplication>
 #include <QFocusEvent>
+#include <QRegularExpression>
 #include <QtTest>
 
 Q_DECLARE_METATYPE(QValidator::State)
@@ -20,6 +22,8 @@ private slots:
     void validator();
     void setValueFormats();
     void normalizesOnFocusOut();
+    void macToString_data();
+    void macToString();
 };
 
 void TestMacEdit::value_data()
@@ -105,6 +109,34 @@ void TestMacEdit::normalizesOnFocusOut()
     QFocusEvent focusOut(QEvent::FocusOut);
     QApplication::sendEvent(&edit, &focusOut);
     QCOMPARE(edit.text(), QString("00:00:00:00:00:01"));
+}
+
+// macToString() (common/macstring.h) replaces a QRegularExpression replace
+// that compiled its pattern on every call; the text must not change
+void TestMacEdit::macToString_data()
+{
+    QTest::addColumn<quint64>("mac");
+    QTest::addColumn<QString>("text");
+
+    QTest::newRow("zero") << Q_UINT64_C(0) << "00:00:00:00:00:00";
+    QTest::newRow("leading zeros") << Q_UINT64_C(0x0001020304ab)
+                                   << "00:01:02:03:04:AB";
+    QTest::newRow("all ones") << Q_UINT64_C(0xffffffffffff)
+                              << "FF:FF:FF:FF:FF:FF";
+    QTest::newRow("13 digits") << Q_UINT64_C(0x1234567890abc)
+                               << "12:34:56:78:90:AB:C";
+}
+
+void TestMacEdit::macToString()
+{
+    QFETCH(quint64, mac);
+    QFETCH(QString, text);
+
+    QCOMPARE(::macToString(mac), text);
+    const QString previous = QString("%1").arg(mac, 6*2, 16, QChar('0'))
+            .replace(QRegularExpression("([0-9a-fA-F]{2}\\B)"), "\\1:")
+            .toUpper();
+    QCOMPARE(::macToString(mac), previous);
 }
 
 int main(int argc, char *argv[])

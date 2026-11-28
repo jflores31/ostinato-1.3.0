@@ -45,6 +45,7 @@ ost_add_test(tst_streamrandom
 # Header-only Q_OBJECT proxies: listed so AUTOMOC generates their meta objects
 ost_add_test(tst_proxyfilters
     SOURCES
+        ${PROJECT_SOURCE_DIR}/client/columnfilterproxymodel.h
         ${PROJECT_SOURCE_DIR}/client/portstatsproxymodel.h
         ${PROJECT_SOURCE_DIR}/client/streamstatsfiltermodel.h
     INCLUDES ${PROJECT_SOURCE_DIR}/client
@@ -63,10 +64,20 @@ ost_add_test(tst_signalconnections
         ${PROJECT_SOURCE_DIR}/client/fieldedit.cpp
         ${PROJECT_SOURCE_DIR}/client/stream.h
         ${PROJECT_SOURCE_DIR}/client/stream.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.h
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.ui
+        ${PROJECT_SOURCE_DIR}/client/port.h
+        ${PROJECT_SOURCE_DIR}/client/port.cpp
     # icmpconfig.h includes the uic header generated for libostprotogui
     INCLUDES ${PROJECT_SOURCE_DIR}/client
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
+
+# Success/error text colours: AA contrast on every theme background
+ost_add_test(tst_statuscolor
+    INCLUDES ${PROJECT_SOURCE_DIR}/common
+    LIBS Qt6::Widgets)
 
 # Drone's Params (same class name as the client's, separate executable)
 ost_add_test(tst_droneparams

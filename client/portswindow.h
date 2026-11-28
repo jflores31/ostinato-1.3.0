@@ -88,12 +88,15 @@ protected:
 
 private:
     void updateThemedIcons();
+    void setApplyHint(const QString &hint);
+    void renderApplyHint();
 
     PortGroupList *plm;
     QString lastNewPortGroup;
     QSortFilterProxyModel *proxyPortModel;
     ApplyMessage *applyMsg_;
     bool themedIconsUpdatePending_ = false;
+    QString applyHintText_;     // {transmit}, {error}: see setApplyHint()
 };
 
 #endif

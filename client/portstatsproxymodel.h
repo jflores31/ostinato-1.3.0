@@ -20,44 +20,31 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _PORT_STATS_PROXY_MODEL_H
 #define _PORT_STATS_PROXY_MODEL_H
 
+#include "columnfilterproxymodel.h"
 #include "portstatsmodel.h"
 
-#include <QRegularExpression>
 #include <QSet>
-#include <QSortFilterProxyModel>
 
-class PortStatsProxyModel : public QSortFilterProxyModel
+// setColumnFilter() shows only the port columns whose user (row
+// e_INFO_USER) fully matches the pattern
+class PortStatsProxyModel : public ColumnFilterProxyModel
 {
     Q_OBJECT
 public:
     PortStatsProxyModel(QSet<int> hiddenRows = QSet<int>(),
                         QObject *parent = 0)
-        : QSortFilterProxyModel(parent), hiddenRows_(hiddenRows)
+        : ColumnFilterProxyModel(parent), hiddenRows_(hiddenRows)
     {
-        setColumnFilter(".*");
-    }
-
-    // Shows only the port columns whose user (row e_INFO_USER) fully
-    // matches pattern. Kept apart from filterRegularExpression() because in
-    // Qt 6 setFilterRegularExpression() re-filters rows only.
-    void setColumnFilter(const QString &pattern)
-    {
-        // QRegExp::exactMatch() also let '.' match newlines
-        columnFilter_ = QRegularExpression(
-                QRegularExpression::anchoredPattern(pattern),
-                QRegularExpression::DotMatchesEverythingOption);
-        invalidateColumnsFilter();
     }
 
 protected:
-    bool filterAcceptsColumn(int sourceColumn,
+    QString columnFilterText(int sourceColumn,
                              const QModelIndex &sourceParent) const override
     {
-        QModelIndex index = sourceModel()->index(e_INFO_USER, sourceColumn,
-                                                 sourceParent);
-        QString user = sourceModel()->data(index).toString();
-
-        return columnFilter_.match(user).hasMatch();
+        return sourceModel()->data(sourceModel()->index(e_INFO_USER,
+                                                        sourceColumn,
+                                                        sourceParent))
+                    .toString();
     }
     bool filterAcceptsRow(int sourceRow,
                           const QModelIndex &/*sourceParent*/) const override
@@ -66,7 +53,6 @@ protected:
     }
 private:
     QSet<int> hiddenRows_;
-    QRegularExpression columnFilter_;
 };
 
 #endif

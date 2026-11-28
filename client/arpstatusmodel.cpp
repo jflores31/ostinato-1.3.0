@@ -18,11 +18,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
 #include "arpstatusmodel.h"
-#include <QRegularExpression>
 
 #include "port.h"
 
 #include "emulproto.pb.h"
+#include "macstring.h"
 
 #include <QHostAddress>
 
@@ -110,9 +110,7 @@ QVariant ArpStatusModel::data(const QModelIndex &index, int role) const
         case kMacAddress:
             switch (role) {
                 case Qt::DisplayRole:
-                    return QString("%1").arg(arp.mac(), 6*2, 16, QChar('0'))
-                            .replace(QRegularExpression("([0-9a-fA-F]{2}\\B)"), "\\1:")
-                            .toUpper();
+                    return macToString(arp.mac());
                 default:
                     break;
             }

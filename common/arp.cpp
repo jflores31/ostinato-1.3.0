@@ -19,12 +19,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "arp.h"
 
-#include <QHostAddress>
-#include <QRegularExpression>
+#include "macstring.h"
 
-#define uintToMacStr(num)    \
-    QString("%1").arg(num, 6*2, BASE_HEX, QChar('0')) \
-        .replace(QRegularExpression("([0-9a-fA-F]{2}\\B)"), "\\1:").toUpper()
+#include <QHostAddress>
+
+#define uintToMacStr(num)    macToString(num)
 
 ArpProtocol::ArpProtocol(StreamBase *stream, AbstractProtocol *parent)
     : AbstractProtocol(stream, parent)

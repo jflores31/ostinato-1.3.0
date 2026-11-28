@@ -20,11 +20,9 @@ This module is developed by PLVision  <developers@plvision.eu>
 */
 
 #include "stp.h"
-#include <QRegularExpression>
+#include "macstring.h"
 
-#define uintToMacStr(num)    \
-    QString("%1").arg(num, 6 * 2, BASE_HEX, QChar('0')) \
-    .replace(QRegularExpression("([0-9a-fA-F]{2}\\B)"), "\\1:").toUpper()
+#define uintToMacStr(num)    macToString(num)
 #define ONE_BIT(pos) ((unsigned int)(1 << (pos)))
 #define BITS(bit) (bit)
 #define BYTES(byte) (byte)

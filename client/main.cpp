@@ -85,7 +85,9 @@ int main(int argc, char* argv[])
     app.setProperty("version", version);
     app.setProperty("revision", revision);
 
-    appParams.parseCommandLine(argc, argv);
+    // Not argv: on Windows it is in the ANSI code page, and a session file
+    // path with characters outside it would arrive as '?'
+    appParams.parseCommandLine(QCoreApplication::arguments());
 
 #ifndef QT_DEBUG // Release mode
     if (appParams.optLogsDisabled())

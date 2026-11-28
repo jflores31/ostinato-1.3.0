@@ -25,6 +25,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 class Params {
 public:
     Params();
+    // args as QCoreApplication::arguments() gives them: on Windows that
+    // comes from the UTF-16 command line, argv from the ANSI code page
+    int parseCommandLine(const QStringList &args);
     int parseCommandLine(int argc, char* argv[]);
 
     bool optLocalDrone();
