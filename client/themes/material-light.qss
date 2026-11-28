@@ -1345,6 +1345,14 @@ QHeaderView::section:vertical {
   text-transform: none;
 }
 
+/* The application font (Inter, which main.cpp loads) at the Windows default
+   size, in points: Roboto is not shipped (a fallback font showed instead)
+   and 11px is below that size */
+* {
+  font-family: "Inter";
+  font-size: 9pt;
+}
+
 /* Stream statistics: the model colours rows and columns only without a
    style sheet, so stripe its rows here */
 QTableView#streamStats {

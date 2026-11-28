@@ -87,3 +87,26 @@ endif()
 
 # Theme style sheets and resources, built next to ostinato.exe
 add_subdirectory(themes)
+
+# Inter 4.1 (https://github.com/rsms/inter, SIL Open Font License 1.1, see
+# fonts/OFL.txt), which main.cpp loads from fonts/ next to ostinato.exe.
+# From Inter-4.1.zip of the v4.1 release, SHA-256
+# 9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e
+set(font_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fonts")
+file(MAKE_DIRECTORY "${font_dir}")
+set(font_files Inter-Regular.ttf Inter-Medium.ttf Inter-SemiBold.ttf
+               Inter-Bold.ttf OFL.txt)
+set(font_sources)
+set(font_outputs)
+foreach(file IN LISTS font_files)
+    add_custom_command(OUTPUT "${font_dir}/${file}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/fonts/${file}" "${font_dir}/${file}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fonts/${file}"
+        VERBATIM)
+    list(APPEND font_sources "${CMAKE_CURRENT_SOURCE_DIR}/fonts/${file}")
+    list(APPEND font_outputs "${font_dir}/${file}")
+endforeach()
+add_custom_target(ostinato_fonts ALL DEPENDS ${font_outputs})
+add_dependencies(ostinato ostinato_fonts)
+install(FILES ${font_sources} DESTINATION "${CMAKE_INSTALL_BINDIR}/fonts")
