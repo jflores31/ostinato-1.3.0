@@ -29,3 +29,43 @@ add_subdirectory(server)
 
 enable_testing()
 add_subdirectory(tests)
+
+# Installation (cmake --install): the Windows distribution
+#   Ostinato.exe, Drone.exe   launchers of the programs in bin/ (launcher/)
+#   bin/                      ostinato.exe, drone.exe, themes/, fonts/, and
+#                             the Qt libraries and plugins and the MSVC
+#                             runtime they need
+# Npcap is not redistributable: drone needs it installed on the computer.
+if(WIN32)
+    add_subdirectory(launcher)
+
+    install(TARGETS ostinato drone RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(FILES COPYING DESTINATION .)
+
+    # windeployqt, with the plugins next to the executables (bin/platforms/
+    # and so on: no qt.conf needed). The compiler runtime comes from
+    # InstallRequiredSystemLibraries below, as DLLs next to the executables.
+    # ostinato links Qt Qml for QJSEngine only (user script protocols), so
+    # no Qt Quick, OpenGL fallback, shader compilers, QML debugging or touch
+    # plugins: Qt6Qml.dll itself needs just Qt6Core and Qt6Network.
+    # qt6_ function, not the versionless macro: a macro would expand
+    # ${QT_DEPLOY_BIN_DIR} now, when it is still empty, not at install time.
+    qt6_generate_deploy_script(
+        TARGET ostinato
+        OUTPUT_SCRIPT deploy_script
+        CONTENT "
+qt_deploy_runtime_dependencies(
+    EXECUTABLE \"\${QT_DEPLOY_BIN_DIR}/$<TARGET_FILE_NAME:ostinato>\"
+    ADDITIONAL_EXECUTABLES \"\${QT_DEPLOY_BIN_DIR}/$<TARGET_FILE_NAME:drone>\"
+    PLUGINS_DIR \"\${QT_DEPLOY_BIN_DIR}\"
+    NO_TRANSLATIONS
+    NO_COMPILER_RUNTIME
+    DEPLOY_TOOL_OPTIONS --no-quick-import --no-opengl-sw
+        --no-system-d3d-compiler --no-system-dxc-compiler
+        --skip-plugin-types qmltooling,generic
+)")
+    install(SCRIPT "${deploy_script}")
+
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    include(InstallRequiredSystemLibraries)
+endif()
