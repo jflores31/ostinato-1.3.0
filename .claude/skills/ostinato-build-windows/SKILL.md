@@ -1,6 +1,6 @@
 ---
 name: ostinato-build-windows
-description: Build, test, package and check Ostinato 1.3.0 ported to Qt 6.8 + MSVC + CMake on Windows x64 (this repo). Use it for any configure/compile/link, ctest, cmake --install, windeployqt, launcher, theme or font deployment task here, for running the app to see a change working, and whenever a build, a test or the installed app fails (protobuf, Npcap/WinPcap, missing Qt plugins or DLLs, QSS themes, drone not starting) - even when the user only says "compila", "prueba", "empaqueta", "instala" or "¿funciona?".
+description: Build, test, package, publish and check Ostinato 1.3.0 ported to Qt 6.8 + MSVC + CMake on Windows x64 (this repo). Use it for any configure/compile/link, ctest, cmake --install, windeployqt, launcher, theme or font deployment task here, for a GitHub Release or the NuGet package on GitHub Packages, for running the app to see a change working, and whenever a build, a test or the installed app fails (protobuf, Npcap/WinPcap, missing Qt plugins or DLLs, QSS themes, drone not starting) - even when the user only says "compila", "prueba", "empaqueta", "instala", "publica" or "¿funciona?".
 ---
 
 # Ostinato on Windows: build, test, package, check
@@ -47,9 +47,21 @@ cmake --install out/build/msvc-release        # -> out/ostinato-windows (the pre
 powershell -NoProfile -File .claude/skills/ostinato-build-windows/scripts/dist-test.ps1
 ```
 
+The user runs the distribution from `out\ostinato-windows` and keeps files there (e.g. saved streams in `bin\streams\`): before removing the folder, look for anything that `cmake --install` did not put there and ask.
+
 Layout: `Ostinato.exe` and `Drone.exe` (launchers, `launcher/`) at the top; `bin/` with `ostinato.exe`, `drone.exe`, `themes/`, `fonts/`, Qt DLLs, plugins in `bin/platforms`, `bin/styles`... (no `qt.conf`) and the MSVC runtime DLLs; `COPYING`. About 40 MB. Npcap is not redistributable: drone needs it installed.
 
 `dist-test.ps1` copies the distribution to a folder with a space in its name, keeps only Windows in `PATH` and checks: `Drone.exe -v` (console launcher, redirected output, exit code, Npcap loaded), `Ostinato.exe` with a session file path containing spaces (the "File not found" dialog proves the argument arrived intact), and drone started by ostinato listening on 7878. A freshly copied executable can be slow the first time (antivirus scan): rerun once before calling a failure real.
+
+## 4b. Publish (GitHub Release and NuGet package)
+
+Only when the user asks; each publish, tag push and package push is outward-facing. `README.md` ("Releasing") has the commands; `CLAUDE.md` ("Release") the conventions. In short:
+
+1. Clean `cmake --install` of a committed, pushed `HEAD`, `ctest` green.
+2. `python packaging/make_release.py out/ostinato-windows <version> <commit> out/release` - zip, `.nupkg`, `SHA256SUMS`; it leaves out `bin/streams/`, `*.ini`, `*.log`. Versions: `1.3.0-custom.N`.
+3. Annotated tag `v<version>`, `git push origin <tag>`, `gh release create <tag> <zip> out/release/SHA256SUMS --verify-tag --title ... --notes-file ...` (notes in English).
+4. NuGet: the `gh` token needs `write:packages`, a scope only the user can grant. In the Terminal panel `gh auth refresh -h github.com -s write:packages` stops at an "Authenticate Git" question the user may not see; run it in the background without a TTY instead (`GH_PROMPT_DISABLED=1 ... < /dev/null`): it prints the one-time code and the URL `https://github.com/login/device` - relay both, and the command ends once the user authorizes. Then the curl push from `README.md` (token through stdin, never on the command line).
+5. Download the zip and the package back (`gh release download`, `https://nuget.pkg.github.com/jflores31/download/ostinato/<version>/ostinato.<version>.nupkg`) and compare SHA-256 with `out/release`.
 
 ## 5. Themes and fonts
 
@@ -83,6 +95,10 @@ Layout: `Ostinato.exe` and `Drone.exe` (launchers, `launcher/`) at the top; `bin
 | a fluent rule for a text area (or any QFrame subclass) has no effect | `QFrame[frameShape="6"]` (0,1,1) outweighs a type selector (0,0,1) | a state selector, e.g. `QTextEdit:enabled`, placed after the QFrame rule and before `:focus` |
 | input border hard to see, or combo/spin box arrows grey while enabled (qds) | upstream qds strokes at 1.5:1 / 2:1 and the disabled arrow images in the normal state | qds overrides; `inputBoundariesContrast` checks the six themes |
 | theme text does not follow the Windows text size | a fixed `pt`/`px` font size in the `.qss` | `font-size: system-font-size` (ThemeManager replaces it), `tst_thememanager` |
+| UI Automation: a port or stream selected with `SelectionItem.Select()`, `SetFocus()` or Invoke, but the ports window does not show it | in Qt item views those change the selection, not the current index | with the user's OK for keyboard/mouse: keys in the tree, double click on a stream's icon column (the name column is editable: a double click edits it and emits no `activated()`) |
+| a capture of a dialog shows areas in the wrong colours (qds-dark protocol page light) | `PrintWindow(PW_RENDERFULLCONTENT)` renders some Qt areas wrongly | capture the screen (`CopyFromScreen`) with the app in front |
+| a child `powershell -Command "..."` fails: `kernel32` does not exist, a string lost its quotes | PowerShell 5.1 drops the double quotes of a native command's arguments | pass the script with `-EncodedCommand` (UTF-16LE base64) |
+| `gh api /users/...` from Git Bash: `invalid API endpoint: "C:/Program Files/Git/users/..."` | MSYS rewrites arguments that look like paths | omit the leading slash: `gh api users/...` |
 | `QObject::connect: No such signal QSpinBox::valueChanged(QString)` (or another overload) | string `SIGNAL()` connect to a signal overload Qt 6 removed: compiles, fails at run time | pointer-to-member `connect`; add the dialog to `tst_signalconnections` |
 
 ## 7. Before committing

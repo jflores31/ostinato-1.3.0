@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-Local customization of **Ostinato 1.3.0** — a Qt network packet crafter/traffic generator: GUI client `ostinato` plus agent `drone` — ported to **Qt 6.8 + MSVC + CMake** and built natively on **Windows x64**. Git repository (private, `jflores31/ostinato-1.3.0` on GitHub); upstream ships as a tarball, so the first commit is the upstream tree.
+Local customization of **Ostinato 1.3.0** — a Qt network packet crafter/traffic generator: GUI client `ostinato` plus agent `drone` — ported to **Qt 6.8 + MSVC + CMake** and built natively on **Windows x64**. Git repository (private, `jflores31/ostinato-1.3.0` on GitHub); upstream ships as a tarball, so the first commit is the upstream tree. Builds are published as GitHub Releases and as the NuGet package `Ostinato` on GitHub Packages (see Release below); `README.md` is the user-facing description, with download, use, build and release steps.
 
-The migration followed `docs/superpowers/plans/2026-11-20-ostinato-qt6-msvc.md`. The project skill **`ostinato-build-windows`** (`.claude/skills/`) has the step-by-step build, test, packaging and verification procedure.
+The migration followed `docs/superpowers/plans/2026-11-20-ostinato-qt6-msvc.md`. The project skill **`ostinato-build-windows`** (`.claude/skills/`) has the step-by-step build, test, packaging, publishing and verification procedure.
 
 ## Build, test, package
 
@@ -23,6 +23,13 @@ cmake --install out/build/msvc-release   # distribution -> out/ostinato-windows
 `msvc-debug` is the Debug equivalent. Everything generated goes to `out/` (gitignored).
 
 **Running from the build tree:** `out/build/msvc-release/` holds `ostinato.exe`, `drone.exe`, `themes/`, `fonts/` and the test executables; put `C:\Qt\6.8.3\msvc2022_64\bin` in `PATH`. Release builds log only with `-d`; to read the log set `QT_FORCE_STDERR_LOGGING=1` and redirect stderr (written in the ANSI code page). **Portable mode:** an `ostinato.ini` next to `ostinato.exe` holds the settings instead of the registry (`HKCU\Software\Ostinato`) — handy for testing with a clean layout or a given theme.
+
+## Release
+
+- Versions are `1.3.0-custom.N` (tag `v1.3.0-custom.N`, annotated, on a pushed commit): the binaries still report version 1.3.0, revision `custom@`. First release: `v1.3.0-custom.1` on `5a8f4e7`.
+- `packaging/make_release.py <dist> <version> <commit> out/release` packs a clean `cmake --install` into `ostinato-<version>-windows-x64.zip`, `Ostinato.<version>.nupkg` (distribution under `tools/ostinato-windows`, `<repository>` linking it to the repo) and `SHA256SUMS`. It leaves out `bin/streams/`, `*.ini`, `*.log`: the user keeps own files in `out/ostinato-windows` (e.g. `bin/streams/*.ostm`), so never delete that folder before asking.
+- `gh release create <tag> <zip> out/release/SHA256SUMS --verify-tag --notes-file ...`; notes in English, like the commits.
+- NuGet push: there is no .NET SDK here (the script builds the `.nupkg`), and the `gh` token needs `write:packages` - an OAuth scope the user grants (`gh auth refresh -h github.com -s write:packages`; run without a TTY it only prints the device code, so relay it). Push with curl, the token through stdin: `printf 'user = "jflores31:%s"\n' "$(gh auth token)" | curl -sS -K - -X PUT -F "package=@<nupkg>" https://nuget.pkg.github.com/jflores31`. Check afterwards by downloading both files and comparing SHA-256.
 
 ## Toolchain
 
@@ -53,6 +60,7 @@ common/            protocols, protobuf messages, protocol config widgets (*.ui)
 rpc/               protobuf RPC layer
 server/            drone (drone.exe), drone.rc
 launcher/          Ostinato.exe / Drone.exe launchers of the distribution
+packaging/         make_release.py: release zip, NuGet package, SHA256SUMS
 tests/             Qt Test unit tests, one executable each, run by CTest
 extra/             qhexedit2, modeltest (Debug only)
 ```
@@ -121,6 +129,7 @@ Plugins sit next to the executables (no `qt.conf`). Npcap must be installed on t
 - drone delay-loads `wpcap.dll`/`Packet.dll` from `System32\Npcap` (`SetDllDirectoryW`): `System32` may hold an old WinPcap.
 - Deployment uses `qt6_generate_deploy_script`, not the versionless macro (a macro expands `${QT_DEPLOY_BIN_DIR}` at configure time), and windeployqt without Qt Quick/OpenGL/QML debugging (ostinato links Qt Qml only for `QJSEngine`).
 - The launchers build to `out/build/<preset>/launcher/`: Windows file names ignore case, `Ostinato.exe` would overwrite `ostinato.exe`.
+- `.github/` (CONTRIBUTING, CODE_OF_CONDUCT, FUNDING) is upstream's, about upstream; `README.md` keeps the upstream author's note.
 
 ## Windows build metadata
 
