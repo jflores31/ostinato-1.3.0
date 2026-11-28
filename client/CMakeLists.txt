@@ -27,6 +27,7 @@ qt_add_executable(ostinato WIN32
     devicegroupmodel.cpp
     devicemodel.cpp
     deviceswidget.cpp
+    docklayout.cpp
     dumpview.cpp
     stream.cpp
     hexlineedit.cpp

@@ -74,6 +74,12 @@ ost_add_test(tst_signalconnections
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
 
+# Default dock layout: no empty dock tab bar left over the real one
+ost_add_test(tst_docklayout
+    SOURCES ${PROJECT_SOURCE_DIR}/client/docklayout.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS Qt6::Widgets)
+
 # Success/error text colours: AA contrast on every theme background
 ost_add_test(tst_statuscolor
     INCLUDES ${PROJECT_SOURCE_DIR}/common

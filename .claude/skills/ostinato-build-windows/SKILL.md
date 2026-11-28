@@ -77,6 +77,7 @@ Layout: `Ostinato.exe` and `Drone.exe` (launchers, `launcher/`) at the top; `bin
 | layout restored badly after a Qt upgrade or dock change | saved `restoreState()` data | bump `kMainWindowLayoutVersion` (`mainwindow.cpp`) |
 | PowerShell script mixes up two variables | PowerShell names ignore case (`$G` is `$g`) | distinct names |
 | "the file contains a virus or potentially unwanted software"; `ostinato.exe` (build tree or a copy) unreadable or gone | Windows Defender heuristic detection (`Trojan:Win32/Bearfoos.A!ml`) of a freshly built, unsigned exe, seen when run from a `%TEMP%` copy | never touch Defender settings or exclusions: tell the user, who can review it in Windows Security > Protection history (allow, or submit as a false positive); relinking writes a new file |
+| Dock tabs ("Port Statistics", "Logs") blank, now and then, with material/qds themes | an empty `QTabBar` left over the real one after re-adding a dock that was already tabified (Qt 6.8) | dock again only what is out of place: `arrangeBottomTabbedDocks()`, `tst_docklayout` |
 | `QObject::connect: No such signal QSpinBox::valueChanged(QString)` (or another overload) | string `SIGNAL()` connect to a signal overload Qt 6 removed: compiles, fails at run time | pointer-to-member `connect`; add the dialog to `tst_signalconnections` |
 
 ## 7. Before committing

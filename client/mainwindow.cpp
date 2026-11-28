@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #endif
 
 #include "clipboardhelper.h"
+#include "docklayout.h"
 #include "jumpurl.h"
 #include "logsmodel.h"
 #include "logswindow.h"
@@ -376,19 +377,16 @@ void MainWindow::on_actionPreferences_triggered()
     delete preferences;
 }
 
-// Port stats and logs tabbed in the bottom dock area, port stats on top and
-// kDefaultStatsDockHeight high. resizeDocks() only takes effect once the
-// window has its real size, so this runs after the window has been shown.
+// Port stats, logs and stream stats tabbed in the bottom dock area, port
+// stats on top and kDefaultStatsDockHeight high. resizeDocks() only takes
+// effect once the window has its real size, so this runs after the window
+// has been shown. Docks already in place are not added again (see
+// arrangeBottomTabbedDocks()).
 void MainWindow::applyDefaultDockLayout()
 {
-    statsDock->setFloating(false);
-    logsDock_->setFloating(false);
-    addDockWidget(Qt::BottomDockWidgetArea, statsDock);
-    addDockWidget(Qt::BottomDockWidgetArea, logsDock_);
-    tabifyDockWidget(statsDock, logsDock_);
-    statsDock->show();
-    statsDock->raise();
-    resizeDocks({statsDock}, {kDefaultStatsDockHeight}, Qt::Vertical);
+    QList<QDockWidget*> tabbed{logsDock_};
+    tabbed += findChildren<QDockWidget*>("streamStatsDock");
+    arrangeBottomTabbedDocks(this, statsDock, tabbed, kDefaultStatsDockHeight);
 }
 
 void MainWindow::on_actionViewRestoreDefaults_triggered()
@@ -398,16 +396,6 @@ void MainWindow::on_actionViewRestoreDefaults_triggered()
     defaultGeometry_.moveTo(geometry().topLeft());
     setGeometry(defaultGeometry_);
     applyDefaultDockLayout();
-
-    // Add streamStats as tabs
-    QList<QDockWidget*> streamStatsDocks
-            = findChildren<QDockWidget*>("streamStatsDock");
-    foreach(QDockWidget *dock, streamStatsDocks) {
-        dock->setFloating(false);
-        tabifyDockWidget(statsDock, dock);
-    }
-    statsDock->show();
-    statsDock->raise();
 
     actionViewShowMyReservedPortsOnly->setChecked(false);
 

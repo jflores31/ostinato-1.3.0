@@ -247,7 +247,7 @@ Prueba hecha con una copia de `out/ostinato-windows/` en modo portable, manejada
 
 **Hallazgos y su corrección (2026-11-28)**
 
-Corregidos, con test que fallaba antes (`ctest` 11/11):
+Corregidos, con test que fallaba antes (`ctest` 12/12 con `tst_docklayout`):
 - **`devicegroupdialog.cpp`.** Conectaba `SIGNAL(valueChanged(const QString&))` sobre `QSpinBox`, una firma que Qt 6 ya no tiene: no se actualizaban el total de dispositivos ni las puertas de enlace IPv4/IPv6. Ahora usa conexiones por puntero a miembro (`tst_signalconnections`).
 - **"My Reserved Ports Only".** No volvía a filtrar las columnas al cambiar el usuario de un puerto. Ahora los dos proxies derivan de `ColumnFilterProxyModel`, que refiltra con el `headerDataChanged()` horizontal; así desaparece también el filtro duplicado (`tst_proxyfilters`).
 - **Ruta de sesión con caracteres fuera de la página ANSI.** Daba "File not found". Ahora `main.cpp` lee `QCoreApplication::arguments()` (`tst_params`).
@@ -260,8 +260,14 @@ Corregidos, con test que fallaba antes (`ctest` 11/11):
 
 Comprobado en la app real: el `.ossn` antiguo se abre desde `…\测试-ñ\sesión 测试.ossn`.
 
+**Pestañas "Port Statistics"/"Logs" del dock sin texto (corregido el mismo día)**
+- **Síntoma:** a veces salían vacías con los temas material y qds, nunca con fluent. UI Automation daba la geometría correcta y en el centro de cada pestaña devolvía la propia pestaña, pero en los píxeles solo había el fondo del tema y una línea.
+- **Causa:** `applyDefaultDockLayout()` volvía a añadir con `addDockWidget()` los docks que el constructor ya había agrupado en pestañas. Con Qt 6.8 eso deja otra `QTabBar` vacía y visible en la misma posición. Según el orden de los eventos queda encima, y los temas material/qds la pintan con fondo opaco.
+- **Cómo se encontró:** reproducido offscreen en la galería y luego en `tst_docklayout`, que en los 5 casos encontraba dos barras visibles en la misma posición, una de ellas vacía.
+- **Arreglo:** `arrangeBottomTabbedDocks()` (`client/docklayout.cpp`) solo vuelve a acoplar lo que está fuera de sitio; también la usa View → Restore Defaults, incluidos los docks de estadísticas de streams.
+- **Comprobado** en la app real con material-dark, material-light, qds-light y fluent-dark: texto en las dos pestañas.
+
 **Abiertos**
-- **Pestañas "Port Statistics"/"Logs" del dock sin texto.** Es intermitente: pasa en material y qds (en una tanda, material-light y qds-light; en otra, material-light y material-dark) y nunca en fluent. UI Automation da la geometría correcta de las pestañas, pero por píxeles solo hay el fondo del tema. La galería offscreen no lo reproduce, así que la paleta oscura de Windows no es la causa. Sospecha: un widget con el fondo opaco del tema por encima de la barra; candidato, la animación de alerta de `LogsWindow` (`alert_` no se oculta al terminar). Pendiente de inspeccionar en la app real.
 - **Colores de estado sin ver en pantalla** (diálogo de userscript, "click Apply"): los cubre el test de contraste, pero la captura del diálogo no se pudo hacer.
 - **Por investigar:** el aviso de error de drone puede salir con el splash aún visible; `setTheme()` vuelve a aplicar el tema en cada OK de Preferences; el icono reducido del aviso se escala sin suavizado (no se aprecia en las capturas al 100 %).
 
@@ -271,8 +277,8 @@ Comprobado en la app real: el `.ossn` antiguo se abre desde `…\测试-ñ\sesi�
 
 ## Aceptación
 - [x] Todas las tareas completadas y commiteadas
-- [x] `ctest` verde (params, userscript, validators, streamrandom, macedit + icononlydelegate, thememanager, proxyfilters, signalconnections, statuscolor, droneparams)
+- [x] `ctest` verde (params, userscript, validators, streamrandom, macedit + icononlydelegate, thememanager, proxyfilters, signalconnections, docklayout, statuscolor, droneparams)
 - [x] Sin `Qt6::Core5Compat` ni `QT += script`
 - [x] `out/ostinato-windows/` funciona copiado a otra carpeta
 - [x] Patrones del árbol imitados, no reinventados
-- [ ] Revisión de interfaz con `qt-development-skills` (`qt-ui-design` + `qt-cpp-review`) hecha y sus hallazgos resueltos (hecha y corregida; quedan abiertas las pestañas del dock)
+- [x] Revisión de interfaz con `qt-development-skills` (`qt-ui-design` + `qt-cpp-review`) hecha y sus hallazgos resueltos (quedan los objetivos de investigación anotados arriba)

@@ -91,7 +91,7 @@ Plugins sit next to the executables (no `qt.conf`). Npcap must be installed on t
 
 ## Key architecture notes
 
-**Main window layout** (`mainwindow.cpp`): `portsWindow` is the `centralWidget` (NOT a dock). `statsDock` (objectName `"statsDock"`) sits in `BottomDockWidgetArea`, tabified with `logsDock_`. The default layout (`applyDefaultDockLayout()`, also View → Restore Defaults) is applied once the window is shown: port stats on top, `kDefaultStatsDockHeight` = 300 px.
+**Main window layout** (`mainwindow.cpp`): `portsWindow` is the `centralWidget` (NOT a dock). `statsDock` (objectName `"statsDock"`) sits in `BottomDockWidgetArea`, tabified with `logsDock_`. The default layout (`applyDefaultDockLayout()`, also View → Restore Defaults) is applied once the window is shown: port stats on top, `kDefaultStatsDockHeight` = 300 px. It goes through `arrangeBottomTabbedDocks()` (`client/docklayout.cpp`), which docks again only what is out of place: with Qt 6.8, adding a dock that is already tabified leaves an empty dock tab bar visible over the real one, which the material/qds themes paint opaque, so the dock tabs looked blank (`tst_docklayout`).
 
 **Critical invariant**: `statsDock` with objectName `"statsDock"` MUST remain a QDockWidget in BottomDockWidgetArea — `portstatswindow.cpp` calls `mainWindow->findChild<QDockWidget*>("statsDock")` and `tabifyDockWidget(statsDock, dock)` to attach per-stream-stats docks.
 
