@@ -1,0 +1,84 @@
+---
+name: ostinato-build-windows
+description: Build, test, package and check Ostinato 1.3.0 ported to Qt 6.8 + MSVC + CMake on Windows x64 (this repo). Use it for any configure/compile/link, ctest, cmake --install, windeployqt, launcher, theme or font deployment task here, for running the app to see a change working, and whenever a build, a test or the installed app fails (protobuf, Npcap/WinPcap, missing Qt plugins or DLLs, QSS themes, drone not starting) - even when the user only says "compila", "prueba", "empaqueta", "instala" or "¿funciona?".
+---
+
+# Ostinato on Windows: build, test, package, check
+
+Ostinato is two programs: `ostinato.exe` (Qt Widgets GUI) and `drone.exe` (agent that sends and captures packets through Npcap, listening on TCP 7878). Everything builds with CMake presets from a Visual Studio developer shell; the distribution comes out of `cmake --install`.
+
+## 1. Environment
+
+Enter the VS Build Tools x64 developer shell in the PowerShell session that will build (environment variables do not survive between separate tool calls, so do it in the same command):
+
+```powershell
+. .claude/skills/ostinato-build-windows/scripts/devshell.ps1
+```
+
+It prints `"vswhere.exe" no se reconoce...` - harmless. Paths it relies on, all in `CMakePresets.json`: Qt 6.8.3 `msvc2022_64` in `C:\Qt\6.8.3\msvc2022_64`, Npcap SDK in `D:\SDK\npcap-sdk`, vcpkg from Build Tools. On another machine override them in a gitignored `CMakeUserPresets.json` rather than editing the presets.
+
+## 2. Build and test loop
+
+```powershell
+cmake --preset msvc-release                  # only the first time or after cache changes
+cmake --build --preset msvc-release
+ctest --preset msvc-release --timeout 60     # all Qt Test executables
+```
+
+- Builds are incremental (Ninja); CMake reconfigures by itself when a `CMakeLists.txt`, a `.qss`, a fluent template or token file changes.
+- One test: `out\build\msvc-release\tst_macedit.exe -o result.txt,txt` (Qt bin dir in `PATH`), or `ctest --preset msvc-release -R tst_macedit`. Widget tests use the `offscreen` platform; it has no system fonts unless `QT_QPA_FONTDIR=C:/Windows/Fonts`.
+- New test: `tests/tst_<name>.cpp` with its own `main()`, registered with `ost_add_test()` in `tests/CMakeLists.txt` (see the existing ones for sources, include dirs and libs). Write the test first and watch it fail against the old code: several tests here exist because a "fix" was wrong the first time.
+- Warning `C4805` in `client/streamconfigdialog.cpp:857` is upstream and known.
+
+## 3. Run the app and look
+
+Tests do not show what the user sees, so for UI changes run the real program:
+
+- From the build tree `out\build\msvc-release\` (with `C:\Qt\6.8.3\msvc2022_64\bin` in `PATH`). `ostinato.exe` starts `drone.exe` from its own directory.
+- **Portable mode** gives a known state: an `ostinato.ini` next to `ostinato.exe` replaces the registry settings. Use an empty one for the default dock layout, `[General]` + `Theme=fluent-dark` (etc.) to start with a theme. Copy the executables to a scratch folder for this rather than leaving an ini in the build tree.
+- **Logs:** release builds log only with `-d`; set `QT_FORCE_STDERR_LOGGING=1` and redirect stderr. Qt writes it in the ANSI code page: read it with `Get-Content -Encoding Default`.
+- **Screenshots:** `scripts/probe.ps1 -Exe <ostinato.exe> -Out <png> -Log <log> [-AppArgs ...]` starts the program, lists its visible windows (main window, message boxes - a splash still up shows as an extra window), brings the top one to the front, captures the area and stops only the processes it started. Without bringing the window to the front the capture shows whatever covers it.
+
+## 4. Package
+
+```powershell
+Remove-Item out\ostinato-windows -Recurse -Force -ErrorAction SilentlyContinue   # install never deletes stale files
+cmake --install out/build/msvc-release        # -> out/ostinato-windows (the presets' installDir)
+powershell -NoProfile -File .claude/skills/ostinato-build-windows/scripts/dist-test.ps1
+```
+
+Layout: `Ostinato.exe` and `Drone.exe` (launchers, `launcher/`) at the top; `bin/` with `ostinato.exe`, `drone.exe`, `themes/`, `fonts/`, Qt DLLs, plugins in `bin/platforms`, `bin/styles`... (no `qt.conf`) and the MSVC runtime DLLs; `COPYING`. About 40 MB. Npcap is not redistributable: drone needs it installed.
+
+`dist-test.ps1` copies the distribution to a folder with a space in its name, keeps only Windows in `PATH` and checks: `Drone.exe -v` (console launcher, redirected output, exit code, Npcap loaded), `Ostinato.exe` with a session file path containing spaces (the "File not found" dialog proves the argument arrived intact), and drone started by ostinato listening on 7878. A freshly copied executable can be slow the first time (antivirus scan): rerun once before calling a failure real.
+
+## 5. Themes and fonts
+
+- Six themes in `client/themes/`; `client/themes/CMakeLists.txt` copies or generates them to `themes/` next to the executables. `ThemeManager` switches the base style to Fusion while a theme is on and applies the link colour each theme declares (`ostinato-link-color: <colour>` in a comment - style sheets cannot set it).
+- **Upstream themes** (`material-*`, `qds-*`) are generated files: add rules only at the end, in the "Ostinato overrides" block. Rewriting them in place makes later upstream updates impossible to merge.
+- **Fluent themes:** edit `client/themes/fluent/fluent.qss.in`, the tokens in `fluent-<theme>.cmake` or `fluent/icons/*.svg.in`; the `.qss` in the build tree is generated.
+- Contrast target WCAG 2.2 AA: text and links 4.5:1, accents and input strokes 3:1.
+- `tests/tst_thememanager.cpp` covers style, link colour, resources and the native look back.
+- Fonts: Inter 4.1 in `client/fonts/` (SIL OFL, `OFL.txt` must ship with them), copied to `fonts/`; `main.cpp` loads them. Material themes override the family to Inter at 9pt.
+
+## 6. Pitfalls (symptom - cause - fix)
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| protobuf errors after "updating" vcpkg, abseil appears | protobuf newer than 3.21.12 | Keep the `vcpkg.json` override: 3.21.12 is the last one without abseil and with `cc_generic_services`, which `rpc/` needs |
+| `LNK2001` on `version`/`revision` | a `char *` declaration somewhere | MSVC decorates the type: declare them only through `common/version.h` (`extern const char *`) |
+| drone fails to start, `STATUS_DLL_NOT_FOUND`, or finds no interfaces | old WinPcap in `System32` loaded first, or Npcap missing | drone delay-loads `wpcap.dll`/`Packet.dll` from `System32\Npcap` (`SetDllDirectoryW`); install Npcap |
+| install fails in windeployqt with `EXECUTABLE "/ostinato.exe"` | versionless `qt_generate_deploy_script` is a macro and expands `${QT_DEPLOY_BIN_DIR}` at configure time | use `qt6_generate_deploy_script` |
+| distribution with Qt Quick, OpenGL, shader compilers, `qml/` (~90 MB) | ostinato links Qt Qml (for `QJSEngine`), windeployqt treats it as a QML app | keep `--no-quick-import --no-opengl-sw --no-system-d3d-compiler --no-system-dxc-compiler --skip-plugin-types qmltooling,generic` |
+| `Ostinato.exe` replaces `ostinato.exe` | Windows file names ignore case | launchers build to `out/build/<preset>/launcher/` |
+| white lines in table cells or odd focus frames under a theme | the Qt 6.8 `windows11` style draws under style sheets | ThemeManager uses Fusion with a theme; do not remove it |
+| `QApplication::style()->name()` is empty | with a style sheet set, `style()` is the nameless style sheet proxy | read the name with no style sheet set |
+| `QObject::connect: Cannot queue arguments of type 'QProcess::ProcessError'` | queued `SIGNAL()`/`SLOT()` connection | pointer-to-member `connect` |
+| link text unreadable on a theme | palette Link not set | declare `ostinato-link-color` in the theme |
+| layout restored badly after a Qt upgrade or dock change | saved `restoreState()` data | bump `kMainWindowLayoutVersion` (`mainwindow.cpp`) |
+| PowerShell script mixes up two variables | PowerShell names ignore case (`$G` is `$g`) | distinct names |
+
+## 7. Before committing
+
+- `ctest` green, and for UI changes a look at the real app (section 3).
+- This project requires a UI review for anything touching the interface: `qt-development-skills:qt-ui-design` (layout, themes, contrast, states) and `qt-development-skills:qt-cpp-review` (Qt C++ code), checking Qt APIs with the qt-docs MCP; resolve the findings before the commit.
+- `CLAUDE.md` describes the architecture and the invariants (for instance the `statsDock` object name that stream stats depend on); keep it current when they change.

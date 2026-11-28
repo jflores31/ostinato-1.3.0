@@ -4,132 +4,122 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-Local customization of **Ostinato 1.3.0** — a Qt5 C++ network packet crafter/traffic generator — cross-compiled from Linux (Debian) to **Windows x86_64** using the MXE toolchain. This is NOT a git repo (upstream ships as a tarball). The Windows distribution lives at `/home/jeshu/Documentos/ostinato-windows/`.
+Local customization of **Ostinato 1.3.0** — a Qt network packet crafter/traffic generator: GUI client `ostinato` plus agent `drone` — ported to **Qt 6.8 + MSVC + CMake** and built natively on **Windows x64**. Git repository (private, `jflores31/ostinato-1.3.0` on GitHub); upstream ships as a tarball, so the first commit is the upstream tree.
 
-## Build commands
+The migration followed `docs/superpowers/plans/2026-11-20-ostinato-qt6-msvc.md`. The project skill **`ostinato-build-windows`** (`.claude/skills/`) has the step-by-step build, test, packaging and verification procedure.
 
-**Every build must start with these two steps** (version.cpp is wiped by the build system because there is no git):
+## Build, test, package
 
-```bash
-export PATH="/home/jeshu/mxe/usr/bin:$PATH"
-printf 'const char *version = "1.3.0";\nconst char *revision = "custom@";\n' \
-    > client/version.cpp
-rm -f client/release/version.o
+From a VS Build Tools x64 developer shell (the message `"vswhere.exe" no se reconoce...` it prints is harmless):
+
+```powershell
+& 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\Tools\Launch-VsDevShell.ps1' -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+cmake --preset msvc-release              # configure; vcpkg builds protobuf 3.21.12
+cmake --build --preset msvc-release
+ctest --preset msvc-release              # Qt Test unit tests (tests/)
+cmake --install out/build/msvc-release   # distribution -> out/ostinato-windows
 ```
 
-**Full rebuild:**
-```bash
-make -j4
-cp client/release/ostinato.exe /home/jeshu/Documentos/ostinato-windows/bin/
-```
+`msvc-debug` is the Debug equivalent. Everything generated goes to `out/` (gitignored).
 
-**After icon changes** (forces QRC regeneration):
-```bash
-rm -f client/release/qrc_ostinato.cpp client/release/qrc_ostinato.o
-make -j4
-```
+**Running from the build tree:** `out/build/msvc-release/` holds `ostinato.exe`, `drone.exe`, `themes/`, `fonts/` and the test executables; put `C:\Qt\6.8.3\msvc2022_64\bin` in `PATH`. Release builds log only with `-d`; to read the log set `QT_FORCE_STDERR_LOGGING=1` and redirect stderr (written in the ANSI code page). **Portable mode:** an `ostinato.ini` next to `ostinato.exe` holds the settings instead of the registry (`HKCU\Software\Ostinato`) — handy for testing with a clean layout or a given theme.
 
-**After RC file changes** (Windows metadata/icon):
-```bash
-rm -f client/release/ostinato_res.o
-make -j4
-```
+## Toolchain
 
-**SVG → PNG icon workflow** (Qt loads images by extension, not content — SVGs must be pre-rendered):
-```bash
-cd client/icons
-rsvg-convert -w 32 -h 32 svg/<name>.svg -o <name>.png
-# Then force QRC regen before make
-```
-
-## Toolchain locations
-
-| Tool | Path |
+| Tool | Location |
 |---|---|
-| MXE root | `/home/jeshu/mxe/` |
-| qmake | `/home/jeshu/mxe/usr/bin/x86_64-w64-mingw32.shared-qmake-qt5` |
-| rcc | `/home/jeshu/mxe/usr/x86_64-w64-mingw32.shared/qt5/bin/rcc` |
-| windres | `x86_64-w64-mingw32.shared-windres` |
-| rsvg-convert | `/usr/bin/rsvg-convert` (package: `librsvg2-bin`) |
+| VS Build Tools 2026 (MSVC 14.51, CMake, Ninja, vcpkg) | `C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools` |
+| Qt 6.8.3 `msvc2022_64` (installed with aqtinstall) | `C:\Qt\6.8.3\msvc2022_64` (`CMAKE_PREFIX_PATH` in `CMakePresets.json`) |
+| protobuf **3.21.12** | vcpkg manifest (`vcpkg.json` overrides), triplet `x64-windows-static-md`, `vcpkg_installed/` |
+| Npcap SDK 1.17 | `D:\SDK\npcap-sdk` (`NPCAP_SDK_DIR`) |
+| Npcap runtime | installed on the PC, not redistributable |
 
-Wine is NOT installed — binaries cannot be tested locally; copy to a Windows machine.
+On another machine, override the paths in a `CMakeUserPresets.json` (gitignored).
 
 ## Project structure
 
 ```
-ostinato-1.3.0/
-  client/         Qt GUI app (ostinato.exe)
-    icons/        PNG icons used at runtime (embedded in QRC)
-    icons/svg/    SVG masters — edit here, then re-render to PNG
-    icons/_original_png/  backup of upstream originals
-    ostinato.qrc  resource manifest
-    ostinato.rc   Windows metadata + icon (VERSIONINFO block)
-    main.cpp      entry point — loads Inter font, sets window icon
-    macedit.h     MAC address input widget (accepts any format)
-    icononlydelegate.h  renders status icons in the port stats table
-  common/         shared protocol code (protobuf, protocol implementations)
-    macedit.h     MAC address editor used by mac.ui and stp.ui
-    macaddressvalidator.h  validator used elsewhere (stpconfig.cpp)
-  server/         drone daemon (drone.exe)
-    drone.rc      Windows metadata for drone binary
-  rpc/            protobuf RPC layer
-
-ostinato-windows/        Windows distribution (deploy target)
-  Ostinato.exe           custom launcher (no console, windowed)
-  Drone.exe              custom launcher (console, waits for drone)
-  bin/
-    ostinato.exe / drone.exe
-    *.dll                Qt5 + MinGW DLLs
-    platforms/           Qt platform plugins
-    themes/              6 .qss + 6 .rcc theme files
-    fonts/               Inter font family (Regular/Medium/SemiBold/Bold)
+CMakeLists.txt, CMakePresets.json, vcpkg.json   build; install rules at the end of CMakeLists.txt
+client/            Qt GUI (ostinato.exe)
+  icons/           PNG icons embedded through ostinato.qrc (AUTORCC: no manual rcc)
+  icons/svg/       SVG masters - edit here, then re-render the PNG (no SVG renderer on
+                   this PC; rsvg-convert comes with MSYS2 librsvg)
+  themes/          upstream themes (.qss + prebuilt .rcc) and their CMakeLists.txt
+  themes/fluent/   fluent-dark/-light: style sheet template, colour tokens, SVG icon templates
+  fonts/           Inter 4.1 (Regular/Medium/SemiBold/Bold TTF) + OFL.txt
+  ostinato.rc      Windows metadata + icon
+common/            protocols, protobuf messages, protocol config widgets (*.ui)
+  macedit.h        MAC address editor (mac.ui, stp.ui, client/devicegroupdialog.ui)
+rpc/               protobuf RPC layer
+server/            drone (drone.exe), drone.rc
+launcher/          Ostinato.exe / Drone.exe launchers of the distribution
+tests/             Qt Test unit tests, one executable each, run by CTest
+extra/             qhexedit2, modeltest (Debug only)
 ```
+
+**Distribution** (`cmake --install` → `out/ostinato-windows/`):
+
+```
+Ostinato.exe        launcher: runs bin\ostinato.exe (GUI, returns at once)
+Drone.exe           launcher: runs bin\drone.exe in the same console, waits, returns its exit code
+COPYING
+bin/                ostinato.exe, drone.exe, Qt DLLs, MSVC runtime DLLs,
+                    platforms/ styles/ imageformats/ iconengines/ tls/ networkinformation/
+  themes/           6 x (.qss + .rcc)
+  fonts/            Inter + OFL.txt
+```
+
+Plugins sit next to the executables (no `qt.conf`). Npcap must be installed on the target PC.
 
 ## Theme system
 
-Six themes in `ostinato-windows/bin/themes/`: `fluent-dark`, `fluent-light`, `material-dark`, `material-light`, `qds-dark`, `qds-light`. Each has a `.qss` and a `.rcc` file.
-
-**Always append overrides at the end of each .qss** — never edit the upstream base sections (material/qds files are 1300+ line generated files). Later rules win in QSS cascade.
-
-Accent colors per theme:
-- fluent-dark: `#0078d4`
-- fluent-light: `#0067b8`
-- material-dark: `#ffd740`
-- material-light: `#2979ff`
-- qds-dark/light: `#1A72BB`
+- `ThemeManager` (`client/thememanager.cpp`) loads `themes/<name>.qss` and `themes/<name>.rcc` from next to `ostinato.exe`; Preferences lists every `*.qss` there. The build copies/generates them (`client/themes/CMakeLists.txt`).
+- **With a theme on, the base style is Fusion** (the Qt 6.8 `windows11` style paints white item edges and focus frames under a style sheet); "default" restores the native style. Test: `tests/tst_thememanager.cpp`.
+- **Link colour:** style sheets cannot set it, so each theme declares `ostinato-link-color: <colour>` in a comment (last one wins) and ThemeManager sets the palette's Link/LinkVisited. The application palette is touched only for that.
+- **Upstream themes** (`material-*` from qt-material, `qds-*` from QDarkStyle) are generated files: **only append rules at the end**, in the "Ostinato overrides" block — later rules win.
+- **Fluent themes** are generated by CMake from `client/themes/fluent/fluent.qss.in` with the tokens of `fluent-<theme>.cmake` and the icons of `fluent/icons/*.svg.in`: edit the template or the tokens, never the generated `.qss`.
+- Overrides in all six themes: `QMainWindow::separator` (5 px, semi-transparent, accent on hover), vertical header sections without `text-transform` (material upper-cases them), `QTableView#streamStats { qproperty-alternatingRowColors: true }` (StreamStatsModel colours rows only without a style sheet), the link colour. Material also: Inter at 9pt instead of Roboto 11px, button hover/focus/default feedback; material-light: text and focused selection colours with AA contrast. qds: default button with an accent border.
+- Contrast target: WCAG 2.2 AA — text and links ≥ 4.5:1, accents and input strokes ≥ 3:1 (fluent tokens are commented).
+- Accent colours: fluent-dark `#0078d4`, fluent-light `#0067b8`, material-dark `#ffd740`, material-light `#2979ff`, qds-dark/light `#1A72BB`.
 
 ## Icon design conventions
 
 - Status icon colors: green `#3eb56b`, red `#d05050`, orange `#e67e22`, blue `#0078d4`, gray `#909090`
-- Network/port icons: RJ45 frontal view (NOT WiFi arcs, NOT chain links)
+- Network/port icons: RJ45 frontal view (NOT WiFi arcs, NOT chain links); a down link differs by shape (crossed out), not only colour
 - `stroke-width="3"` minimum for icons rendered at 16–24px
 - All `frag_*.png` icons (port status composite) must be the same size — currently 24×24
 
 ## Key architecture notes
 
-**Main window layout** (`mainwindow.cpp`): `portsWindow` is the `centralWidget` (NOT a dock). `statsDock` (objectName=`"statsDock"`) sits in `BottomDockWidgetArea`. `logsDock_` is tabified with `statsDock`. The top border of `statsDock` is the user-draggable resize handle between ports and stats. Initial stats height set via `resizeDocks({statsDock}, {200}, Qt::Vertical)`.
+**Main window layout** (`mainwindow.cpp`): `portsWindow` is the `centralWidget` (NOT a dock). `statsDock` (objectName `"statsDock"`) sits in `BottomDockWidgetArea`, tabified with `logsDock_`. The default layout (`applyDefaultDockLayout()`, also View → Restore Defaults) is applied once the window is shown: port stats on top, `kDefaultStatsDockHeight` = 300 px.
 
-**Critical invariant**: `statsDock` with objectName `"statsDock"` MUST remain a QDockWidget in BottomDockWidgetArea — `portstatswindow.cpp` calls `mainWindow->findChild<QDockWidget*>("statsDock")` and `mainWindow->tabifyDockWidget(statsDock, dock)` to attach per-stream-stats docks. Removing or renaming it breaks stream stats.
+**Critical invariant**: `statsDock` with objectName `"statsDock"` MUST remain a QDockWidget in BottomDockWidgetArea — `portstatswindow.cpp` calls `mainWindow->findChild<QDockWidget*>("statsDock")` and `tabifyDockWidget(statsDock, dock)` to attach per-stream-stats docks.
 
-**Layout versioning**: `kMainWindowLayoutVersion = 2` (file scope in mainwindow.cpp). When the saved version in `"mainWindow/layoutVersion"` doesn't match, `restoreState()` is skipped and the default layout (statsDock = 200px) is used. Increment this constant whenever docks are added or removed to avoid corrupt restored layouts.
+**Layout versioning**: `kMainWindowLayoutVersion = 4` (Qt 6 port), key `kLayoutVersionKey` (`"mainWindow/layoutVersion"`, `settings.h`). If the saved version differs or `restoreState()` fails, the default layout is used. Increment it whenever docks are added or removed, or the saved state format changes.
 
-**Panel resize separator**: `QMainWindow::separator` is styled in all 6 `.qss` files (5px height, semi-transparent, accent color on hover). It appears as a thin horizontal bar between `portsWindow` (centralWidget) and the `statsDock` title bar. Both widgets have `setMinimumHeight(0)` to allow free dragging.
+**Startup** (`main.cpp`): loads Inter from `<appdir>/fonts/` and sets it as the application family, keeping the system point size (system font if the files are missing); applies the saved theme; after `splash.finish()` queues `MainWindow::openCommandLineSession()`, so dialogs (e.g. "File not found") are never covered by the splash. Drone start errors are delivered through a queued pointer-to-member connection (a queued `SIGNAL()`/`SLOT()` connection cannot carry `QProcess::ProcessError`).
 
-**Port status icon** (`portmodel.cpp:statusIcon()`): builds a composite QPixmap by overlaying `frag_link_*.png` + `frag_exclusive/transmit/capture.png`. Size is read from `frag_link_up.png` width — if you resize one, resize all six.
+**Port status icon** (`portmodel.cpp:statusIcon()`, `portstatsmodel.cpp:statusIcons()`): composite of the `frag_link_*` + `frag_exclusive/transmit/capture` icons; the size is read from `frag_link_up.png` — if you resize one, resize all six. `IconOnlyDelegate` draws the status row of the port stats table: icon scaled to fit and centered, no text, and `sizeHint()` ignores the text.
 
-**Port stats table** (`portstatsmodel.cpp`): vertical header row 0 (`e_COMBO_STATE`) uses 7pt font set via `Qt::FontRole`. The `IconOnlyDelegate` renders only the icon in that row (no text). `text-transform: none` is needed on the vertical header QSS rule to override the global `QHeaderView::section` uppercase rule.
+**Port stats table** (`portstatsmodel.cpp`): vertical header row 0 (`e_COMBO_STATE`) uses a 9pt font through `Qt::FontRole`.
 
-**Stream stats widget name**: `QTableView` inside `streamstatswindow.ui` has objectName `streamStats` (NOT `tvStreamStats`). QSS rules must target `QTableView#streamStats`, not `QTableView#tvStreamStats`.
+**Stream stats widget name**: the `QTableView` in `streamstatswindow.ui` is `streamStats` (NOT `tvStreamStats`): QSS rules target `QTableView#streamStats`.
 
-**MAC address input** (`macedit.h`): accepts any format (`:`, `-`, `.`, space, or no separator). Strips non-hex chars in `value()`, normalizes to `AA:BB:CC:DD:EE:FF` on focus out.
+**MAC address input** (`common/macedit.h`): accepts `:`, `-`, `.`, space or no separator; short groups padded on the left; 3 groups are the Cisco format only with dots; the validator rejects input that would exceed 12 hex digits once padded (nothing is ever truncated); normalizes to `AA:BB:CC:DD:EE:FF` on focus out.
 
-**Theme loading** (`thememanager.cpp`): reads `.qss` + `.rcc` from `<appdir>/themes/` at runtime — no recompile needed for QSS-only changes.
+**Empty ports view** (`portswindow.cpp/.ui`): no fixed colours; the logo is inverted on a dark background (theme or system palette) and follows style/palette changes.
 
-**Inter font**: loaded at startup from `<appdir>/fonts/` via `QFontDatabase::addApplicationFont()`. Falls back to system font if files are missing.
+## Gotchas
+
+- **protobuf stays at 3.21.12**: the last release without abseil and with `cc_generic_services`, which the RPC layer uses.
+- `version`/`revision` are `extern const char *` (`common/version.h`): with MSVC the type is part of the decorated name, a `char *` declaration fails to link.
+- drone delay-loads `wpcap.dll`/`Packet.dll` from `System32\Npcap` (`SetDllDirectoryW`): `System32` may hold an old WinPcap.
+- Deployment uses `qt6_generate_deploy_script`, not the versionless macro (a macro expands `${QT_DEPLOY_BIN_DIR}` at configure time), and windeployqt without Qt Quick/OpenGL/QML debugging (ostinato links Qt Qml only for `QJSEngine`).
+- The launchers build to `out/build/<preset>/launcher/`: Windows file names ignore case, `Ostinato.exe` would overwrite `ostinato.exe`.
 
 ## Windows build metadata
 
-`client/ostinato.rc` and `server/drone.rc` contain `VERSIONINFO` blocks with:
+`client/ostinato.rc`, `server/drone.rc` and `launcher/*.rc` carry `VERSIONINFO` blocks with:
 - CompanyName: CBT
-- FileDescription: JESHU Custom Build
+- FileDescription: JESHU Custom Build (drone: "JESHU Custom Build - Drone"; launchers: "... launcher")
 - Copyright: Copyright (C) 2010-2024 Srivats P.
