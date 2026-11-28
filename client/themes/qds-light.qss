@@ -2267,3 +2267,11 @@ QPushButton:default {
   border: 1px solid #1A72BB;
   padding: 1px;
 }
+
+/* Header sections at the system size like the rest of the text, not 13px:
+   ThemeManager replaces system-font-size with the point size of the
+   application font (on Windows, text size of the accessibility settings
+   included) */
+QHeaderView::section {
+  font-size: system-font-size;
+}

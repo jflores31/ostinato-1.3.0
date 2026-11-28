@@ -267,17 +267,34 @@ Comprobado en la app real: el `.ossn` antiguo se abre desde `…\测试-ñ\sesi�
 - **Arreglo:** `arrangeBottomTabbedDocks()` (`client/docklayout.cpp`) solo vuelve a acoplar lo que está fuera de sitio; también la usa View → Restore Defaults, incluidos los docks de estadísticas de streams.
 - **Comprobado** en la app real con material-dark, material-light, qds-light y fluent-dark: texto en las dos pestañas.
 
-**Abiertos**
-- **Colores de estado sin ver en pantalla** (diálogo de userscript, "click Apply"): los cubre el test de contraste, pero la captura del diálogo no se pudo hacer.
-- **Por investigar:** el aviso de error de drone puede salir con el splash aún visible; `setTheme()` vuelve a aplicar el tema en cada OK de Preferences; el icono reducido del aviso se escala sin suavizado (no se aprecia en las capturas al 100 %).
+**Pendientes cerrados (2026-11-28)**
+- **Aviso de drone con el splash visible:** no se reproduce.
+  - Medido con `EnumWindows` cada 5 ms sobre una copia sin `drone.exe`, en 4 arranques: el splash aparece a ~1,1 s y la ventana principal ~260 ms después.
+  - El splash se cierra 15 ms más tarde y el aviso sale ~30 ms después. Nunca coinciden. El código no cambia.
+- **`setTheme()` en cada OK de Preferences:** ya no vuelve a aplicar un tema que está puesto, con la misma hoja de estilos y el mismo tamaño de letra (de 230–450 ms a 0). Test `sameThemeIsNotAppliedAgain`.
+- **Icono del aviso sin suavizar:** `richTextIcon()` sirve la imagen escalada con suavizado al tamaño en píxeles de dispositivo, a través de `QLabel::setResourceProvider()`.
+  - Se vuelve a dibujar con `DevicePixelRatioChange`. Comprobado offscreen al 100, 125, 150 y 200 % (`tst_richtexticon`).
+  - La ruta va codificada entera. Un `arg()` encadenado tomaba el `%2B` de una ruta por el marcador `%2` (`escapedPaths`).
+- **Escala de texto de Windows:** los temas ya no fijan tamaños. Escriben `font-size: system-font-size` y ThemeManager pone el tamaño de la fuente de la aplicación.
+  - Material pasaba a 9 pt y las cabeceras de qds a 13 px.
+  - Test `themesFollowSystemFontSize`, con los 6 temas a 13,5 pt.
+- **Colores de estado:** renderizados offscreen con los `.ui` reales.
+  - `userscript.ui` va dentro de la página "Protocol Data" de `streamconfigdialog.ui`, y el aviso dentro de `portswindow.ui`.
+  - Se usan los 6 temas y el estilo nativo claro y oscuro.
+  - El contraste, medido contra el fondo real de los píxeles, va de 4,73:1 (nativo claro) a 8,03:1. No se vieron en la pantalla real.
 
-**Sin verificar:** Ctrl+C en `Drone.exe`, y la escala de texto de Windows con los temas Material (fijan 9 pt).
+**Hallazgo nuevo, sin corregir:** con qds-dark y qds-light, los campos de las páginas de "Protocol Data" no tienen borde ni fondo propio.
+- Afecta a las cajas de texto (MAC, IPv4, "Override …"), a los combos, al marco del grupo Source/Destination y a los botones "…" y "Compile".
+- **Causa:** la regla de QDarkStyle `QToolBox QScrollArea QWidget QWidget { padding: 0px; border: 0px; background-color: … }` alcanza a todos los widgets de la página, porque QToolBox mete cada página en un QScrollArea.
+- Viene de upstream. Los temas fluent y material no la tienen.
+
+**Sin verificar:** Ctrl+C en `Drone.exe`.
 
 **Nota:** Windows Defender puso en cuarentena como `Trojan:Win32/Bearfoos.A!ml` (heurística) un `ostinato.exe` recién compilado que se ejecutó desde `%TEMP%`. El usuario lo revisó; las pruebas se repitieron desde `out\`.
 
 ## Aceptación
 - [x] Todas las tareas completadas y commiteadas
-- [x] `ctest` verde (params, userscript, validators, streamrandom, macedit + icononlydelegate, thememanager, proxyfilters, signalconnections, docklayout, statuscolor, droneparams)
+- [x] `ctest` verde (params, userscript, validators, streamrandom, macedit + icononlydelegate, thememanager, proxyfilters, signalconnections, docklayout, statuscolor, richtexticon, droneparams)
 - [x] Sin `Qt6::Core5Compat` ni `QT += script`
 - [x] `out/ostinato-windows/` funciona copiado a otra carpeta
 - [x] Patrones del árbol imitados, no reinventados

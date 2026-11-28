@@ -39,6 +39,9 @@ private:
 
     QString themeDir_;
     QString registeredRcc_;     // theme resource registered by setTheme()
+    QString appliedTheme_;      // theme setTheme() applied, and its style
+    QString appliedStyleSheet_; //   sheet: not applied again if still on
+    qreal appliedFontSize_ = 0; //   with the same application font size
     QString nativeStyle_;       // style replaced by Fusion, to restore
     bool linkColorSet_ = false; // application palette with a theme link colour
 

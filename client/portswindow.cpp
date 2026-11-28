@@ -26,6 +26,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portconfigdialog.h"
 #include "portgrouplist.h"
 #include "portwidget.h"
+#include "richtexticon.h"
 #include "settings.h"
 #include "statuscolor.h"
 #include "streamswidget.h"
@@ -50,6 +51,7 @@ PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
     setupUi(this);
     portDetail->layout()->removeWidget(frame);
     portConfig->setCornerWidget(frame, Qt::TopRightCorner);
+    applyHint->setResourceProvider(richTextIconProvider());    // {transmit}
 
     emptyLogo->setAlignment(Qt::AlignCenter);
     updateThemedIcons();
@@ -163,8 +165,10 @@ void PortsWindow::changeEvent(QEvent *event)
     // the theme name only afterwards, so update once control is back in the
     // event loop. Without a theme, the system palette follows the light or
     // dark mode of the system (PaletteChange).
+    // A screen of another scale changes the device pixel size of the icons
     const bool themeChange = (event->type() == QEvent::StyleChange)
-                             || (event->type() == QEvent::PaletteChange);
+                             || (event->type() == QEvent::PaletteChange)
+                             || (event->type() == QEvent::DevicePixelRatioChange);
     if (themeChange && !themedIconsUpdatePending_) {
         themedIconsUpdatePending_ = true;
         QTimer::singleShot(0, this, &PortsWindow::updateThemedIcons);
@@ -445,13 +449,13 @@ void PortsWindow::setApplyHint(const QString &hint)
 void PortsWindow::renderApplyHint()
 {
     // control_play.png is 32x32: drawn at its own size it was taller than
-    // the hint line and covered the text
-    const int iconSize = applyHint->fontMetrics().height();
+    // the hint line and covered the text. At the text height, smoothly
+    // scaled for the screen (QLabel scales an <img> without smoothing)
     QString html = applyHintText_;
     html.replace("{transmit}",
-                 QString("<img src=':/icons/control_play' width='%1' "
-                         "height='%1' style='vertical-align: middle'/>")
-                    .arg(iconSize));
+                 richTextIcon(":/icons/control_play.png",
+                              applyHint->fontMetrics().height(),
+                              applyHint->devicePixelRatioF()));
     html.replace("{error}", statusColor(StatusColor::Error, applyHint).name());
     applyHint->setText(html);
 }

@@ -13,8 +13,10 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QLabel>
 #include <QLoggingCategory>
 #include <QPalette>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QStyle>
@@ -58,6 +60,22 @@ bool writeFile(const QString &path, const QByteArray &contents)
     return file.open(QFile::WriteOnly) && (file.write(contents) == contents.size());
 }
 
+// Counts the StyleChange events of the widgets it is installed on: setting
+// the application style sheet sends one to every widget, which is repolished
+class StyleChangeCounter : public QObject
+{
+public:
+    int count = 0;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::StyleChange)
+            count++;
+        return QObject::eventFilter(watched, event);
+    }
+};
+
 } // namespace
 
 class TestThemeManager : public QObject
@@ -77,6 +95,9 @@ private slots:
     void missingThemeRestoresNativeLook();
     void linkColorDeclarations();
     void savedThemeAtStartupGivesNoWarning();
+    void sameThemeIsNotAppliedAgain();
+    void themesFollowSystemFontSize_data();
+    void themesFollowSystemFontSize();
 
 private:
     QTemporaryDir dir_;
@@ -162,6 +183,79 @@ void TestThemeManager::appliesThemeLook()
     QCOMPARE(QApplication::style()->name(), QString("fusion"));
     qApp->setStyleSheet(styleSheet);
     QCOMPARE(appSettings->value(kThemeKey).toString(), theme);
+}
+
+// Preferences OK applies the selected theme again: with that theme already
+// on nothing is done (repolishing every widget took 0.2-0.45 s with all the
+// forms loaded). Another theme, or the same after the style sheet was
+// changed from elsewhere, is still applied.
+void TestThemeManager::sameThemeIsNotAppliedAgain()
+{
+    ThemeManager themes;
+    const auto removeTheme = qScopeGuard([&themes] { themes.setTheme("default"); });
+    QWidget widget;
+    StyleChangeCounter counter;
+    widget.installEventFilter(&counter);
+    widget.ensurePolished();
+
+    themes.setTheme("fluent-dark");
+    const int applied = counter.count;
+    QVERIFY(applied > 0);
+
+    themes.setTheme("fluent-dark");
+    QCOMPARE(counter.count, applied);
+    QCOMPARE(appSettings->value(kThemeKey).toString(), QString("fluent-dark"));
+    QVERIFY(!qApp->styleSheet().isEmpty());
+
+    themes.setTheme("qds-light");
+    QVERIFY(counter.count > applied);
+
+    const int beforeReset = counter.count;
+    qApp->setStyleSheet(QString());
+    themes.setTheme("qds-light");
+    QVERIFY(counter.count > beforeReset + 1);
+    QVERIFY(!qApp->styleSheet().isEmpty());
+}
+
+// The application font has the system size, which on Windows follows the
+// text size of the accessibility settings (main.cpp keeps it): the themes
+// must not fix their own (material had 9pt everywhere, qds 13px headers)
+void TestThemeManager::themesFollowSystemFontSize_data()
+{
+    QTest::addColumn<QString>("theme");
+    for (const char *theme : {"fluent-dark", "fluent-light", "material-dark",
+                              "material-light", "qds-dark", "qds-light"})
+        QTest::newRow(theme) << QString(theme);
+}
+
+void TestThemeManager::themesFollowSystemFontSize()
+{
+    QFETCH(QString, theme);
+
+    const QFont systemFont = QApplication::font();
+    QFont large = systemFont;
+    large.setPointSizeF(13.5);              // e.g. Windows text size 150%
+    QApplication::setFont(large);
+    ThemeManager themes;
+    const auto restore = qScopeGuard([&themes, systemFont] {
+        themes.setTheme("default");
+        QApplication::setFont(systemFont);
+    });
+
+    themes.setTheme(theme);
+    QVERIFY(!qApp->styleSheet().contains("system-font-size"));
+    QLabel label("text");
+    label.ensurePolished();
+    QCOMPARE(label.font().pointSizeF(), 13.5);
+    // Header sections are drawn with the font of their rule: the last one
+    // that sets a size (later rules win) must use the system size
+    QString headerSize;
+    const QRegularExpression headerRule(
+            "QHeaderView::section\\s*\\{[^}]*font-size:\\s*([^;]+);");
+    for (auto it = headerRule.globalMatch(qApp->styleSheet()); it.hasNext(); )
+        headerSize = it.next().captured(1).trimmed();
+    QVERIFY2(headerSize.isEmpty() || (headerSize == "13.5pt"),
+             qPrintable("header sections: font-size " + headerSize));
 }
 
 void TestThemeManager::registersOnlyCurrentTheme()

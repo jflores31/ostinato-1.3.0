@@ -80,6 +80,12 @@ ost_add_test(tst_docklayout
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS Qt6::Widgets)
 
+# Icons in rich text labels smoothly scaled to device pixels
+ost_add_test(tst_richtexticon
+    SOURCES ${PROJECT_SOURCE_DIR}/client/richtexticon.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS Qt6::Widgets)
+
 # Success/error text colours: AA contrast on every theme background
 ost_add_test(tst_statuscolor
     INCLUDES ${PROJECT_SOURCE_DIR}/common

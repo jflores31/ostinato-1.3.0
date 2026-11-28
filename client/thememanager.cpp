@@ -26,6 +26,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QDebug>
 #include <QDir>
 #include <QDirIterator>
+#include <QFont>
 #include <QPalette>
 #include <QRegularExpression>
 #include <QResource>
@@ -93,6 +94,16 @@ QStringList ThemeManager::themeList()
 
 void ThemeManager::setTheme(QString theme)
 {
+    // Already on (Preferences OK without a change): applying it again would
+    // repolish every widget, 0.2-0.45 s with many of them. Applied again if
+    // the application style sheet was changed from elsewhere since.
+    if (!appliedTheme_.isEmpty() && (theme == appliedTheme_)
+            && (qApp->styleSheet() == appliedStyleSheet_)
+            && (QApplication::font().pointSizeF() == appliedFontSize_))
+        return;
+    appliedTheme_.clear();
+    appliedStyleSheet_.clear();
+
     // Remove stylesheet first so that there are no references to resources
     // when unregistering 'em - and so that QApplication::style() is the base
     // style again, not the style sheet's proxy (which has no name). The
@@ -142,10 +153,19 @@ void ThemeManager::setTheme(QString theme)
     }
 #endif
 
-    const QString styleSheet = QString::fromUtf8(qssFile.readAll());
+    // Font sizes follow the system's, which the application font keeps
+    // (main.cpp) and which on Windows includes the text size of the
+    // accessibility settings: a theme writes "font-size: system-font-size"
+    const qreal fontSize = QApplication::font().pointSizeF();
+    const QString styleSheet = QString::fromUtf8(qssFile.readAll())
+            .replace(QLatin1String("system-font-size"),
+                     QString::number(fontSize) + QLatin1String("pt"));
     applyThemeLook(theme, styleSheet);
     qApp->setStyleSheet(styleSheet);
     appSettings->setValue(kThemeKey, theme);
+    appliedTheme_ = theme;
+    appliedStyleSheet_ = styleSheet;
+    appliedFontSize_ = fontSize;
 }
 
 // The theme style sheets are written for the Fusion style: the Windows 11

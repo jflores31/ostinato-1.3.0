@@ -52,6 +52,7 @@ qt_add_executable(ostinato WIN32
     portswindow.cpp
     portwidget.cpp
     preferences.cpp
+    richtexticon.cpp
     streamconfigdialog.cpp
     streamlistdelegate.cpp
     streammodel.cpp

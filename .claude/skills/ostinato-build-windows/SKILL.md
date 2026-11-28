@@ -58,7 +58,7 @@ Layout: `Ostinato.exe` and `Drone.exe` (launchers, `launcher/`) at the top; `bin
 - **Fluent themes:** edit `client/themes/fluent/fluent.qss.in`, the tokens in `fluent-<theme>.cmake` or `fluent/icons/*.svg.in`; the `.qss` in the build tree is generated.
 - Contrast target WCAG 2.2 AA: text and links 4.5:1, accents and input strokes 3:1.
 - `tests/tst_thememanager.cpp` covers style, link colour, resources and the native look back.
-- Fonts: Inter 4.1 in `client/fonts/` (SIL OFL, `OFL.txt` must ship with them), copied to `fonts/`; `main.cpp` loads them. Material themes override the family to Inter at 9pt.
+- Fonts: Inter 4.1 in `client/fonts/` (SIL OFL, `OFL.txt` must ship with them), copied to `fonts/`; `main.cpp` loads them. Material themes override the family to Inter. Theme font sizes are `system-font-size`, which `ThemeManager::setTheme()` replaces with the application font's point size (never a fixed pt/px size).
 
 ## 6. Pitfalls (symptom - cause - fix)
 
@@ -78,6 +78,8 @@ Layout: `Ostinato.exe` and `Drone.exe` (launchers, `launcher/`) at the top; `bin
 | PowerShell script mixes up two variables | PowerShell names ignore case (`$G` is `$g`) | distinct names |
 | "the file contains a virus or potentially unwanted software"; `ostinato.exe` (build tree or a copy) unreadable or gone | Windows Defender heuristic detection (`Trojan:Win32/Bearfoos.A!ml`) of a freshly built, unsigned exe, seen when run from a `%TEMP%` copy | never touch Defender settings or exclusions: tell the user, who can review it in Windows Security > Protection history (allow, or submit as a false positive); relinking writes a new file |
 | Dock tabs ("Port Statistics", "Logs") blank, now and then, with material/qds themes | an empty `QTabBar` left over the real one after re-adding a dock that was already tabified (Qt 6.8) | dock again only what is out of place: `arrangeBottomTabbedDocks()`, `tst_docklayout` |
+| small `<img>` in a label with stepped edges, or Qt's "image not found" icon instead of it | QLabel scales rich text images without smoothing, and does not ask the default resource provider | `richTextIcon()` + `label->setResourceProvider(richTextIconProvider())`, `tst_richtexticon` |
+| theme text does not follow the Windows text size | a fixed `pt`/`px` font size in the `.qss` | `font-size: system-font-size` (ThemeManager replaces it), `tst_thememanager` |
 | `QObject::connect: No such signal QSpinBox::valueChanged(QString)` (or another overload) | string `SIGNAL()` connect to a signal overload Qt 6 removed: compiles, fails at run time | pointer-to-member `connect`; add the dialog to `tst_signalconnections` |
 
 ## 7. Before committing
