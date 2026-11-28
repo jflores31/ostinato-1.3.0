@@ -2305,14 +2305,19 @@ QToolBox QScrollArea QWidget QWidget QProgressBar {
 
 QToolBox QScrollArea QWidget QWidget QAbstractSpinBox,
 QToolBox QScrollArea QWidget QWidget QLineEdit {
-  border: 1px solid #455364;
+  border: 1px solid #60798B;
   padding: 2px 4px;
 }
 
 QToolBox QScrollArea QWidget QWidget QComboBox {
-  border: 1px solid #455364;
+  border: 1px solid #60798B;
   padding-left: 4px;
   padding-right: 4px;
+}
+
+QToolBox QScrollArea QWidget QWidget QTextEdit,
+QToolBox QScrollArea QWidget QWidget QPlainTextEdit {
+  border-color: #60798B;
 }
 
 QToolBox QScrollArea QWidget QWidget QLabel,
@@ -2331,4 +2336,59 @@ QToolBox QScrollArea QWidget QWidget QToolButton {
 
 QToolBox QScrollArea QWidget QWidget QHeaderView {
   background-color: #455364;
+}
+
+/* Inputs, WCAG 2.2 AA 1.4.11: the border of line edits, spin boxes, combo
+   boxes and text areas at 3.5:1 on the background (upstream #455364: 2:1);
+   focus stays in the accent (3.2:1); disabled ones keep the dim border.
+   Combo and spin box arrows as when enabled - upstream shows the disabled
+   ones unless hovered. */
+QLineEdit,
+QAbstractSpinBox,
+QComboBox,
+QTextEdit,
+QPlainTextEdit {
+  border-color: #60798B;
+}
+
+QLineEdit:focus,
+QAbstractSpinBox:focus,
+QComboBox:focus,
+QTextEdit:focus,
+QPlainTextEdit:focus {
+  border-color: #1A72BB;
+}
+
+QLineEdit:disabled,
+QAbstractSpinBox:disabled,
+QComboBox:disabled,
+QTextEdit:disabled,
+QPlainTextEdit:disabled {
+  border-color: #455364;
+}
+
+QComboBox::down-arrow {
+  image: url(":/ostinato.org/themes/qds-dark/rc/arrow_down.png");
+}
+
+QComboBox::down-arrow:disabled {
+  image: url(":/ostinato.org/themes/qds-dark/rc/arrow_down_disabled.png");
+}
+
+QAbstractSpinBox::up-arrow {
+  image: url(":/ostinato.org/themes/qds-dark/rc/arrow_up.png");
+}
+
+QAbstractSpinBox::up-arrow:disabled,
+QAbstractSpinBox::up-arrow:off {
+  image: url(":/ostinato.org/themes/qds-dark/rc/arrow_up_disabled.png");
+}
+
+QAbstractSpinBox::down-arrow {
+  image: url(":/ostinato.org/themes/qds-dark/rc/arrow_down.png");
+}
+
+QAbstractSpinBox::down-arrow:disabled,
+QAbstractSpinBox::down-arrow:off {
+  image: url(":/ostinato.org/themes/qds-dark/rc/arrow_down_disabled.png");
 }

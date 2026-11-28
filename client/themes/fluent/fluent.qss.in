@@ -439,9 +439,22 @@ QPlainTextEdit {
   selection-color: @FLUENT_ON_ACCENT@;
 }
 
+/* Text areas are inputs too: the strong underline of the line edits (the
+   subtle stroke alone is below 3:1). A state, to outweigh the
+   QFrame[frameShape] border rule (a text area is a styled panel) */
+QTextEdit:enabled,
+QPlainTextEdit:enabled {
+  border-bottom-color: @FLUENT_STROKE_STRONG@;
+}
+
 QTextEdit:focus,
 QPlainTextEdit:focus {
   border-color: @FLUENT_ACCENT@;
+}
+
+QTextEdit:disabled,
+QPlainTextEdit:disabled {
+  border-color: @FLUENT_STROKE_SUBTLE@;
 }
 
 /* Combo boxes -------------------------------------------------------------- */

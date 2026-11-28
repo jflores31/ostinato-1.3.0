@@ -87,6 +87,43 @@ protected:
     }
 };
 
+double contrastRatio(const QColor &a, const QColor &b)
+{
+    auto luminance = [](const QColor &color) {
+        auto channel = [](double c) {
+            return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * channel(color.redF()) + 0.7152 * channel(color.greenF())
+                + 0.0722 * channel(color.blueF());
+    };
+    const double la = luminance(a), lb = luminance(b);
+    return (qMax(la, lb) + 0.05) / (qMin(la, lb) + 0.05);
+}
+
+// How well the boundary of rect (in image) stands out: for each side, the
+// background just outside the middle of that side against the first pixels
+// inside it (a border, or the fill), the best of them - a field underlined
+// only, or with a strong bottom stroke, is told apart by that side
+double boundaryContrast(const QImage &image, const QRect &rect)
+{
+    struct Side { QPoint edge; QPoint inward; };
+    const QPoint c = rect.center();
+    const Side sides[] = {
+        {QPoint(rect.left(), c.y()), QPoint(1, 0)},
+        {QPoint(rect.right(), c.y()), QPoint(-1, 0)},
+        {QPoint(c.x(), rect.top()), QPoint(0, 1)},
+        {QPoint(c.x(), rect.bottom()), QPoint(0, -1)},
+    };
+    double best = 1.0;
+    for (const Side &side : sides) {
+        const QColor outside = image.pixelColor(side.edge - 2 * side.inward);
+        for (int i = 0; i < 4; i++)
+            best = qMax(best, contrastRatio(
+                    outside, image.pixelColor(side.edge + i * side.inward)));
+    }
+    return best;
+}
+
 // What widget draws, on the same background whatever its parent: grab()
 // would first fill with the Window colour of the widget's palette, which
 // it inherits from the parent
@@ -122,6 +159,8 @@ private slots:
     void themesFollowSystemFontSize();
     void toolBoxPagesLookAsElsewhere_data();
     void toolBoxPagesLookAsElsewhere();
+    void inputBoundariesContrast_data();
+    void inputBoundariesContrast();
 
 private:
     QTemporaryDir dir_;
@@ -368,6 +407,108 @@ void TestThemeManager::toolBoxPagesLookAsElsewhere()
     }
     QVERIFY2(differ.isEmpty(), qPrintable("drawn otherwise on a tool box page: "
                                           + differ.join(", ")));
+}
+
+// WCAG 2.2 AA 1.4.11: what identifies an input - its border, its underline
+// or its fill - contrasts at least 3:1 with the background around it. A
+// combo box that is not editable is a button, told by its text and its
+// arrow: the arrow contrasts at least 3:1 with the combo box.
+void TestThemeManager::inputBoundariesContrast_data()
+{
+    QTest::addColumn<QString>("theme");
+    for (const char *theme : {"fluent-dark", "fluent-light", "material-dark",
+                              "material-light", "qds-dark", "qds-light"})
+        QTest::newRow(theme) << QString(theme);
+}
+
+void TestThemeManager::inputBoundariesContrast()
+{
+    QFETCH(QString, theme);
+
+    ThemeManager themes;
+    const auto removeTheme = qScopeGuard([&themes] { themes.setTheme("default"); });
+    themes.setTheme(theme);
+
+    QWidget window;
+    auto *editableCombo = new QComboBox(&window);
+    editableCombo->setEditable(true);
+    auto *combo = new QComboBox(&window);
+    combo->addItem("Fixed");
+    auto *checkBox = new QCheckBox("Override Length", &window);
+    const QList<QWidget*> inputs{new QLineEdit(&window), new QSpinBox(&window),
+                                 editableCombo, new QTextEdit(&window),
+                                 checkBox, combo};
+    int y = 12;
+    for (QWidget *input : inputs) {
+        input->setFocusPolicy(Qt::NoFocus);
+        input->ensurePolished();
+        const QSize size = qobject_cast<QTextEdit*>(input)
+                ? QSize(200, 60) : input->sizeHint().expandedTo(QSize(160, 0));
+        input->setGeometry(QRect(QPoint(12, y), size));
+        y += size.height() + 12;
+    }
+    window.resize(240, y);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    for (QWidget *input : inputs)
+        input->setAttribute(Qt::WA_UnderMouse, false);
+    const QImage image = window.grab().toImage();
+    QCOMPARE(image.devicePixelRatio(), 1.0);
+
+    // The best contrast of a pixel of area (an arrow) with the fill of input
+    auto arrowContrast = [&image](QWidget *input, const QRect &area) {
+        const QRect rect = input->geometry();
+        const QColor fill = image.pixelColor(rect.left() + 3, rect.center().y());
+        const QRect pixels = area.translated(input->pos());
+        double best = 1.0;
+        for (int y = pixels.top(); y <= pixels.bottom(); y++)
+            for (int x = pixels.left(); x <= pixels.right(); x++)
+                best = qMax(best, contrastRatio(fill, image.pixelColor(x, y)));
+        return best;
+    };
+
+    QStringList low;
+    for (QWidget *input : inputs) {
+        QRect rect = input->geometry();
+        double ratio = 1.0;
+        QString name = input->metaObject()->className();
+        if (auto *spinBox = qobject_cast<QSpinBox*>(input)) {
+            // value 0 of 0-99: the up arrow is enabled
+            QStyleOptionSpinBox option;
+            option.initFrom(spinBox);
+            option.subControls = QStyle::SC_SpinBoxUp;
+            const double up = arrowContrast(spinBox, spinBox->style()->subControlRect(
+                    QStyle::CC_SpinBox, &option, QStyle::SC_SpinBoxUp, spinBox));
+            if (up < 3.0)
+                low << QString("QSpinBox up arrow %1:1").arg(up, 0, 'f', 2);
+        }
+        if (input == combo) {       // the arrow, on the combo box's fill
+            QStyleOptionComboBox option;
+            option.initFrom(combo);
+            option.editable = false;
+            option.currentText = combo->currentText();
+            ratio = arrowContrast(combo, combo->style()->subControlRect(
+                    QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxArrow, combo));
+            name += " arrow";
+        } else {
+            if (input == checkBox) {    // the indicator box
+                QStyleOptionButton option;
+                option.initFrom(checkBox);
+                option.text = checkBox->text();
+                rect = checkBox->style()->subElementRect(
+                        QStyle::SE_CheckBoxIndicator, &option, checkBox)
+                        .translated(checkBox->pos());
+                name += " indicator";
+            } else if (input == editableCombo) {
+                name += " (editable)";
+            }
+            ratio = boundaryContrast(image, rect);
+        }
+        if (ratio < 3.0)
+            low << QString("%1 %2:1").arg(name).arg(ratio, 0, 'f', 2);
+    }
+    QVERIFY2(low.isEmpty(), qPrintable("input boundaries below 3:1: "
+                                       + low.join(", ")));
 }
 
 void TestThemeManager::registersOnlyCurrentTheme()

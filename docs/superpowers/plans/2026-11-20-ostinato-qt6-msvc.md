@@ -290,7 +290,23 @@ Comprobado en la app real: el `.ossn` antiguo se abre desde `…\测试-ñ\sesi�
 - **Test:** `toolBoxPagesLookAsElsewhere` pone los controles de los `.ui` de protocolo en un widget normal y en una página de QToolBox, y compara tamaño y píxeles con los 6 temas. Fallaba con qds en 11 controles; ahora pasa con los 6 temas.
 - **Comprobado** en la galería offscreen con `mac.ui`, `ip4.ui` y `userscript.ui` dentro de `streamconfigdialog.ui`.
 
-**Sin verificar:** Ctrl+C en `Drone.exe`.
+**Ctrl+C en `Drone.exe` (comprobado):** con `Drone.exe` de la distribución en su propia consola, un proceso auxiliar se engancha a ella y genera `CTRL_C_EVENT`, lo mismo que pulsar Ctrl+C.
+- drone sale 7,1 s después por `cleanup()`, que hace `exit(-1)`.
+- El lanzador ignora el Ctrl+C, espera a drone y devuelve su código (`0xFFFFFFFF`). El puerto 7878 queda libre.
+
+**Contraste de los campos (WCAG 2.2 AA 1.4.11, ≥ 3:1), corregido:**
+- **qds:** el borde de los campos medía 1,53:1 (light) y 2,03:1 (dark). Ahora es `#788D9C` (3,30:1) en light y `#60798B` (3,49:1) en dark.
+  - En qds-light, el foco usa el acento `#1A72BB` (4,83:1) y el hover `#259AE9`; antes eran `#73C7FF` y `#9FCBFF`, más tenues que el borde nuevo.
+  - Los campos deshabilitados conservan el borde tenue.
+  - Las flechas de combos y spin boxes usaban, en reposo, las imágenes de deshabilitado; ahora usan las normales.
+- **fluent:** el QTextEdit no tenía el trazo inferior fuerte (1,27:1 en light, 1,50:1 en dark). `QFrame[frameShape="6"]` pesaba más que la regla de tipo; se pone con `:enabled`.
+- **material:** ya cumplía.
+- **Test:** `inputBoundariesContrast`.
+
+**Comprobado en la pantalla real (con permiso del usuario para teclado y ratón):** el diálogo de stream con qds-light y qds-dark.
+- **Cómo se abre:** la sesión antigua; el puerto de loopback se hace actual con teclas, porque UIA `Select()`/`SetFocus()`/Invoke no mueven el índice actual de la vista; y doble clic en la columna del icono del stream, porque la del nombre es editable y el doble clic la edita sin emitir `activated()`.
+- **Resultado en "Protocol Data":** las cajas de texto, los combos y el grupo Source/Destination se ven con borde. Los campos deshabilitados se ven más tenues y las flechas en el color de habilitadas. Al recibir el foco, el editor del userscript pasa al azul de acento.
+- **Ojo:** `PrintWindow` dibujaba claro el interior de la página con qds-dark; la captura de pantalla (`CopyFromScreen`) lo muestra oscuro, como es.
 
 **Nota:** Windows Defender puso en cuarentena como `Trojan:Win32/Bearfoos.A!ml` (heurística) un `ostinato.exe` recién compilado que se ejecutó desde `%TEMP%`. El usuario lo revisó; las pruebas se repitieron desde `out\`.
 
