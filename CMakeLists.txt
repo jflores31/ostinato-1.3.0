@@ -4,7 +4,7 @@ project(ostinato VERSION 1.3.0 LANGUAGES CXX)
 
 set(OSTINATO_REVISION "custom@" CACHE STRING "Revision string embedded in the binaries")
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Network Xml Svg Qml Test)

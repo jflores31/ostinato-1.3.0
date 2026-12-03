@@ -49,8 +49,8 @@ StreamStatsWindow::StreamStatsWindow(QAbstractItemModel *model, QWidget *parent)
             streamStats->verticalHeader()->minimumSectionSize());
 
     // Fit all columns in window whenever data changes
-    connect(model, &QAbstractItemModel::modelReset,
-            [=]() { streamStats->resizeColumnsToContents(); });
+    connect(model, &QAbstractItemModel::modelReset, this,
+            [this]() { streamStats->resizeColumnsToContents(); });
 }
 
 StreamStatsWindow::~StreamStatsWindow()
