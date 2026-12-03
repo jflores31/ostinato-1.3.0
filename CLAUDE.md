@@ -32,6 +32,24 @@ cmake --install out/build/msvc-release   # distribution -> out/ostinato-windows
 - NuGet push: there is no .NET SDK here (the script builds the `.nupkg`), and the `gh` token needs `write:packages` - an OAuth scope the user grants (`gh auth refresh -h github.com -s write:packages`; run without a TTY it only prints the device code, so relay it). Push with curl, the token through stdin: `printf 'user = "jflores31:%s"\n' "$(gh auth token)" | curl -sS -K - -X PUT -F "package=@<nupkg>" https://nuget.pkg.github.com/jflores31`. Check afterwards by downloading both files and comparing SHA-256.
 - Visibility: a release follows the repository (public). The NuGet package has its own: it stays private until the owner changes it in the package settings on github.com (no API for it), and a public package cannot be made private again. Downloading from the NuGet registry needs a token with `read:packages` even for a public package.
 
+## AI workflow
+
+- **Roles:** the main session (Opus) orchestrates and reviews. `ostinato-scout` (Haiku, `.claude/agents/`) only reads: it maps code, tests and build rules with `path:line` evidence. `ostinato-implementer` (Sonnet) implements exactly one approved brief.
+- **Cycle per task:**
+  1. Preparation and risk level (low, medium, high, critical).
+  2. Scout reconnaissance.
+  3. Brief in `docs/ai/implementation-briefs/OST-NNN-<topic>.md`, from `docs/ai/TASK_BRIEF_TEMPLATE.md`.
+  4. User approval when it applies (see the rules).
+  5. Implementer runs the brief.
+  6. Opus reviews the diff and the real command outputs independently, with `docs/ai/REVIEW_CHECKLIST.md`.
+  7. Verdict PASS, FAIL or BLOCKED; on PASS Opus commits and adds an entry to `.claude/orchestrator-log.md` (append-only).
+- **Rules:**
+  - One implementer at a time.
+  - A test that never ran does not count as passed.
+  - The user approves high or critical risk, dependencies, downloads, `sudo`, real network traffic, push and release.
+- **No hook:** the kit's PreToolUse guard is not installed: Claude Code 2.1.185 has no `onFailure`, so it would fail open. These rules are instructions, not a technical barrier.
+- **The kit and the Master Plan v1.8** live outside the repo, in `D:\Proyectos\ostinato-next-orchestrator-kit\`.
+
 ## Toolchain
 
 | Tool | Location |

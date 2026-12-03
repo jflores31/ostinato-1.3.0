@@ -1,0 +1,7 @@
+# Ostinato Next — Log del orquestador
+
+Registro append-only: cada entrada anota la tarea, los agentes, los archivos cambiados, las comprobaciones reales y el veredicto de la revisión. No se registran secretos ni datos personales.
+
+| Fecha | Tarea | Brief | Scout (Haiku) | Implementer (Sonnet) | Archivos | Tests / evidencias | Veredicto de Opus | Notas |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-02 | OST-001 Kit de agentes adaptado (Fase 1, Tarea 1); riesgo bajo | `docs/ai/implementation-briefs/OST-001-kit.md` | `general-purpose` con `model: haiku` (los agentes del proyecto aún no existían): mapa del kit y del repo, 26 lecturas, sin escrituras | `general-purpose` con `model: sonnet`: 5 archivos nuevos y la sección `## AI workflow` de `CLAUDE.md` | `git status --short -uall`: los 7 archivos esperados; `git diff --check` limpio; sin espacios finales ni datos personales. Línea base del worktree en `7132b35`: build y ctest 13/13 | PASS. Opus corrigió una casilla del checklist (longitud capturada frente a original) | Kit movido fuera del repo a `D:\Proyectos\ostinato-next-orchestrator-kit\` (19 archivos). Pendiente: prueba en vivo de `ostinato-scout` y `ostinato-implementer`. Claude Code los carga al iniciar sesión, y esta sesión arrancó en `main`, sin `.claude/agents/` (`Agent type 'ostinato-scout' not found`). Campos `effort` y `maxTurns` sin verificar en la documentación (sin acceso en ese momento). |
