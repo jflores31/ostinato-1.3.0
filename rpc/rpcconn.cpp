@@ -22,6 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pbqtio.h"
 #include "pbrpccommon.h"
 #include "pbrpccontroller.h"
+#include "rpcmsglimit.h"
 
 #include <google/protobuf/message.h>
 #include <google/protobuf/descriptor.h>
@@ -261,13 +262,19 @@ void RpcConnection::on_clientSock_dataAvail()
     int      msgLen;
     quint16 type, method;
     quint32 len;
-    const ::google::protobuf::MethodDescriptor    *methodDesc;
+    const ::google::protobuf::MethodDescriptor    *methodDesc = nullptr;
     ::google::protobuf::Message    *req, *resp;
     PbRpcController *controller;
     QString error;
     bool disconnect = false;
 
-    // Do we have enough bytes for a msg header? 
+    // After a reply that disconnects (msg too large, version check pending)
+    // the socket is closing, but the rejected header is still in its buffer
+    // (it was only peeked): don't process it again on another readyRead
+    if (clientSock->state() != QAbstractSocket::ConnectedState)
+        return;
+
+    // Do we have enough bytes for a msg header?
     // If yes, peek into the header and get msg length
     if (clientSock->bytesAvailable() < PB_HDR_SIZE)
         return;
@@ -281,8 +288,24 @@ void RpcConnection::on_clientSock_dataAvail()
 
     len = qFromBigEndian<quint32>(&msg[4]);
 
+    // The length comes from an unauthenticated peer: reject a msg that is too
+    // large now, without waiting for (and buffering) its body. The body has
+    // not been read, so we cannot skip it (not _error_exit): the error reply
+    // disconnects instead
+    if (!rpcMessageLengthAcceptable(len, isCompatCheckDone)) {
+        const quint32 limit = rpcMaxMessageLength(isCompatCheckDone);
+        method = qFromBigEndian<quint16>(&msg[2]);
+        qWarning("server(%s): RPC message too large (%u bytes; limit %u bytes)"
+                 ", closing connection", __FUNCTION__, len, limit);
+        error = QString("RPC message too large (%1 bytes; limit %2 bytes)")
+                    .arg(len).arg(limit);
+        disconnect = true;
+        goto _error_exit2;
+    }
+
     // Is the full msg available to read? If not, wait till such time
-    if (clientSock->bytesAvailable() < (PB_HDR_SIZE+len))
+    // (64 bit: PB_HDR_SIZE+len must not wrap around)
+    if (clientSock->bytesAvailable() < (qint64(PB_HDR_SIZE) + len))
         return;
 
     msgLen = clientSock->read((char*)msg, PB_HDR_SIZE);
@@ -343,7 +366,8 @@ void RpcConnection::on_clientSock_dataAvail()
     resp = service->GetResponsePrototype(methodDesc).New();
 
     if (len) {
-        bool ok = req->ParseFromBoundedZeroCopyStream(inStream, len);
+        // len is bounded by kMaxRpcMsgLen (checked above): fits an int
+        bool ok = req->ParseFromBoundedZeroCopyStream(inStream, int(len));
         if (!ok)
             qWarning("ParseFromBoundedZeroCopyStream fail "
                      "for method %d:%s and len %d",

@@ -6,6 +6,7 @@ add_library(pbrpc STATIC
     pbrpccommon.h
     pbrpccontroller.h
     rpcconn.h
+    rpcmsglimit.h
     rpcserver.h
     sharedprotobufmessage.h
     pbrpcchannel.cpp

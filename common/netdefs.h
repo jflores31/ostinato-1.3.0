@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
 #ifndef _NET_DEFS_H
+#define _NET_DEFS_H
 
 static const quint64 kBcastMac = 0xffffffffffffULL;
 static const quint16 kEthTypeIp4 = 0x0800;

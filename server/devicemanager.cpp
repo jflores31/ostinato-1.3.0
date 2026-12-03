@@ -22,6 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "abstractport.h"
 #include "emuldevice.h"
+#include "emulparse.h"
 #include "../common/emulation.h"
 #include "hostdevice.h"
 #include "interfaceinfo.h"
@@ -32,7 +33,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <qendian.h>
 
-const quint64 kBcastMac = 0xffffffffffffULL;
+// kBcastMac comes from netdefs.h (included by emulparse.h)
 
 inline UInt128 UINT128(OstEmul::Ip6Address x)
 {
@@ -232,9 +233,7 @@ void DeviceManager::receivePacket(PacketBuffer *pktBuf)
     EmulDevice dk(this);
     Device *device;
     quint64 dstMac;
-    quint16 ethType;
-    quint16 vlan;
-    int idx = 0;
+    EthVlanTags tags;
 
     // We assume pkt is ethernet
     // TODO: extend for other link layer types
@@ -259,25 +258,24 @@ void DeviceManager::receivePacket(PacketBuffer *pktBuf)
     dk.setMac(dstMac);
     offset += 2;
 
-    // Skip srcMac - don't care
-    offset += 6;
+    // Extract the VLAN tags and EthType; the tags and the EthType must be
+    // within the frame, and there can't be more tags than a device supports
+    if (!parseEthVlanTags(pktData, pktBuf->length(),
+                [this](quint16 type) { return tpidList_.contains(type); },
+                &tags)) {
+        qDebug("%s: truncated frame or too many VLAN tags, skipping ...",
+                __FUNCTION__);
+        goto _exit;
+    }
+    qDebug("%s: ethType 0x%x", Q_FUNC_INFO, tags.ethType);
 
-_eth_type:
-    // Extract EthType
-    ethType = qFromBigEndian<quint16>(pktData + offset);
-    qDebug("%s: ethType 0x%x", Q_FUNC_INFO, ethType);
-
-    if (tpidList_.contains(ethType)) {
-        offset += 2;
-        vlan = qFromBigEndian<quint16>(pktData + offset);
-        dk.setVlan(idx++, vlan);
-        offset += 2;
+    for (int i = 0; i < tags.count; i++) {
+        dk.setVlan(i, tags.vlan[i]);
         qDebug("%s: idx: %d vlan: 0x%04x/%d", __FUNCTION__,
-                idx, vlan, vlan & 0x0fff);
-        goto _eth_type;
+                i + 1, tags.vlan[i], tags.vlan[i] & 0x0fff);
     }
 
-    pktBuf->pull(offset);
+    pktBuf->pull(tags.ethTypeOffset);
 
     if (dstMac == kBcastMac) {
         QList<Device*> list = bcastList_.values(dk.key());
@@ -364,11 +362,8 @@ quint64 DeviceManager::neighborMacAddress(PacketBuffer *pktBuf)
 Device* DeviceManager::originDevice(PacketBuffer *pktBuf)
 {
     uchar *pktData = pktBuf->data();
-    int offset = 12; // start parsing after mac addresses
     EmulDevice dk(this);
-    quint16 ethType;
-    quint16 vlan;
-    int idx = 0;
+    EthVlanTags tags;
 
     // Do we have any devices at all?
     if (!deviceCount())
@@ -379,21 +374,22 @@ Device* DeviceManager::originDevice(PacketBuffer *pktBuf)
 
     dk.setMac(kBcastMac);
 
-_eth_type:
-    ethType = qFromBigEndian<quint16>(pktData + offset);
-    qDebug("%s: ethType 0x%x", Q_FUNC_INFO, ethType);
+    // Parsing starts after the mac addresses
+    if (!parseEthVlanTags(pktData, pktBuf->length(),
+                [this](quint16 type) { return tpidList_.contains(type); },
+                &tags)) {
+        qDebug("%s: truncated frame or too many VLAN tags", __FUNCTION__);
+        return NULL;
+    }
+    qDebug("%s: ethType 0x%x", Q_FUNC_INFO, tags.ethType);
 
-    if (tpidList_.contains(ethType)) {
-        offset += 2;
-        vlan = qFromBigEndian<quint16>(pktData + offset);
-        dk.setVlan(idx++, vlan);
-        offset += 2;
+    for (int i = 0; i < tags.count; i++) {
+        dk.setVlan(i, tags.vlan[i]);
         qDebug("%s: idx: %d vlan: 0x%04x/%d", __FUNCTION__,
-                idx, vlan, vlan & 0x0fff);
-        goto _eth_type;
+                i + 1, tags.vlan[i], tags.vlan[i] & 0x0fff);
     }
 
-    pktBuf->pull(offset);
+    pktBuf->pull(tags.ethTypeOffset);
 
     foreach(Device *device, bcastList_.values(dk.key())) {
         if (device->isOrigin(pktBuf))

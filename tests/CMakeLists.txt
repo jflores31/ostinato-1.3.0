@@ -124,3 +124,8 @@ ost_add_test(tst_txpacket
     SOURCES linkstubs.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/server
     LIBS ostproto ostversion)
+
+# Bounded parsing of drone's network input (server/emulparse.h, rpc/rpcmsglimit.h)
+ost_add_test(tst_netinput
+    INCLUDES ${PROJECT_SOURCE_DIR}/server ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_SOURCE_DIR}/rpc)
