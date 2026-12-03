@@ -57,6 +57,17 @@ public:
     bool isMyFileFormat(const QString fileName);
     bool isMyFileType(const QString fileType);
 
+    // Largest packet accepted when importing, and the limit of the buffer
+    // reserved from the file's snaplen; the maximum standard snaplen, as in
+    // Wireshark
+    static constexpr quint32 kMaxImportSnapLen = 262144;
+
+    // Replaces the import options (keys "ViaPdml" and "DoDiff", the same
+    // ones set by openOptionsDialog())
+    // open() reads the options on the worker thread, so call this only with
+    // the thread stopped (before openAsync())
+    void setImportOptions(const QVariantMap &options);
+
 private:
     typedef struct {
         quint32 magicNumber;   /* magic number */
@@ -77,7 +88,8 @@ private:
 
     bool convertToStandardPcap(QString fileName, QString outputFileName,
                                QString &error);
-    bool readPacket(PcapPacketHeader &pktHdr, QByteArray &pktBuf);
+    bool readPacket(PcapPacketHeader &pktHdr, QByteArray &pktBuf,
+                    QString *error = nullptr);
 
     QDataStream fd_;
     QVariantMap importOptions_;

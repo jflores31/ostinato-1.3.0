@@ -42,6 +42,13 @@ ost_add_test(tst_streamrandom
     SOURCES linkstubs.cpp
     LIBS ostproto ostversion)
 
+ost_add_test(tst_pcapimport
+    SOURCES linkstubs.cpp
+    # pcapfileformat.h includes the uic header generated for libostprotogui
+    INCLUDES ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto ostversion Qt6::Widgets)
+
 # Header-only Q_OBJECT proxies: listed so AUTOMOC generates their meta objects
 ost_add_test(tst_proxyfilters
     SOURCES

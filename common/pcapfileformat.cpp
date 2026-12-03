@@ -84,6 +84,11 @@ PcapFileFormat::~PcapFileFormat()
 {
 }
 
+void PcapFileFormat::setImportOptions(const QVariantMap &options)
+{
+    importOptions_ = options;
+}
+
 bool PcapFileFormat::open(const QString fileName,
             OstProto::StreamConfigList &streams, QString &error)
 {
@@ -97,8 +102,9 @@ bool PcapFileFormat::open(const QString fileName,
     PcapFileHeader fileHdr;
     PcapPacketHeader pktHdr;
     OstProto::Stream *prevStream = NULL;
-    quint64 lastXsec = 0;
+    qint64 lastXsec = 0;
     int pktCount;
+    QString readError;
     qint64 byteCount = 0;
     qint64 byteTotal;
     QByteArray pktBuf;
@@ -154,12 +160,15 @@ bool PcapFileFormat::open(const QString fileName,
     }
 
 _retry:
+    fd_.resetStatus();
     byteTotal = fd_.device()->size() - sizeof(fileHdr);
 
     emit status("Reading File Header...");
     emit target(0);
 
     fd_ >> magic;
+    if (fd_.status() != QDataStream::Ok)
+        goto _err_truncated;
 
     qDebug("magic = %08x", magic);
 
@@ -220,7 +229,9 @@ _retry:
     fd_ >> fileHdr.sigfigs;
     fd_ >> fileHdr.snapLen;
     fd_ >> fileHdr.network;
-   
+    if (fd_.status() != QDataStream::Ok)
+        goto _err_truncated;
+
     qDebug("version check");
     if ((fileHdr.versionMajor != kPcapFileVersionMajor) ||
             (fileHdr.versionMinor != kPcapFileVersionMinor))
@@ -232,7 +243,7 @@ _retry:
         goto _err_unsupported_encap;
 #endif
 
-    pktBuf.resize(fileHdr.snapLen);
+    pktBuf.resize(qMin(fileHdr.snapLen, kMaxImportSnapLen));
 
     // XXX: PDML also needs the PCAP file to cross check packet bytes
     // with the PDML data, so we can't do PDML conversion any earlier
@@ -479,17 +490,22 @@ _non_pdml:
     pktCount = 1;
     while (!fd_.atEnd())
     {
+        // read the packet before adding its stream: a bad packet must not
+        // leave a half built stream behind
+        if (!readPacket(pktHdr, pktBuf, &readError))
+            goto _err_bad_packet;
+
+        // a snapLen of 0 does not limit by itself: only kMaxImportSnapLen
+        // (checked by readPacket) counts then
+        if (fileHdr.snapLen != 0 && pktHdr.inclLen > fileHdr.snapLen)
+            goto _err_incl_above_snaplen;
+
         OstProto::Stream *stream = streams.add_stream();
         OstProto::Protocol *proto = stream->add_protocol();
         OstProto::HexDump *hexDump = proto->MutableExtension(OstProto::hexDump);
 
         proto->mutable_protocol_id()->set_id(
                 OstProto::Protocol::kHexDumpFieldNumber);
-
-        readPacket(pktHdr, pktBuf);
-
-        // validations on inclLen <= origLen && inclLen <= snapLen
-        Q_ASSERT(pktHdr.inclLen <= fileHdr.snapLen); // TODO: convert to if
 
         hexDump->set_content(pktBuf.data(), pktHdr.inclLen);
         hexDump->set_pad_until_end(false);
@@ -501,14 +517,16 @@ _non_pdml:
         stream->mutable_control()->set_num_packets(1);
 
         // setup packet rate to the timing in pcap (as close as possible)
-        // use quint64 rather than double to store micro/nano second as
-        // it has a larger range (~580 years) and therefore better accuracy
-        const quint64 kXsecsInSec = nsecResolution ? 1e9 : 1e6;
-        quint64 xsec = (pktHdr.tsSec*kXsecsInSec + pktHdr.tsUsec);
-        quint64 delta = xsec - lastXsec;
-        qDebug("pktCount = %d, delta = %llu", pktCount, delta);
-        
-        if ((pktCount != 1) && delta)
+        // use qint64 rather than double to store micro/nano second as
+        // it has a larger range (~290 years) and therefore better accuracy;
+        // signed so that decreasing timestamps give a negative delta instead
+        // of wrapping around
+        const qint64 kXsecsInSec = nsecResolution ? 1000000000 : 1000000;
+        qint64 xsec = qint64(pktHdr.tsSec) * kXsecsInSec + pktHdr.tsUsec;
+        qint64 delta = xsec - lastXsec;
+        qDebug("pktCount = %d, delta = %lld", pktCount, delta);
+
+        if ((pktCount != 1) && (delta > 0))
             stream->mutable_control()->set_packets_per_sec(double(kXsecsInSec)/delta);
 
         if (prevStream)
@@ -549,11 +567,21 @@ _err_bad_magic:
     error = QString(tr("%1 is not a valid PCAP file")).arg(fileName);
     goto _exit;
 
-#if 0
 _err_truncated:
     error = QString(tr("%1 is too short")).arg(fileName);
     goto _exit;
-#endif 
+
+_err_bad_packet:
+    error = QString(tr("%1: packet %2: %3"))
+            .arg(QFileInfo(fileName).fileName()).arg(pktCount).arg(readError);
+    goto _exit;
+
+_err_incl_above_snaplen:
+    error = QString(tr("%1: packet %2: captured length %3 exceeds the "
+                "snapshot length %4"))
+            .arg(QFileInfo(fileName).fileName()).arg(pktCount)
+            .arg(pktHdr.inclLen).arg(fileHdr.snapLen);
+    goto _exit;
 
 _err_unzip_fail:
     goto _exit;
@@ -614,30 +642,45 @@ bool PcapFileFormat::convertToStandardPcap(
 
   Returns true if packet is read successfully, false otherwise.
 */
-bool PcapFileFormat::readPacket(PcapPacketHeader &pktHdr, QByteArray &pktBuf)
+bool PcapFileFormat::readPacket(PcapPacketHeader &pktHdr, QByteArray &pktBuf,
+                                QString *error)
 {
-    quint32 len;
-
-    // TODO: chk fd_.status()
-
     // read PcapPacketHeader
     fd_ >> pktHdr.tsSec;
     fd_ >> pktHdr.tsUsec;
     fd_ >> pktHdr.inclLen;
     fd_ >> pktHdr.origLen;
 
-    // TODO: chk fd_.status()
+    if (fd_.status() != QDataStream::Ok) {
+        if (error)
+            *error = tr("Truncated packet header");
+        return false;
+    }
 
-    // XXX: should never be required, but we play safe
+    if (pktHdr.inclLen > kMaxImportSnapLen) {
+        if (error)
+            *error = QString(tr("Captured length %1 exceeds the maximum of "
+                                "%2 bytes"))
+                         .arg(pktHdr.inclLen).arg(kMaxImportSnapLen);
+        return false;
+    }
+
+    // pktBuf is left at the previous inclLen, so it grows whenever a packet is
+    // larger than the one before; inclLen is already <= kMaxImportSnapLen
     if (quint32(pktBuf.size()) < pktHdr.inclLen)
         pktBuf.resize(pktHdr.inclLen);
 
     // read Pkt contents
-    len = fd_.readRawData(pktBuf.data(), pktHdr.inclLen); // TODO: use while?
+    int len = fd_.readRawData(pktBuf.data(), int(pktHdr.inclLen));
+    if (len != int(pktHdr.inclLen)) {
+        pktBuf.resize(qMax(len, 0));
+        if (error)
+            *error = QString(tr("Truncated packet data (%1 of %2 bytes)"))
+                         .arg(qMax(len, 0)).arg(pktHdr.inclLen);
+        return false;
+    }
 
-    Q_ASSERT(len == pktHdr.inclLen); // TODO: remove assert
     pktBuf.resize(len);
-
     return true;
 }
 
@@ -654,6 +697,9 @@ bool PcapFileFormat::save(const OstProto::StreamConfigList streams,
         goto _err_open;
 
     fd_.setDevice(&file);
+    // fd_ is a member reused across calls: a failed import leaves it in
+    // ReadPastEnd and a QDataStream not in Ok state writes nothing
+    fd_.resetStatus();
 
     fileHdr.magicNumber = kNanoSecondPcapFileMagic;
     fileHdr.versionMajor = kPcapFileVersionMajor;
