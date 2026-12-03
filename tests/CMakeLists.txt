@@ -49,6 +49,10 @@ ost_add_test(tst_pcapimport
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto ostversion Qt6::Widgets)
 
+ost_add_test(tst_sign
+    SOURCES linkstubs.cpp
+    LIBS ostproto ostversion)
+
 # Header-only Q_OBJECT proxies: listed so AUTOMOC generates their meta objects
 ost_add_test(tst_proxyfilters
     SOURCES

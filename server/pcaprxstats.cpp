@@ -143,7 +143,7 @@ _skip_filter:
         ret = pcap_next_ex(handle_, &hdr, &data);
         switch (ret) {
             case 1: {
-                uint ttagId, guid;
+                uint ttagId = 0, guid = SignProtocol::kInvalidGuid;
 #ifdef Q_OS_WIN32
                 // Npcap (Windows) doesn't support direction, so packets
                 // Tx by PcapTxThread are received back by us here - use
