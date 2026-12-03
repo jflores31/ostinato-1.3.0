@@ -92,7 +92,6 @@ private:
 
     bool trackStreamStats_;
     StatsTuple *stats_;
-    StatsTuple lastStats_;
     StreamStats streamStats_;
     QMutex streamStatsLock_;
     quint8 ttagId_{0};
@@ -106,6 +105,15 @@ private:
     // XXX: Ttag related; updated during Tx
     int ttagMarkerIndex_;
     quint64 nextTtagPkt_{0};
+
+    // XXX: Updated during Tx, only by the Tx thread. stats_->pkts counts
+    // only the packets sent; txPktsAttempted_ counts every packet passed
+    // to the send function, so it is the position in the packet list of the
+    // current transmit: it is the Ttag clock and the position used for
+    // stream stats
+    quint64 txPktsAttempted_{0};
+    quint64 txFailures_{0};
+    StreamStats failedStreamStats_; // packets not sent, per GUID
 };
 
 #endif

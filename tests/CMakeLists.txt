@@ -118,3 +118,9 @@ ost_add_test(tst_timestamp
     INCLUDES ${PROJECT_SOURCE_DIR}/server
     LIBS ostproto ostversion)
 target_compile_definitions(tst_timestamp PRIVATE WIN32_LEAN_AND_MEAN)
+
+# Failed sends are not counted as sent, T-Tag restored (server/txpacket.h)
+ost_add_test(tst_txpacket
+    SOURCES linkstubs.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostproto ostversion)

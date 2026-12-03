@@ -22,8 +22,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "sign.h"
 #include "statstuple.h"
 #include "timestamp.h"
+#include "txpacket.h"
 
 #include <QtDebug>
+
+#include <limits>
 
 PcapTxThread::PcapTxThread(const char *device)
 {
@@ -273,6 +276,11 @@ void PcapTxThread::run()
     qint64 overHead = 0; // overHead should be negative or zero
     TimeStamp startTime, endTime;
 
+    // Per transmit state
+    txPktsAttempted_ = 0;
+    txFailures_ = 0;
+    failedStreamStats_.clear();
+
     qDebug("packetSequenceList_.size = %d", packetSequenceList_.size());
     if (packetSequenceList_.size() <= 0) {
         lastTxDuration_ = 0.0;
@@ -295,13 +303,12 @@ void PcapTxThread::run()
     qDebug() << "First Ttag: " << firstTtagPkt_
              << "Ttag Markers:" << ttagDeltaMarkers_;
 
-    lastStats_ = *stats_; // used for stream stats
-
-    // Init Ttag related vars. If no packets need ttag, firstTtagPkt_ is -1,
-    // so nextTagPkt_ is set to practically unreachable value (due to
-    // 64 bit counter wraparound time!)
+    // Init Ttag related vars. The Ttag clock is txPktsAttempted_, which counts
+    // from 0 for every transmit. If no packets need ttag, firstTtagPkt_ is -1,
+    // so nextTtagPkt_ is set to a value that is never reached
     ttagMarkerIndex_ = 0;
-    nextTtagPkt_ = stats_->pkts + firstTtagPkt_;
+    nextTtagPkt_ = firstTtagPkt_ < 0 ? (std::numeric_limits<quint64>::max)()
+                                     : quint64(firstTtagPkt_);
 
     getTimeStamp(&startTime);
     state_ = kRunning;
@@ -322,9 +329,14 @@ _restart:
                 // and no stream timing is configured
                 if (seq->usecDuration_ <= long(1e6) && firstTtagPkt_ < 0) {
                     getTimeStamp(&ovrStart);
-                    ret = pcap_sendqueue_transmit(handle_,
+                    // Returns the number of bytes of the send queue buffer
+                    // actually sent; less than queue->len means an error
+                    // (Npcap SDK docs npcap-api.html, example sendcap.c)
+                    u_int sent = pcap_sendqueue_transmit(handle_,
                             seq->sendQueue_, kSyncTransmit);
-                    if (ret >= 0) {
+                    txPktsAttempted_ += seq->packets_;
+                    ret = 0;
+                    if (sent == seq->sendQueue_->len) {
                         stats_->pkts += seq->packets_;
                         stats_->bytes += seq->bytes_;
 
@@ -332,6 +344,48 @@ _restart:
                         overHead += qint64(seq->usecDuration_)
                             - udiffTimeStamp(&ovrStart, &ovrEnd);
                         Q_ASSERT(overHead <= 0);
+                    } else {
+                        // Partly sent: count only the packets sent entirely
+                        const char *buffer = seq->sendQueue_->buffer;
+                        quint64 len = seq->sendQueue_->len;
+                        TxCount n = txPacketsWithin<struct pcap_pkthdr>(
+                                buffer, len, sent);
+                        stats_->pkts += n.pkts;
+                        stats_->bytes += n.bytes;
+
+                        quint64 prevFailures = txFailures_;
+                        txFailures_ += quint64(seq->packets_) - n.pkts;
+                        if (txFailureWarnNow(prevFailures, txFailures_))
+                            qWarning("%s: send queue partly sent (%u of %u "
+                                    "bytes), %llu failure(s) so far: %s",
+                                    __FUNCTION__, sent, seq->sendQueue_->len,
+                                    qulonglong(txFailures_),
+                                    pcap_geterr(handle_));
+
+                        // The packets not sent do not count for their streams
+                        if (trackStreamStats_) {
+                            const char *bufEnd = buffer + len;
+                            const char *rec = buffer + n.bufferBytes;
+                            while ((quint64)(bufEnd - rec)
+                                        >= sizeof(struct pcap_pkthdr)) {
+                                struct pcap_pkthdr hdr;
+                                memcpy(&hdr, rec, sizeof(hdr));
+                                const uchar *pkt = (const uchar*) rec
+                                                        + sizeof(hdr);
+                                if (hdr.caplen > (quint64)(bufEnd - rec)
+                                                    - sizeof(hdr))
+                                    break;
+
+                                uint guid;
+                                if (SignProtocol::packetGuid(pkt, hdr.caplen,
+                                                             &guid)) {
+                                    failedStreamStats_[guid].tx_pkts++;
+                                    failedStreamStats_[guid].tx_bytes +=
+                                                                hdr.caplen;
+                                }
+                                rec = (const char*) pkt + hdr.caplen;
+                            }
+                        }
                     }
                     if (stop_)
                         ret = -2;
@@ -382,6 +436,11 @@ _exit:
     lastTxDuration_ = udiffTimeStamp(&startTime, &endTime)/1e6;
 
 _exit2:
+    if (txFailures_ > 0)
+        qWarning("%s: %llu of %llu packets could not be sent",
+                __FUNCTION__, qulonglong(txFailures_),
+                qulonglong(txPktsAttempted_));
+
     qDebug("Tx duration = %fs", lastTxDuration_);
     //Q_ASSERT(lastTxDuration_ >= 0);
 
@@ -445,17 +504,19 @@ int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
         uchar *pkt = (uchar*)hdr + sizeof(*hdr);
         int pktLen = hdr->caplen;
         bool ttagPkt = false;
+        quint8 ttagId = 0; // id written into this packet; see sendTxPacket()
 #if 0
         quint16 origCksum = 0;
 #endif
 
         // Time for a T-Tag packet?
-        if (stats_->pkts == nextTtagPkt_) {
+        // XXX: The clock is the number of packets tried, not the number
+        // sent, so a failed send does not move the T-Tag to another packet
+        if (txPktsAttempted_ == nextTtagPkt_) {
             ttagPkt = true;
-            // XXX: write 2xBytes instead of 1xHalf-word to avoid
-            // potential alignment problem
-            *(pkt+pktLen-5) = SignProtocol::kTypeLenTtag;
-            *(pkt+pktLen-6) = ttagId_;
+            ttagId = ttagId_;
+            // The T-Tag is written into the packet by sendTxPacket() just
+            // for the send
 
 #if 0
             // Recalc L4 checksum; use incremental checksum as per RFC 1624
@@ -508,14 +569,35 @@ int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
 
         Q_ASSERT(pktLen > 0);
 
-        pcap_sendpacket(p, pkt, pktLen);
-        stats_->pkts++;
-        stats_->bytes += pktLen;
+        // Writes the T-Tag (if any), sends and always restores the packet
+        bool sent = sendTxPacket([p](const uchar *data, int len) {
+                        return pcap_sendpacket(p, data, len);
+                    }, pkt, pktLen, ttagPkt, ttagId);
+        txPktsAttempted_++;
+
+        if (sent) {
+            stats_->pkts++;
+            stats_->bytes += pktLen;
+        } else {
+            // Not counted as sent; transmit goes on (e.g. ENOBUFS on Linux
+            // is transient)
+            txFailures_++;
+            if (txFailureWarnNow(txFailures_ - 1, txFailures_))
+                qWarning("%s: send failed, %llu failure(s) so far: %s",
+                        __FUNCTION__, qulonglong(txFailures_),
+                        pcap_geterr(p));
+            if (trackStreamStats_) {
+                uint guid;
+                if (SignProtocol::packetGuid(pkt, pktLen, &guid)) {
+                    failedStreamStats_[guid].tx_pkts++;
+                    failedStreamStats_[guid].tx_bytes += pktLen;
+                }
+            }
+        }
 
         // Revert T-Tag packet changes
         if (ttagPkt) {
-            *(pkt+pktLen-5) = SignProtocol::kTypeLenTtagPlaceholder;
-            *(pkt+pktLen-6) = 0;
+            // The T-Tag bytes themselves were restored by sendTxPacket()
 #if 0
             if (seq->ttagL4CksumOffset_) {
                 quint16 *cksum = reinterpret_cast<quint16*>(
@@ -544,10 +626,10 @@ void PcapTxThread::updateTxStreamStats()
     if (!packetListSize_)
         return;
 
-    // Get number of tx packets sent during last transmit
-    quint64 pkts = stats_->pkts > lastStats_.pkts ?
-        stats_->pkts - lastStats_.pkts :
-        stats_->pkts + (ULLONG_MAX - lastStats_.pkts);
+    // Get number of tx packets tried during last transmit, which is the
+    // position reached in the packet list; the ones that failed are
+    // subtracted at _done
+    quint64 pkts = txPktsAttempted_;
 
     // Calculate -
     //   number of complete repeats of packetList_
@@ -647,7 +729,9 @@ _last_repeat:
     }
 
 _done:
-    return;
+    // Packets whose send failed are not counted as sent
+    subtractFailedStreamStats(streamStats_, failedStreamStats_);
+    failedStreamStats_.clear();
 }
 
 void PcapTxThread::udelay(unsigned long usec)
