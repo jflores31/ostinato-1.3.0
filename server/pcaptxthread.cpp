@@ -270,7 +270,7 @@ void PcapTxThread::run()
 
     const int kSyncTransmit = 1;
     int i;
-    long overHead = 0; // overHead should be negative or zero
+    qint64 overHead = 0; // overHead should be negative or zero
     TimeStamp startTime, endTime;
 
     qDebug("packetSequenceList_.size = %d", packetSequenceList_.size());
@@ -284,9 +284,9 @@ void PcapTxThread::run()
                 packetSequenceList_.at(i)->repeatCount_,
                 packetSequenceList_.at(i)->repeatSize_,
                 packetSequenceList_.at(i)->usecDelay_);
-        qDebug("sendQ[%d]: pkts = %ld, usecDuration = %ld, ttagL4CksumOfs = %hu", i,
+        qDebug("sendQ[%d]: pkts = %ld, usecDuration = %llu, ttagL4CksumOfs = %hu", i,
                 packetSequenceList_.at(i)->packets_,
-                packetSequenceList_.at(i)->usecDuration_,
+                qulonglong(packetSequenceList_.at(i)->usecDuration_),
                 packetSequenceList_.at(i)->ttagL4CksumOffset_);
     }
 
@@ -329,7 +329,7 @@ _restart:
                         stats_->bytes += seq->bytes_;
 
                         getTimeStamp(&ovrEnd);
-                        overHead += seq->usecDuration_
+                        overHead += qint64(seq->usecDuration_)
                             - udiffTimeStamp(&ovrStart, &ovrEnd);
                         Q_ASSERT(overHead <= 0);
                     }
@@ -345,15 +345,15 @@ _restart:
 #endif
 
                 if (ret >= 0) {
-                    long usecs = seq->usecDelay_ + overHead;
+                    qint64 usecs = seq->usecDelay_ + overHead;
                     if (usecs > 0) {
-                        (*udelayFn_)(usecs);
+                        udelayChunked(udelayFn_, usecs);
                         overHead = 0;
                     } else
                         overHead = usecs;
                 } else {
                     qDebug("error %d in sendQueueTransmit()", ret);
-                    qDebug("overHead = %ld", overHead);
+                    qDebug("overHead = %lld", overHead);
                     stop_ = false;
                     goto _exit;
                 }
@@ -365,10 +365,10 @@ _restart:
     }
 
     if (returnToQIdx_ >= 0) {
-        long usecs = loopDelay_ + overHead;
+        qint64 usecs = qint64(loopDelay_) + overHead;
 
         if (usecs > 0) {
-            (*udelayFn_)(usecs);
+            udelayChunked(udelayFn_, usecs);
             overHead = 0;
         } else
             overHead = usecs;
@@ -431,7 +431,7 @@ double PcapTxThread::lastTxDuration()
 }
 
 int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
-        long &overHead, int sync)
+        qint64 &overHead, int sync)
 {
     TimeStamp ovrStart, ovrEnd;
     struct timeval ts;
@@ -490,15 +490,14 @@ int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
         }
 
         if (sync) {
-            long usec = (hdr->ts.tv_sec - ts.tv_sec) * 1000000 +
-                (hdr->ts.tv_usec - ts.tv_usec);
+            qint64 usec = udiffTimeval(ts, hdr->ts);
 
             getTimeStamp(&ovrEnd);
             overHead -= udiffTimeStamp(&ovrStart, &ovrEnd);
             Q_ASSERT(overHead <= 0);
             usec += overHead;
             if (usec > 0) {
-                (*udelayFn_)(usec);
+                udelayChunked(udelayFn_, usec);
                 overHead = 0;
             } else
                 overHead = usec;

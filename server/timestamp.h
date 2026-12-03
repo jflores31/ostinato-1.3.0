@@ -53,23 +53,21 @@ static void inline getTimeStamp(TimeStamp *stamp)
     gettimeofday(stamp, NULL);
 }
 
-// Returns time diff in usecs between end and start
-static long inline udiffTimeStamp(const TimeStamp *start, const TimeStamp *end)
+// Returns time diff in usecs between end and start; 0 if end is before start
+static qint64 inline udiffTimeStamp(const TimeStamp *start, const TimeStamp *end)
 {
     struct timeval diff;
-    long usecs;
 
     timersub(end, start, &diff);
 
-    usecs = diff.tv_usec;
-    if (diff.tv_sec)
-        usecs += diff.tv_sec*1e6;
+    qint64 usecs = qint64(diff.tv_sec) * 1000000 + diff.tv_usec;
 
-    return usecs;
+    return usecs < 0 ? 0 : usecs;
 }
 #endif
 
 #elif defined(Q_OS_WIN32)
+#include <winsock2.h> // struct timeval
 #include <windows.h>
 static quint64 gTicksFreq;
 typedef LARGE_INTEGER TimeStamp;
@@ -78,22 +76,49 @@ static void inline getTimeStamp(TimeStamp* stamp)
     QueryPerformanceCounter(stamp);
 }
 
-static long inline udiffTimeStamp(const TimeStamp *start, const TimeStamp *end)
+// Returns time diff in usecs between end and start, computed in 64 bits;
+// 0 if end is before start or the counter frequency is unknown
+static qint64 inline udiffTimeStamp(const TimeStamp *start, const TimeStamp *end)
 {
-    if (end->QuadPart >= start->QuadPart)
-        return (end->QuadPart - start->QuadPart)*long(1e6)/gTicksFreq;
-    else
-    {
-        // FIXME: incorrect! what's the max value for this counter before
-        // it rolls over?
-        return (start->QuadPart)*long(1e6)/gTicksFreq;
-    }
+    if (gTicksFreq == 0 || end->QuadPart < start->QuadPart)
+        return 0;
+
+    const qint64 freq = qint64(gTicksFreq);
+    const qint64 ticks = end->QuadPart - start->QuadPart;
+
+    // Whole seconds and the remainder are scaled apart so that nothing
+    // overflows even for durations of years
+    return (ticks / freq) * 1000000 + (ticks % freq) * 1000000 / freq;
 }
 #else
+#include <sys/time.h> // struct timeval
 typedef int TimeStamp;
 static void inline getTimeStamp(TimeStamp*) {}
-static long inline udiffTimeStamp(const TimeStamp*, const TimeStamp*) { return 0; }
+static qint64 inline udiffTimeStamp(const TimeStamp*, const TimeStamp*) { return 0; }
 #endif
+
+// Returns end - start in usecs, computed in 64 bits; negative if end is
+// before start (packet timestamps of a capture may go backwards)
+static inline qint64 udiffTimeval(const struct timeval &start,
+                                  const struct timeval &end)
+{
+    return (qint64(end.tv_sec) - start.tv_sec) * 1000000
+            + (qint64(end.tv_usec) - start.tv_usec);
+}
+
+// Calls delayFn for usecs microseconds in chunks of at most
+// kMaxUdelayChunk, so that each one fits an unsigned long on every
+// platform; does nothing if usecs <= 0
+static inline void udelayChunked(void (*delayFn)(unsigned long), qint64 usecs)
+{
+    static constexpr qint64 kMaxUdelayChunk = 0x7fffffff;
+
+    while (usecs > 0) {
+        const qint64 chunk = qMin(usecs, kMaxUdelayChunk);
+        delayFn(static_cast<unsigned long>(chunk));
+        usecs -= chunk;
+    }
+}
 
 #endif
 

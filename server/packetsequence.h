@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "../common/packet.h"
 #include "../common/sign.h"
 #include "pcapextra.h"
+#include "timestamp.h"
 #include "streamstats.h"
 
 class PacketSequence
@@ -54,10 +55,7 @@ public:
         int ret;
         if (lastPacket_)
         {
-            usecDuration_ += (pktHeader->ts.tv_sec
-                                - lastPacket_->ts.tv_sec) * long(1e6);
-            usecDuration_ += (pktHeader->ts.tv_usec
-                                - lastPacket_->ts.tv_usec);
+            usecDuration_ += udiffTimeval(lastPacket_->ts, pktHeader->ts);
         }
         packets_++;
         bytes_ += pktHeader->caplen;
@@ -87,7 +85,7 @@ public:
     struct pcap_pkthdr *lastPacket_;
     long packets_;
     long bytes_;
-    ulong usecDuration_;
+    quint64 usecDuration_;
     int repeatCount_;
     int repeatSize_;
     long usecDelay_;

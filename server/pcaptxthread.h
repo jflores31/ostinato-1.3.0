@@ -68,7 +68,7 @@ private:
 
     static void udelay(unsigned long usec);
     int sendQueueTransmit(pcap_t *p, PacketSequence *seq,
-            long &overHead, int sync);
+            qint64 &overHead, int sync);
     void updateTxStreamStats();
 
     // Intermediate state variables used while building the packet list
