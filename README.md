@@ -39,7 +39,7 @@ Versions are `1.3.0-custom.N`: upstream 1.3.0 plus the N-th build of this reposi
 - **Themes:** new fluent-dark and fluent-light; the upstream material and qds themes on the Fusion style with fixes - contrast, font sizes, hover and focus feedback, dock tabs, the stream dialog's protocol pages. The Inter 4.1 font ships with the program.
 - **Fixes:** MAC address input (any separator, never drops digits); port status icons; dock layout and View → Restore Defaults; dialogs no longer hidden by the splash screen; drone start errors reported once, with an Npcap hint; session paths with any Unicode character; signal connections and statistics filters that Qt 6 broke.
 - **Windows distribution:** `Ostinato.exe`/`Drone.exe` launchers, Qt and MSVC runtime DLLs next to the executables.
-- **Tests:** 13 Qt Test executables run by CTest.
+- **Tests:** 18 Qt Test executables run by CTest, locally and in GitHub Actions on Windows.
 
 The full list, with how each change was checked, is in [the migration plan](docs/superpowers/plans/2026-11-20-ostinato-qt6-msvc.md).
 

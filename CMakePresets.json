@@ -30,14 +30,31 @@
       "displayName": "MSVC x64 Release",
       "inherits": "msvc-base",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "ci-windows",
+      "displayName": "CI (GitHub Actions) x64 Release",
+      "description": "Release build for CI. Qt and the Npcap SDK come from the environment variables QT_ROOT_DIR and NPCAP_SDK_DIR.",
+      "inherits": "msvc-release",
+      "cacheVariables": {
+        "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}",
+        "NPCAP_SDK_DIR": "$env{NPCAP_SDK_DIR}"
+      }
     }
   ],
   "buildPresets": [
     { "name": "msvc-debug", "configurePreset": "msvc-debug" },
-    { "name": "msvc-release", "configurePreset": "msvc-release" }
+    { "name": "msvc-release", "configurePreset": "msvc-release" },
+    { "name": "ci-windows", "configurePreset": "ci-windows" }
   ],
   "testPresets": [
     { "name": "msvc-debug", "configurePreset": "msvc-debug", "output": { "outputOnFailure": true } },
-    { "name": "msvc-release", "configurePreset": "msvc-release", "output": { "outputOnFailure": true } }
+    { "name": "msvc-release", "configurePreset": "msvc-release", "output": { "outputOnFailure": true } },
+    {
+      "name": "ci-windows",
+      "configurePreset": "ci-windows",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "timeout": 120 }
+    }
   ]
 }

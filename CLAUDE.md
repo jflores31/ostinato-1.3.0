@@ -22,6 +22,8 @@ cmake --install out/build/msvc-release   # distribution -> out/ostinato-windows
 
 `msvc-debug` is the Debug equivalent. Everything generated goes to `out/` (gitignored).
 
+**CI:** `.github/workflows/windows.yml` runs configure, build and `ctest` on `windows-2022` with the `ci-windows` preset (Release; Qt and the Npcap SDK come from `QT_ROOT_DIR` and `NPCAP_SDK_DIR`). The scripts in `.github/scripts/` download Qt 6.12.1 and the Npcap SDK with pinned SHA-256 hashes; Qt and the vcpkg binaries are cached. vcpkg is the one bundled with Visual Studio, as locally (`Enter-VsDevShell` sets `VCPKG_ROOT`), so its build logs land in `vcpkg_installed/vcpkg/blds`.
+
 **Running from the build tree:** `out/build/msvc-release/` holds `ostinato.exe`, `drone.exe`, `themes/`, `fonts/` and the test executables; put `C:\Qt\6.12.1\msvc2022_64\bin` in `PATH`. Release builds log only with `-d`; to read the log set `QT_FORCE_STDERR_LOGGING=1` and redirect stderr (written in the ANSI code page). **Portable mode:** an `ostinato.ini` next to `ostinato.exe` holds the settings instead of the registry (`HKCU\Software\Ostinato`) — handy for testing with a clean layout or a given theme.
 
 ## Release
@@ -82,6 +84,7 @@ rpc/               protobuf RPC layer
 server/            drone (drone.exe), drone.rc
 launcher/          Ostinato.exe / Drone.exe launchers of the distribution
 packaging/         make_release.py: release zip, NuGet package, SHA256SUMS
+.github/workflows/, .github/scripts/  Windows CI (GitHub Actions) and its download scripts
 tests/             Qt Test unit tests, one executable each, run by CTest
 extra/             qhexedit2, modeltest (Debug only)
 ```
@@ -150,7 +153,7 @@ Plugins sit next to the executables (no `qt.conf`). Npcap must be installed on t
 - drone delay-loads `wpcap.dll`/`Packet.dll` from `System32\Npcap` (`SetDllDirectoryW`): `System32` may hold an old WinPcap.
 - Deployment uses `qt6_generate_deploy_script`, not the versionless macro (a macro expands `${QT_DEPLOY_BIN_DIR}` at configure time), and windeployqt without Qt Quick/OpenGL/QML debugging (ostinato links Qt Qml only for `QJSEngine`).
 - The launchers build to `out/build/<preset>/launcher/`: Windows file names ignore case, `Ostinato.exe` would overwrite `ostinato.exe`.
-- `.github/` (CONTRIBUTING, CODE_OF_CONDUCT, FUNDING) is upstream's, about upstream; `README.md` keeps the upstream author's note.
+- `.github/CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` and `FUNDING.yml` are upstream's, about upstream; `.github/workflows/` and `.github/scripts/` are this repo's. `README.md` keeps the upstream author's note.
 
 ## Windows build metadata
 
