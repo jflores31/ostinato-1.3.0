@@ -12,7 +12,7 @@ param(
     [Parameter(Mandatory)] [string]$Log,
     [string[]]$AppArgs = @(),
     [int]$SettleSeconds = 8,
-    [string]$QtBin = 'C:\Qt\6.8.3\msvc2022_64\bin'
+    [string]$QtBin = 'C:\Qt\6.12.1\msvc2022_64\bin'
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing

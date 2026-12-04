@@ -2,7 +2,7 @@
 
 [Ostinato](https://ostinato.org) is a network packet crafter and traffic generator: the GUI (`ostinato.exe`) builds streams of packets, the agent (`drone.exe`) sends and captures them through Npcap.
 
-This repository is **Ostinato 1.3.0 ported to Qt 6.8 LTS, MSVC and CMake**, built natively for **Windows 10/11 x64**, with fixes and new themes - see [What's different](#whats-different-from-ostinato-130). The upstream project is [pstavirs/ostinato](https://github.com/pstavirs/ostinato).
+This repository is **Ostinato 1.3.0 ported to Qt 6.12 LTS, MSVC and CMake**, built natively for **Windows 10/11 x64**, with fixes and new themes - see [What's different](#whats-different-from-ostinato-130). The upstream project is [pstavirs/ostinato](https://github.com/pstavirs/ostinato).
 
 ## Download
 
@@ -35,7 +35,7 @@ Versions are `1.3.0-custom.N`: upstream 1.3.0 plus the N-th build of this reposi
 
 ## What's different from Ostinato 1.3.0
 
-- **Qt 6.8.3 LTS** with no Qt 5 compatibility module, **MSVC** and **CMake** with presets, instead of Qt 5 / MinGW / qmake. User scripts run on QJSEngine (QtScript no longer exists); protobuf stays at 3.21.12.
+- **Qt 6.12.1 LTS** with no Qt 5 compatibility module, **MSVC** and **CMake** with presets, instead of Qt 5 / MinGW / qmake. User scripts run on QJSEngine (QtScript no longer exists); protobuf stays at 3.21.12.
 - **Themes:** new fluent-dark and fluent-light; the upstream material and qds themes on the Fusion style with fixes - contrast, font sizes, hover and focus feedback, dock tabs, the stream dialog's protocol pages. The Inter 4.1 font ships with the program.
 - **Fixes:** MAC address input (any separator, never drops digits); port status icons; dock layout and View → Restore Defaults; dialogs no longer hidden by the splash screen; drone start errors reported once, with an Npcap hint; session paths with any Unicode character; signal connections and statistics filters that Qt 6 broke.
 - **Windows distribution:** `Ostinato.exe`/`Drone.exe` launchers, Qt and MSVC runtime DLLs next to the executables.
@@ -48,12 +48,14 @@ The full list, with how each change was checked, is in [the migration plan](docs
 | Tool | Version |
 |---|---|
 | Visual Studio Build Tools (MSVC, CMake, Ninja, vcpkg) | 2026 (MSVC 14.51) |
-| Qt, kit `msvc2022_64` | 6.8.3 |
+| Qt, kit `msvc2022_64` | 6.12.1 |
 | protobuf | 3.21.12, built by vcpkg from `vcpkg.json` |
 | Npcap SDK | 1.17 |
 | Python | 3.x, only to package a release |
 
-`CMakePresets.json` expects Qt in `C:\Qt\6.8.3\msvc2022_64` and the Npcap SDK in `D:\SDK\npcap-sdk`; on another machine, override them in a `CMakeUserPresets.json` (ignored by git). Then, from a Visual Studio x64 developer PowerShell:
+Qt 6.12.1 was installed by hand, because aqtinstall 3.3.0 cannot read the Qt repository format from 6.11 on: the archives of the base package `qt.qt6.6121.win64_msvc2022_64` (qtbase, qtsvg, qtdeclarative, qttools, qttranslations, qtdoc, opengl32sw) come from download.qt.io, with their SHA-1 checked against the `.sha1` files served next to them, and are extracted as the `Extract` operations of the package's `Updates.xml` say. The online installer or any other install of the same kit works too.
+
+`CMakePresets.json` expects Qt in `C:\Qt\6.12.1\msvc2022_64` and the Npcap SDK in `D:\SDK\npcap-sdk`; on another machine, override them in a `CMakeUserPresets.json` (ignored by git). Then, from a Visual Studio x64 developer PowerShell:
 
 ```powershell
 & 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\Tools\Launch-VsDevShell.ps1' -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
@@ -63,7 +65,7 @@ ctest --preset msvc-release               # unit tests
 cmake --install out/build/msvc-release    # distribution in out/ostinato-windows
 ```
 
-`msvc-debug` is the Debug equivalent. Everything generated goes to `out/`. To run from the build tree (`out/build/msvc-release`), put `C:\Qt\6.8.3\msvc2022_64\bin` in `PATH`.
+`msvc-debug` is the Debug equivalent. Everything generated goes to `out/`. To run from the build tree (`out/build/msvc-release`), put `C:\Qt\6.12.1\msvc2022_64\bin` in `PATH`.
 
 The distribution:
 

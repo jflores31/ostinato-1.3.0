@@ -1745,7 +1745,7 @@ void PortGroup::viewCapture(QList<uint> *portList)
 
         portId->set_id(portList->at(i));
 
-        capFile->open(QIODevice::ReadWrite|QIODevice::Truncate);
+        static_cast<void>(capFile->open(QIODevice::ReadWrite|QIODevice::Truncate));
         qDebug("Temp CapFile = %s", qPrintable(capFile->fileName()));
         controller->setBinaryBlob(capFile);
 

@@ -50,7 +50,7 @@ def write_zip(dist, version, out):
 def nuspec(version, commit):
     description = (
         'Ostinato 1.3.0 network packet crafter and traffic generator - GUI '
-        'client (ostinato.exe) and agent (drone.exe) - ported to Qt 6.8, MSVC '
+        'client (ostinato.exe) and agent (drone.exe) - ported to Qt 6.12, MSVC '
         'and CMake, for Windows 10/11 x64. Requires Npcap, installed '
         'separately. The distribution is under tools/ostinato-windows: run '
         'Ostinato.exe or Drone.exe from there.')

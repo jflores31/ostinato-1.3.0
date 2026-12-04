@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-Local customization of **Ostinato 1.3.0** — a Qt network packet crafter/traffic generator: GUI client `ostinato` plus agent `drone` — ported to **Qt 6.8 + MSVC + CMake** and built natively on **Windows x64**. Git repository (`jflores31/ostinato-1.3.0` on GitHub, public since 2026-11-28: never commit secrets, tokens or personal data); upstream ships as a tarball, so the first commit is the upstream tree. Builds are published as GitHub Releases and as the NuGet package `Ostinato` on GitHub Packages (see Release below); `README.md` is the user-facing description, with download, use, build and release steps.
+Local customization of **Ostinato 1.3.0** — a Qt network packet crafter/traffic generator: GUI client `ostinato` plus agent `drone` — ported to **Qt 6.12 + MSVC + CMake** and built natively on **Windows x64**. Git repository (`jflores31/ostinato-1.3.0` on GitHub, public since 2026-11-28: never commit secrets, tokens or personal data); upstream ships as a tarball, so the first commit is the upstream tree. Builds are published as GitHub Releases and as the NuGet package `Ostinato` on GitHub Packages (see Release below); `README.md` is the user-facing description, with download, use, build and release steps.
 
 The migration followed `docs/superpowers/plans/2026-11-20-ostinato-qt6-msvc.md`. The project skill **`ostinato-build-windows`** (`.claude/skills/`) has the step-by-step build, test, packaging, publishing and verification procedure.
 
@@ -22,7 +22,7 @@ cmake --install out/build/msvc-release   # distribution -> out/ostinato-windows
 
 `msvc-debug` is the Debug equivalent. Everything generated goes to `out/` (gitignored).
 
-**Running from the build tree:** `out/build/msvc-release/` holds `ostinato.exe`, `drone.exe`, `themes/`, `fonts/` and the test executables; put `C:\Qt\6.8.3\msvc2022_64\bin` in `PATH`. Release builds log only with `-d`; to read the log set `QT_FORCE_STDERR_LOGGING=1` and redirect stderr (written in the ANSI code page). **Portable mode:** an `ostinato.ini` next to `ostinato.exe` holds the settings instead of the registry (`HKCU\Software\Ostinato`) — handy for testing with a clean layout or a given theme.
+**Running from the build tree:** `out/build/msvc-release/` holds `ostinato.exe`, `drone.exe`, `themes/`, `fonts/` and the test executables; put `C:\Qt\6.12.1\msvc2022_64\bin` in `PATH`. Release builds log only with `-d`; to read the log set `QT_FORCE_STDERR_LOGGING=1` and redirect stderr (written in the ANSI code page). **Portable mode:** an `ostinato.ini` next to `ostinato.exe` holds the settings instead of the registry (`HKCU\Software\Ostinato`) — handy for testing with a clean layout or a given theme.
 
 ## Release
 
@@ -55,12 +55,14 @@ cmake --install out/build/msvc-release   # distribution -> out/ostinato-windows
 | Tool | Location |
 |---|---|
 | VS Build Tools 2026 (MSVC 14.51, CMake, Ninja, vcpkg) | `C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools` |
-| Qt 6.8.3 `msvc2022_64` (installed with aqtinstall) | `C:\Qt\6.8.3\msvc2022_64` (`CMAKE_PREFIX_PATH` in `CMakePresets.json`) |
+| Qt 6.12.1 `msvc2022_64` (kit of the base package `qt.qt6.6121.win64_msvc2022_64`, extracted by hand: see the note below the table; 6.8.3 stays installed beside it) | `C:\Qt\6.12.1\msvc2022_64` (`CMAKE_PREFIX_PATH` in `CMakePresets.json`) |
 | protobuf **3.21.12** | vcpkg manifest (`vcpkg.json` overrides), triplet `x64-windows-static-md`, `vcpkg_installed/` |
 | Npcap SDK 1.17 | `D:\SDK\npcap-sdk` (`NPCAP_SDK_DIR`) |
 | Npcap runtime | installed on the PC, not redistributable |
 
 On another machine, override the paths in a `CMakeUserPresets.json` (gitignored).
+
+**Qt 6.12.1 was installed by hand**: aqtinstall 3.3.0 (the latest) cannot read the Qt repository format from 6.11 on (`Failed to download checksum for the file 'Updates.xml'`). The 7 archives of the base package `qt.qt6.6121.win64_msvc2022_64` (qtbase, qtsvg, qtdeclarative, qttools, qttranslations, qtdoc, opengl32sw) were downloaded from download.qt.io, their SHA-1 checked against the `.sha1` files served next to them, and extracted as the `Extract` operations of `Updates.xml` say, with `bin/qt.conf` (`Prefix=..`) as in 6.8.3. Qt 6.8.3 stays installed beside it as the previous version.
 
 ## Project structure
 

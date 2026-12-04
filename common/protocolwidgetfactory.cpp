@@ -191,7 +191,7 @@ AbstractProtocolConfigForm* ProtocolWidgetFactory::createConfigWidget(
     
     Q_ASSERT_X(pc != NULL, 
                __FUNCTION__, 
-               qPrintable(QString(protoNumber)));
+               qPrintable(QString::number(protoNumber)));
 
     p = (*pc)();
 
