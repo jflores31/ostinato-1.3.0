@@ -1,4 +1,4 @@
-# Protobuf RPC layer (mirrors rpc/pbrpc.pro). Uses protobuf generic services.
+# Protobuf RPC layer. Uses protobuf generic services.
 add_library(pbrpc STATIC
     pbhelper.h
     pbqtio.h

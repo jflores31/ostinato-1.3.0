@@ -1,4 +1,4 @@
-# Debug-only model checker linked into the client (mirrors extra/modeltest/modeltest.pro).
+# Debug-only model checker linked into the client.
 add_library(modeltest STATIC
     modeltest.h
     dynamictreemodel.h

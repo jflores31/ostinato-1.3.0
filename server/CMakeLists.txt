@@ -1,4 +1,4 @@
-# Drone traffic agent (mirrors server/drone.pro).
+# Drone traffic agent.
 
 # Npcap SDK (headers + import libraries). wpcap.dll/Packet.dll are
 # delay-loaded so drone_main.cpp can point the loader at System32\Npcap

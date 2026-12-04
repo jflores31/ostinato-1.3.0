@@ -1,4 +1,4 @@
-# Ostinato GUI client (mirrors client/ostinato.pro).
+# Ostinato GUI client.
 # All headers are added so AUTOMOC also sees Q_OBJECT classes that have no
 # .cpp of their own (portstatsproxymodel.h, streamstatsfiltermodel.h, ...).
 file(GLOB OSTINATO_HEADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.h)
