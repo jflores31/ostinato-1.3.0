@@ -27,8 +27,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "../common/qtport.h"
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QHash>
-#include <QTime>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -982,7 +982,7 @@ void LinuxPort::StatsMonitor::stop()
 
 bool LinuxPort::StatsMonitor::waitForSetupFinished(int msecs)
 {
-    QTime t;
+    QElapsedTimer t;
 
     t.start();
     while (!setupDone_)

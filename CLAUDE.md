@@ -24,6 +24,8 @@ cmake --install out/build/msvc-release   # distribution -> out/ostinato-windows
 
 **CI:** `.github/workflows/windows.yml` runs configure, build and `ctest` on `windows-2022` with the `ci-windows` preset (Release; Qt and the Npcap SDK come from `QT_ROOT_DIR` and `NPCAP_SDK_DIR`). The scripts in `.github/scripts/` download Qt 6.12.1 and the Npcap SDK with pinned SHA-256 hashes; Qt and the vcpkg binaries are cached. vcpkg is the one bundled with Visual Studio, as locally (`Enter-VsDevShell` sets `VCPKG_ROOT`), so its build logs land in `vcpkg_installed/vcpkg/blds`.
 
+**Linux** (Ubuntu 24.04, also in WSL): presets `linux-release` (GCC 13), `linux-clang-release` (Clang 18) and `linux-asan` (GCC Debug with `-fsanitize=address,undefined`), each with its build and test preset (`cmake --preset linux-release`, `cmake --build --preset linux-release`, `ctest --preset linux-release`). Qt 6.12.1 comes from `bash .github/scripts/install-qt-linux.sh "$HOME/Qt"` (pinned SHA-256 hashes; installs in `~/Qt/6.12.1/gcc_64`, which the presets use). Packages: `sudo apt-get install build-essential cmake ninja-build pkg-config clang protobuf-compiler libprotobuf-dev libpcap-dev libnl-3-dev libnl-route-3-dev libgl1-mesa-dev libegl-dev libxkbcommon-dev libfontconfig1 libfreetype6 libdbus-1-3 libglib2.0-0t64 p7zip-full`. Protobuf comes from apt (3.21.12, found with CMake's `FindProtobuf`) and libpcap and libnl-3 through pkg-config. The Linux CI is `.github/workflows/linux.yml`, with the three configurations on `ubuntu-24.04`.
+
 **Running from the build tree:** `out/build/msvc-release/` holds `ostinato.exe`, `drone.exe`, `themes/`, `fonts/` and the test executables; put `C:\Qt\6.12.1\msvc2022_64\bin` in `PATH`. Release builds log only with `-d`; to read the log set `QT_FORCE_STDERR_LOGGING=1` and redirect stderr (written in the ANSI code page). **Portable mode:** an `ostinato.ini` next to `ostinato.exe` holds the settings instead of the registry (`HKCU\Software\Ostinato`) — handy for testing with a clean layout or a given theme.
 
 ## Release
@@ -84,7 +86,7 @@ rpc/               protobuf RPC layer
 server/            drone (drone.exe), drone.rc
 launcher/          Ostinato.exe / Drone.exe launchers of the distribution
 packaging/         make_release.py: release zip, NuGet package, SHA256SUMS
-.github/workflows/, .github/scripts/  Windows CI (GitHub Actions) and its download scripts
+.github/workflows/, .github/scripts/  Windows and Linux CI (GitHub Actions) and its download scripts
 tests/             Qt Test unit tests, one executable each, run by CTest
 extra/             qhexedit2, modeltest (Debug only)
 ```

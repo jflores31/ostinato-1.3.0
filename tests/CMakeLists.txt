@@ -1,5 +1,5 @@
 # Qt Test unit tests, one executable per test case, run through CTest.
-# Qt's bin dir is prepended to PATH so the tests find the Qt DLLs.
+# On Windows, Qt's bin dir is prepended to PATH so the tests find the Qt DLLs.
 
 function(ost_add_test name)
     cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES" ${ARGN})
@@ -109,7 +109,7 @@ ost_add_test(tst_droneparams
         ${PROJECT_SOURCE_DIR}/server/pcapextra.cpp
         ${PROJECT_SOURCE_DIR}/server/turbo.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/server
-    LIBS ostversion npcap Qt6::Core)
+    LIBS ostversion ostpcap Qt6::Core)
 target_compile_definitions(tst_droneparams PRIVATE WIN32_LEAN_AND_MEAN)
 
 # 64-bit time differences of drone TX loop (server/timestamp.h)

@@ -62,8 +62,10 @@ qt_add_executable(ostinato WIN32
     thememanager.cpp
     variablefieldswidget.cpp
     ostinato.qrc
-    ostinato.rc
 )
+if(WIN32)
+    target_sources(ostinato PRIVATE ostinato.rc)
+endif()
 set_target_properties(ostinato PROPERTIES AUTORCC ON)
 
 # modeltest.h is always included; the checker is only instantiated in Debug
