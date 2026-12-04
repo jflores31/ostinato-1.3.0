@@ -182,7 +182,15 @@ No hay test nuevo: la tarea es portabilidad del build. Se verifica con:
 - Usuario, 2026-12-04: "Hecho y aprobado".
   - apt: el usuario ejecutó en WSL la instalación de la lista de "Dependencias". `/var/log/apt/history.log` la registra (inicio 04:40:28, fin 04:40:44). Quedan instalados GCC 13.3.0, Clang 18.1.3, CMake 3.28.3, Ninja 1.11.1, protoc 3.21.12 y pkg-config 1.8.1.
   - Descarga de Qt 6.12.1 para Linux (~188 MB, a `~/Qt` en WSL): aprobada.
-- Pendiente del usuario: el push, más adelante.
+- Push: el usuario lo aprobó ("Sí, haz push"). Opus subió `6dfbddb` (con `90235a9`) a `worktree-next-fase1`.
+- **Run real de Linux 47313797950** (`ubuntu-24.04`), en verde en 6m23s. Comprobado por Opus en el log:
+  - los 3 jobs con `Cache not found`; cada uno descargó Qt con 4 `.7z: OK` de `sha256sum`;
+  - solo `linux-release` guardó la caché (`Cache saved with key: qt-6.12.1-linux_gcc_64-2a97954c...`);
+  - compiladores `GNU 13.3.0` (release y asan) y `Clang 18.1.3`;
+  - `Found Protobuf ... "3.21.12"`, `Found libpcap, version 1.10.4` y `HAVE_IFLA_STATS64 - Success`;
+  - `100% tests passed, 0 tests failed out of 18` en los tres jobs: release 4m40s, asan 5m54s, clang 6m20s;
+  - sin `AddressSanitizer`, `runtime error`, `##[warning]` ni `##[error]`.
+- **Run de Windows 47313797873**, en el mismo push: en verde en 7m13s. Fue el primero con las dos cachés restauradas (Qt y vcpkg). Dio los 5 avisos de la línea base y 18/18.
 - Revisión de Opus, 2026-12-04, ronda 1: **PASS**.
   - Diff revisado: 9 archivos (142 inserciones, 33 borrados) y los 2 nuevos; todo dentro del alcance. Dos correcciones de C++ que pidió GCC:
     - `server/linuxport.cpp`: `QElapsedTimer` en lugar de `QTime::start()`/`elapsed()`, que Qt 6 eliminó;
