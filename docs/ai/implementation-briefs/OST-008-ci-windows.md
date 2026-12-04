@@ -253,4 +253,11 @@ Comandos desde el worktree, en PowerShell 7 si está disponible (`pwsh`); si no,
   - tarea: "Sí, OST-008";
   - método de Qt: "Script propio con hashes (Recomendado)";
   - descarga local única del Npcap SDK para fijar su hash: "Sí, descárgalo (Recomendado)".
-- **Push de la rama** para ejecutar el workflow: **pendiente**, se pedirá al usuario antes.
+- **Push de la rama** para ejecutar el workflow: aprobado por el usuario ("Sí, haz push"). `33a34e5` subido a `origin/worktree-next-fase1`.
+- **Run real 47300416794 (push, `windows-2022`): verde en 17m49s.** Del log del run:
+  - los 3 archivos de Qt y el Npcap SDK con `SHA-256 OK`;
+  - `Cache not found` en las dos cachés, y después `Cache saved` de Qt y de vcpkg;
+  - `vcpkg: C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\vcpkg`, compilador `MSVC 19.44.35230.0`, protobuf compilado por vcpkg en unos 9 minutos;
+  - build con los mismos 5 avisos de la línea base (C4273 x2, C4068 x2, C4805), sin errores;
+  - `100% tests passed, 0 tests failed out of 18`, `tst_droneparams` incluido (sin el runtime de Npcap);
+  - sin `##[warning]` ni `##[error]`, y sin artefacto de logs (no hubo fallo).
