@@ -1,0 +1,105 @@
+# Architecture of the current code
+
+Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04.
+
+Evidence tags: **[observed]** checked in this repository with a `path:line`; **[documented]** from the Plan Maestro (section 16.2) or `CLAUDE.md`; **[not verified]**.
+
+## Build targets
+
+| Target | Kind | Defined at | Notes |
+|---|---|---|---|
+| `pbrpc` | library | `rpc/CMakeLists.txt:2` | RPC channel; links protobuf and Qt6::Network (`rpc/CMakeLists.txt:18`) |
+| `ostversion` | library | `common/CMakeLists.txt:3` | version strings |
+| `ostproto` | library | `common/CMakeLists.txt:47` | protocols, messages, file formats; link list at `common/CMakeLists.txt:125-131` |
+| `ostprotogui` | library | `common/CMakeLists.txt:133` | protocol widgets; link list at `common/CMakeLists.txt:265-271` |
+| `qhexedit2` | library | `extra/qhexedit2/CMakeLists.txt:3` | bundled hex editor |
+| `modeltest` | library | `extra/modeltest/CMakeLists.txt:2` | Debug builds only (`CMakeLists.txt:35-37`) |
+| `ostinato` | GUI executable | `client/CMakeLists.txt:6` | link list at `client/CMakeLists.txt:76-87` |
+| `ostpcap` | INTERFACE library | `server/CMakeLists.txt:3` | libpcap or Npcap SDK |
+| `drone` | agent executable | `server/CMakeLists.txt:31` | link list at `server/CMakeLists.txt:62-70`; libnl on Linux at `server/CMakeLists.txt:80-83` |
+| launchers | executables | `launcher/CMakeLists.txt:5-6` | Windows only |
+| tests | one executable each | `tests/CMakeLists.txt:4-12` (`ost_add_test`) | 18 tests, run by CTest |
+
+The root `CMakeLists.txt:34-44,53` adds the subdirectories.
+
+## Process view
+
+```mermaid
+flowchart LR
+  subgraph GUI["ostinato (Qt GUI)"]
+    PG[PortGroup]
+    CH[PbRpcChannel]
+  end
+  subgraph DRONE["drone (agent)"]
+    RS[RpcServer / RpcConnection]
+    SVC[MyService]
+    PM[PortManager]
+    TX[PcapTxThread]
+    RX[PcapRxStats / PortCapturer]
+  end
+  NIC[(Network interface)]
+  PG --> CH
+  CH -- "TCP 7878, protobuf" --> RS
+  RS --> SVC --> PM
+  PM --> TX --> NIC
+  NIC --> RX
+```
+
+## Data flow
+
+1. **Client.** A `PortGroup` creates a `PbRpcChannel` and an `OstService::Stub` (`client/portgroup.cpp:69-71`).
+2. **Transport.** The channel connects with `connectToHost` (`rpc/pbrpcchannel.cpp:77`); the server listens at `rpc/rpcserver.cpp:45` and handles each connection in `rpc/rpcconn.cpp`.
+3. **Service.** `server/myservice.cpp` implements the calls: `startTransmit` (:419), `startCapture` (:516), `stopCapture` (:552), `getCaptureBuffer` (:587), `getStreamStats` (:706), `checkVersion` (:777). Port locks are taken at `server/myservice.cpp:56-66`.
+4. **Ports.** `server/portmanager.cpp:49-103` creates the ports; `server/abstractport.cpp` builds the packet list (`updatePacketList` :226, sequential :243, interleaved :480, `loopNextPacketSet` :344 and :367, `appendToPacketList` :375).
+5. **Transmit.** `server/pcaptransmitter.cpp` starts `PcapTxThread` (`server/pcaptxthread.cpp`: `run` :258, `sendQueueTransmit` :492, `stop` :468).
+6. **Receive and statistics.** `server/pcaprxstats.cpp:50-143` opens the interface (`pcap_open_live`) and reads with `pcap_next_ex`; latency and jitter are in `server/streamtiming.cpp`; T-Tag stats in `server/pcaptxttagstats.h`.
+
+The port classes are declared in `server/pcapport.h` (`PortMonitor` :100, `PortCapturer` :122, `EmulationTransceiver` :148) and created at `server/pcapport.cpp:32-38`. All the lines above are **[observed]**.
+
+## Threads
+
+All are `QThread` subclasses **[observed]**:
+
+| Class | Declared at |
+|---|---|
+| `PcapSession` (base of `PortCapturer`, `EmulationTransceiver`, `PcapRxStats`, `PcapTxTtagStats`) | `server/pcapsession.h` |
+| `PcapTxThread` | `server/pcaptxthread.h:31` |
+| `PcapTxStats` | `server/pcaptxstats.h:29` |
+| `StatsMonitor` | `server/linuxport.h:45`, `server/bsdport.h:44` |
+| `PortMonitor` | `server/pcapport.h:100` |
+| `SessionFileFormat` | `common/sessionfileformat.h:31` |
+| `StreamFileFormat` | `common/streamfileformat.h:30` |
+
+## File formats
+
+| Format | Code | Notes |
+|---|---|---|
+| `.ossn` session, `.ostm` streams (native, protobuf) | `common/ossnfileformat.cpp`, `common/ostmfileformat.cpp`, `common/nativefileformat.cpp` | magic at `common/nativefileformat.cpp:30`; metadata message in `common/fileformat.proto` |
+| PCAP import and export | `common/pcapfileformat.cpp` | direct reading of classic PCAP Ethernet; others through TShark (see F-01 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md)) |
+| PDML | `common/pdmlfileformat.cpp`, `common/pdmlreader.cpp` | produced by TShark |
+| Python export | `common/pythonfileformat.cpp` | |
+
+External processes used by the import are listed in [SECURITY_MODEL.md](SECURITY_MODEL.md).
+
+## Invariants of the GUI (from CLAUDE.md)
+
+- `statsDock` is created at `client/mainwindow.cpp:129-135` and found again by `client/portstatswindow.cpp:349-358` (`findChild` and `tabifyDockWidget`). **[observed]**
+- `kMainWindowLayoutVersion = 4` at `client/mainwindow.cpp:65`, used at :167 and :224; the key `kLayoutVersionKey` is at `client/settings.h:88`. **[observed]**
+- `applyDefaultDockLayout` is at `client/mainwindow.cpp:385` and `arrangeBottomTabbedDocks` at `client/docklayout.cpp:28`. **[observed]**
+
+## Build and CI
+
+Linux presets `linux-release`, `linux-clang-release` and `linux-asan` are in `CMakePresets.json:45-80` (`linux-asan` at :74), and the CI matrix is at `.github/workflows/linux.yml:33`; the Windows job is `.github/workflows/windows.yml`. **[observed]**
+
+## Decisions
+
+- [ADR-0001-base.md](ADR-0001-base.md): this repository is the base of the product.
+- [ADR-0002-stack.md](ADR-0002-stack.md): the technology stack.
+
+## Tasks already applied
+
+OST-002 `6be5dab`, OST-003 `7d77fde`, OST-004 `474157d`, OST-005 `7ffd90f`, OST-005b `4dec910`, OST-006 `d57e307`, OST-007 `5ba6842`, OST-008 `33a34e5`, OST-009 `6dfbddb`, OST-011 `8c924fe`, QJSEngine port `907649e`. See [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) for what each one fixed. **[observed]** in the git history.
+
+## Target architecture
+
+The Plan Maestro describes a target with a Rust capture core, a C++ engine and sandboxed scripts (sections 10, 16.2 and 17.2). None of that exists yet; this document describes only the code as it is. **[documented]**

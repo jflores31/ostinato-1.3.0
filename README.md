@@ -1,5 +1,8 @@
 # Ostinato 1.3.0 for Windows - Qt 6 build
 
+[![Windows](https://github.com/jflores31/ostinato-1.3.0/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/jflores31/ostinato-1.3.0/actions/workflows/windows.yml)
+[![Linux](https://github.com/jflores31/ostinato-1.3.0/actions/workflows/linux.yml/badge.svg?branch=main)](https://github.com/jflores31/ostinato-1.3.0/actions/workflows/linux.yml)
+
 [Ostinato](https://ostinato.org) is a network packet crafter and traffic generator: the GUI (`ostinato.exe`) builds streams of packets, the agent (`drone.exe`) sends and captures them through Npcap.
 
 This repository is **Ostinato 1.3.0 ported to Qt 6.12 LTS, MSVC and CMake**, built natively for **Windows 10/11 x64**, with fixes and new themes - see [What's different](#whats-different-from-ostinato-130). The upstream project is [pstavirs/ostinato](https://github.com/pstavirs/ostinato).
@@ -28,8 +31,9 @@ Versions are `1.3.0-custom.N`: upstream 1.3.0 plus the N-th build of this reposi
 | `Ostinato.exe` | The GUI. It starts a local drone (`bin\drone.exe`) and connects to it. |
 | `Drone.exe` | The agent alone, in its console, listening on TCP 7878 - to drive this PC from Ostinato on another one. Ctrl+C stops it cleanly. |
 
+- **Security warning:** drone has no authentication or encryption. By default it listens on all interfaces, and so does the drone that `Ostinato.exe` starts. Anyone who can reach TCP 7878 can send and capture packets from this PC. Set `Address=127.0.0.1` under `[RpcServer]` in `drone.ini` to listen only locally. drone reads `bin\drone.ini` next to `drone.exe` if it exists (portable), otherwise `%APPDATA%\Ostinato\drone.ini` (`server/drone_main.cpp:106-118`). An invalid address, also a name such as `localhost`, makes drone listen on all interfaces with only a warning in the log. Do not expose the port to untrusted networks. Details in [the security model](docs/next/SECURITY_MODEL.md).
 - **Themes:** File → Preferences → Theme. `fluent-dark`, `fluent-light`, `material-dark`, `material-light`, `qds-dark`, `qds-light`, or `default` for the native Windows look. All of them follow the Windows text size (Settings → Accessibility → Text size) and meet WCAG 2.2 AA contrast.
-- **Portable mode:** an empty `bin\ostinato.ini` (and `bin\drone.ini` for drone) keeps the settings next to the program instead of in the registry.
+- **Portable mode:** an empty `bin\ostinato.ini` keeps the GUI settings next to the program instead of in the registry. drone never uses the registry: with `bin\drone.ini` it keeps its settings there, without it in an INI file at `%APPDATA%\Ostinato\drone.ini`.
 - Session (`.ossn`) and stream (`.ostm`) files of earlier Ostinato versions open unchanged.
 - Executables are not signed: SmartScreen or an antivirus heuristic may warn the first time.
 
@@ -67,6 +71,8 @@ cmake --install out/build/msvc-release    # distribution in out/ostinato-windows
 
 `msvc-debug` is the Debug equivalent. Everything generated goes to `out/`. To run from the build tree (`out/build/msvc-release`), put `C:\Qt\6.12.1\msvc2022_64\bin` in `PATH`.
 
+**Linux** (Ubuntu 24.04, also in WSL): the presets `linux-release` (GCC 13), `linux-clang-release` (Clang 18) and `linux-asan` (GCC with AddressSanitizer and UBSan) build and test the same code, with `cmake --preset linux-release`, `cmake --build --preset linux-release` and `ctest --preset linux-release`. Qt 6.12.1 comes from `bash .github/scripts/install-qt-linux.sh "$HOME/Qt"`, and the packages are listed in `CLAUDE.md`. There is no Linux package yet: the build is for development and CI. Running drone on Linux needs root or the `CAP_NET_RAW` and `CAP_NET_ADMIN` capabilities, see [the security model](docs/next/SECURITY_MODEL.md).
+
 The distribution:
 
 ```
@@ -79,20 +85,20 @@ bin/                       ostinato.exe, drone.exe, Qt and MSVC runtime DLLs, Qt
 
 ## Releasing
 
-1. `ctest` green and the change committed and pushed. Install a clean distribution: `cmake --install` never deletes files, so first remove `out\ostinato-windows` - after saving anything of your own you keep there.
+1. `ctest` green and the change committed and pushed. Install a clean distribution into a new folder (`cmake --install` never deletes files, and `out\ostinato-windows` may hold files of your own, so leave it alone): `cmake --install out/build/msvc-release --prefix out/release-dist/1.3.0-custom.2`.
 2. Package it, with the next version number:
 
    ```powershell
-   python packaging/make_release.py out/ostinato-windows 1.3.0-custom.2 (git rev-parse HEAD) out/release
+   python packaging/make_release.py out/release-dist/1.3.0-custom.2 1.3.0-custom.2 (git rev-parse HEAD) out/release --qt-prefix C:/Qt/6.12.1/msvc2022_64 --vcpkg-installed vcpkg_installed/x64-windows-static-md
    ```
 
-   It writes the zip, the `.nupkg` and `SHA256SUMS`, leaving out `bin\streams\`, `*.ini` and `*.log`.
+   It writes the zip, the `.nupkg`, the SPDX 2.3 SBOM (`ostinato-<version>-windows-x64.spdx.json`, made by `packaging/make_sbom.py`) and `SHA256SUMS` of the three, leaving out `bin\streams\`, `*.ini` and `*.log`. `--qt-prefix` is the Qt kit (its `sbom` folder is read) and `--vcpkg-installed` the vcpkg folder of the target triplet.
 3. Tag it and publish the release:
 
    ```powershell
    git tag -a v1.3.0-custom.2 -m "Ostinato 1.3.0-custom.2"
    git push origin v1.3.0-custom.2
-   gh release create v1.3.0-custom.2 out/release/ostinato-1.3.0-custom.2-windows-x64.zip out/release/SHA256SUMS --verify-tag --title "Ostinato 1.3.0-custom.2 (Windows x64, Qt 6)" --notes-file notes.md
+   gh release create v1.3.0-custom.2 out/release/ostinato-1.3.0-custom.2-windows-x64.zip out/release/ostinato-1.3.0-custom.2-windows-x64.spdx.json out/release/SHA256SUMS --verify-tag --title "Ostinato 1.3.0-custom.2 (Windows x64, Qt 6)" --notes-file notes.md
    ```
 
 4. Publish the package. The GitHub CLI token needs `write:packages` once (`gh auth refresh -h github.com -s write:packages`); then, from Git Bash, so that the token goes through stdin and not on the command line:
@@ -105,7 +111,7 @@ bin/                       ostinato.exe, drone.exe, Qt and MSVC runtime DLLs, Qt
 
 ## License
 
-Ostinato is free software under the GNU General Public License v3 or later ([COPYING](COPYING)); Copyright (C) 2010-2024 Srivats P. A release's source code is its tag. Bundled components: Qt 6 (LGPLv3, dynamically linked), the Inter font (SIL Open Font License, `bin/fonts/OFL.txt`) and the Microsoft Visual C++ runtime (redistributable). Npcap is not included.
+Ostinato is free software under the GNU General Public License v3 or later ([COPYING](COPYING)); Copyright (C) 2010-2024 Srivats P. A release's source code is its tag. Bundled components: Qt 6 (LGPLv3, dynamically linked), the Inter font (SIL Open Font License, `bin/fonts/OFL.txt`) and the Microsoft Visual C++ runtime (redistributable). Npcap is not included. Each release carries an SBOM in SPDX 2.3 format (`*.spdx.json`), and [docs/next/DEPENDENCIES.md](docs/next/DEPENDENCIES.md) lists the components and their license gaps.
 
 ## Upstream author's note
 

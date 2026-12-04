@@ -1,39 +1,45 @@
 """Release files of the Windows distribution (the cmake --install output).
 
 usage: python packaging/make_release.py <dist_dir> <version> <commit> <out_dir>
+           --qt-prefix <dir> --vcpkg-installed <dir>
   e.g. python packaging/make_release.py out/ostinato-windows 1.3.0-custom.1 <git rev-parse HEAD> out/release
+           --qt-prefix C:/Qt/6.12.1/msvc2022_64 --vcpkg-installed vcpkg_installed/x64-windows-static-md
 
 Writes to out_dir:
   ostinato-<version>-windows-x64.zip   the distribution under one folder
   Ostinato.<version>.nupkg             NuGet package, files under tools/ostinato-windows
-  SHA256SUMS                           of both
+  ostinato-<version>-windows-x64.spdx.json   SPDX 2.3 SBOM (packaging/make_sbom.py)
+  SHA256SUMS                           of the three
 Files a user may have left in the distribution (bin/streams/, *.ini, *.log)
 are not packed. The .nupkg is laid out as nuget pack does - nuspec,
 [Content_Types].xml, _rels/.rels and core properties - so that no .NET SDK
 is needed; its <repository> links the package to the GitHub repository.
 """
+import argparse
+import datetime
 import hashlib
+import importlib.util
 import os
 import sys
 import zipfile
 from xml.sax.saxutils import escape
 
+
+def _load_make_sbom():
+    # By path, next to this file: also works with python -I (no script directory in sys.path).
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'make_sbom.py')
+    spec = importlib.util.spec_from_file_location('make_sbom', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+make_sbom = _load_make_sbom()
+dist_files = make_sbom.dist_files
+
 ID = 'Ostinato'
-REPO = 'https://github.com/jflores31/ostinato-1.3.0'
+REPO = make_sbom.REPO
 TAGS = 'ostinato packet-generator traffic-generator network windows'
-
-
-def dist_files(dist):
-    for root, dirs, files in os.walk(dist):
-        dirs.sort()
-        rel_root = os.path.relpath(root, dist).replace(os.sep, '/')
-        if rel_root == 'bin/streams' or rel_root.startswith('bin/streams/'):
-            continue
-        for name in sorted(files):
-            if name.lower().endswith(('.ini', '.log')):
-                continue
-            rel = name if rel_root == '.' else rel_root + '/' + name
-            yield os.path.join(root, name), rel
 
 
 def write_zip(dist, version, out):
@@ -119,19 +125,36 @@ def sha256(path):
 
 
 def main():
-    if len(sys.argv) != 5:
-        sys.exit(__doc__)
-    dist, version, commit, out = sys.argv[1:5]
+    ap = argparse.ArgumentParser(description='Release files of the Windows distribution.')
+    ap.add_argument('dist_dir')
+    ap.add_argument('version')
+    ap.add_argument('commit')
+    ap.add_argument('out_dir')
+    ap.add_argument('--qt-prefix', required=True, help='Qt kit with its sbom directory')
+    ap.add_argument('--vcpkg-installed', required=True,
+                    help='vcpkg directory of the target triplet, e.g. vcpkg_installed/x64-windows-static-md')
+    args = ap.parse_args()
+    dist, version, commit, out = args.dist_dir, args.version, args.commit, args.out_dir
     if not os.path.isfile(os.path.join(dist, 'bin', 'ostinato.exe')):
         sys.exit(f'{dist} is not a distribution: no bin/ostinato.exe (run cmake --install first)')
+    # The SBOM is built (and so validated) first: if it fails, nothing is written.
+    created = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    try:
+        doc = make_sbom.build_sbom(dist, version, commit, args.qt_prefix, args.vcpkg_installed,
+                                   created)
+    except make_sbom.SbomError as e:
+        sys.exit(f'error: {e}')
     os.makedirs(out, exist_ok=True)
     zip_path, zip_count = write_zip(dist, version, out)
     pkg_path, pkg_count = write_nupkg(dist, version, commit, out)
+    sbom_path = make_sbom.dump_sbom(doc, os.path.join(out, f'ostinato-{version}-windows-x64.spdx.json'))
+    sbom_files, sbom_packages = len(doc['files']), len(doc['packages'])
     with open(os.path.join(out, 'SHA256SUMS'), 'w', newline='\n') as f:
-        for p in (zip_path, pkg_path):
+        for p in (zip_path, pkg_path, sbom_path):
             f.write(f'{sha256(p)}  {os.path.basename(p)}\n')
-    for p, n in ((zip_path, zip_count), (pkg_path, pkg_count)):
-        print(f'{os.path.basename(p)}: {n} files, {os.path.getsize(p)} bytes, sha256 {sha256(p)}')
+    for p, n, what in ((zip_path, zip_count, 'files'), (pkg_path, pkg_count, 'files'),
+                       (sbom_path, sbom_files, f'files, {sbom_packages} packages')):
+        print(f'{os.path.basename(p)}: {n} {what}, {os.path.getsize(p)} bytes, sha256 {sha256(p)}')
 
 
 if __name__ == '__main__':

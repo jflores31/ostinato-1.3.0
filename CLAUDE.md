@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-Local customization of **Ostinato 1.3.0** — a Qt network packet crafter/traffic generator: GUI client `ostinato` plus agent `drone` — ported to **Qt 6.12 + MSVC + CMake** and built natively on **Windows x64**. Git repository (`jflores31/ostinato-1.3.0` on GitHub, public since 2026-11-28: never commit secrets, tokens or personal data); upstream ships as a tarball, so the first commit is the upstream tree. Builds are published as GitHub Releases and as the NuGet package `Ostinato` on GitHub Packages (see Release below); `README.md` is the user-facing description, with download, use, build and release steps.
+Local customization of **Ostinato 1.3.0** — a Qt network packet crafter/traffic generator: GUI client `ostinato` plus agent `drone` — ported to **Qt 6.12 + MSVC + CMake** and built natively on **Windows x64**. Git repository (`jflores31/ostinato-1.3.0` on GitHub, public since 2026-11-28: never commit secrets, tokens or personal data); the first commit is the upstream 1.3.0 tree plus earlier local changes (see `docs/next/SOURCE_PROVENANCE.md`). Builds are published as GitHub Releases and as the NuGet package `Ostinato` on GitHub Packages (see Release below); `README.md` is the user-facing description, with download, use, build and release steps.
 
 The migration followed `docs/superpowers/plans/2026-11-20-ostinato-qt6-msvc.md`. The project skill **`ostinato-build-windows`** (`.claude/skills/`) has the step-by-step build, test, packaging, publishing and verification procedure.
 
@@ -31,8 +31,8 @@ cmake --install out/build/msvc-release   # distribution -> out/ostinato-windows
 ## Release
 
 - Versions are `1.3.0-custom.N` (tag `v1.3.0-custom.N`, annotated, on a pushed commit): the binaries still report version 1.3.0, revision `custom@`. First release: `v1.3.0-custom.1` on `5a8f4e7`.
-- `packaging/make_release.py <dist> <version> <commit> out/release` packs a clean `cmake --install` into `ostinato-<version>-windows-x64.zip`, `Ostinato.<version>.nupkg` (distribution under `tools/ostinato-windows`, `<repository>` linking it to the repo) and `SHA256SUMS`. It leaves out `bin/streams/`, `*.ini`, `*.log`: the user keeps own files in `out/ostinato-windows` (e.g. `bin/streams/*.ostm`), so never delete that folder before asking.
-- `gh release create <tag> <zip> out/release/SHA256SUMS --verify-tag --notes-file ...`; notes in English, like the commits.
+- Install the clean distribution with `cmake --install out/build/msvc-release --prefix out/release-dist/<version>` (a new folder). `packaging/make_release.py <dist> <version> <commit> out/release --qt-prefix C:/Qt/6.12.1/msvc2022_64 --vcpkg-installed vcpkg_installed/x64-windows-static-md` packs a clean `cmake --install` into `ostinato-<version>-windows-x64.zip`, `Ostinato.<version>.nupkg` (distribution under `tools/ostinato-windows`, `<repository>` linking it to the repo), the SPDX 2.3 SBOM `ostinato-<version>-windows-x64.spdx.json` (written through `packaging/make_sbom.py`, which matches the Qt files against the SBOMs in `<qt-prefix>/sbom` and fails if one does not match) and `SHA256SUMS` of the three. It leaves out `bin/streams/`, `*.ini`, `*.log`: the user keeps own files in `out/ostinato-windows` (e.g. `bin/streams/*.ostm`), so never delete that folder before asking.
+- `gh release create <tag> <zip> <spdx.json> out/release/SHA256SUMS --verify-tag --notes-file ...`; notes in English, like the commits.
 - NuGet push: there is no .NET SDK here (the script builds the `.nupkg`), and the `gh` token needs `write:packages` - an OAuth scope the user grants (`gh auth refresh -h github.com -s write:packages`; run without a TTY it only prints the device code, so relay it). Push with curl, the token through stdin: `printf 'user = "jflores31:%s"\n' "$(gh auth token)" | curl -sS -K - -X PUT -F "package=@<nupkg>" https://nuget.pkg.github.com/jflores31`. Check afterwards by downloading both files and comparing SHA-256.
 - Visibility: a release follows the repository (public). The NuGet package has its own: it stays private until the owner changes it in the package settings on github.com (no API for it), and a public package cannot be made private again. Downloading from the NuGet registry needs a token with `read:packages` even for a public package.
 
@@ -85,8 +85,10 @@ common/            protocols, protobuf messages, protocol config widgets (*.ui)
 rpc/               protobuf RPC layer
 server/            drone (drone.exe), drone.rc
 launcher/          Ostinato.exe / Drone.exe launchers of the distribution
-packaging/         make_release.py: release zip, NuGet package, SHA256SUMS
+packaging/         make_release.py: release zip, NuGet package, SHA256SUMS; make_sbom.py: SBOM
 .github/workflows/, .github/scripts/  Windows and Linux CI (GitHub Actions) and its download scripts
+.github/pull_request_template.md      PR checklist (gates G1-G8)
+docs/next/         Phase 1 documents: provenance, repository diff, ADRs, findings, architecture, security model (index in docs/next/README.md)
 tests/             Qt Test unit tests, one executable each, run by CTest
 extra/             qhexedit2, modeltest (Debug only)
 ```
