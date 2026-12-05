@@ -336,25 +336,27 @@ _restart:
                             seq->sendQueue_, kSyncTransmit);
                     txPktsAttempted_ += seq->packets_;
                     ret = 0;
-                    if (sent == seq->sendQueue_->len) {
-                        stats_->pkts += seq->packets_;
-                        stats_->bytes += seq->bytes_;
+                    getTimeStamp(&ovrEnd);
 
-                        getTimeStamp(&ovrEnd);
-                        overHead += qint64(seq->usecDuration_)
-                            - udiffTimeStamp(&ovrStart, &ovrEnd);
+                    // Count only the packets sent entirely; the queue's
+                    // duration counts whatever was sent
+                    const char *buffer = seq->sendQueue_->buffer;
+                    quint64 len = seq->sendQueue_->len;
+                    SendQueueResult r = sendQueueResult<struct pcap_pkthdr>(
+                            buffer, len, sent,
+                            quint64(seq->packets_), quint64(seq->bytes_),
+                            qint64(seq->usecDuration_),
+                            udiffTimeStamp(&ovrStart, &ovrEnd));
+                    const TxCount &n = r.sent;
+                    stats_->pkts += n.pkts;
+                    stats_->bytes += n.bytes;
+                    overHead += r.overheadUsec;
+
+                    if (r.failures == 0) {
                         Q_ASSERT(overHead <= 0);
                     } else {
-                        // Partly sent: count only the packets sent entirely
-                        const char *buffer = seq->sendQueue_->buffer;
-                        quint64 len = seq->sendQueue_->len;
-                        TxCount n = txPacketsWithin<struct pcap_pkthdr>(
-                                buffer, len, sent);
-                        stats_->pkts += n.pkts;
-                        stats_->bytes += n.bytes;
-
                         quint64 prevFailures = txFailures_;
-                        txFailures_ += quint64(seq->packets_) - n.pkts;
+                        txFailures_ += r.failures;
                         if (txFailureWarnNow(prevFailures, txFailures_))
                             qWarning("%s: send queue partly sent (%u of %u "
                                     "bytes), %llu failure(s) so far: %s",

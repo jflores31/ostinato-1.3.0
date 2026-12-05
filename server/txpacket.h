@@ -146,4 +146,36 @@ TxCount txPacketsWithin(const char *buffer, quint64 bufferLen, quint64 sentLen)
     return n;
 }
 
+struct SendQueueResult
+{
+    TxCount sent;            // packets sent entirely
+    quint64 failures = 0;    // packets of the queue not sent entirely
+    qint64 overheadUsec = 0; // usecDuration - usecElapsed, whatever was sent
+};
+
+// Result of one send of a whole send queue: 'sentLen' is what the transmit
+// call returned, 'packets' and 'bytes' the totals of the queue, 'usecDuration'
+// the time the queue takes at the configured rate and 'usecElapsed' what the
+// call took. The queue's duration counts also after a failure: the long path
+// (sendQueueTransmit) uses up the time slot of each packet whether it was
+// sent or not, and without this the next queue would go out at once and the
+// attempts would exceed the configured rate.
+template <class Hdr>
+SendQueueResult sendQueueResult(const char *buffer, quint64 len,
+        quint64 sentLen, quint64 packets, quint64 bytes, qint64 usecDuration,
+        qint64 usecElapsed)
+{
+    SendQueueResult r;
+    if (sentLen >= len) {
+        r.sent.pkts = packets;
+        r.sent.bytes = bytes;
+        r.sent.bufferBytes = len;
+    } else {
+        r.sent = txPacketsWithin<Hdr>(buffer, len, sentLen);
+        r.failures = packets - (std::min)(r.sent.pkts, packets);
+    }
+    r.overheadUsec = usecDuration - usecElapsed;
+    return r;
+}
+
 #endif

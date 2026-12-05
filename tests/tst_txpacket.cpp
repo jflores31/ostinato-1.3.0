@@ -75,6 +75,8 @@ private slots:
     void packetsWithin_data();
     void packetsWithin();
     void hugeCaplen();
+    void sendQueueResult_data();
+    void sendQueueResult();
 };
 
 void TestTxPacket::ttagWrittenDuringSendAndRestored_data()
@@ -304,7 +306,7 @@ void TestTxPacket::packetsWithin()
     QFETCH(quint64, bufferBytes);
 
     // 10 trailing bytes, shorter than a header, after the three records
-    const QByteArray all = threeRecords() + QByteArray(10, '');
+    const QByteArray all = threeRecords() + QByteArray(10, '\x7f');
     // Copy of exactly bufferLen bytes: reading past it would leave the heap
     // block (and is caught by sanitizers); with bufferLen == all.size() it is
     // the whole buffer
@@ -334,6 +336,52 @@ void TestTxPacket::hugeCaplen()
     QCOMPARE(n.pkts, quint64(1));
     QCOMPARE(n.bytes, quint64(60));
     QCOMPARE(n.bufferBytes, quint64(sizeof(TestHdr) + 60));
+}
+
+void TestTxPacket::sendQueueResult_data()
+{
+    QTest::addColumn<quint64>("sentLen");
+    QTest::addColumn<qint64>("usecDuration");
+    QTest::addColumn<qint64>("usecElapsed");
+    QTest::addColumn<quint64>("sentPkts");
+    QTest::addColumn<quint64>("sentBytes");
+    QTest::addColumn<quint64>("failures");
+    QTest::addColumn<qint64>("overheadUsec");
+
+    const quint64 h = sizeof(TestHdr);
+    const quint64 total = 3*h + 60 + 100 + 1514;
+    const quint64 twoRecs = 2*h + 60 + 100;
+
+    QTest::newRow("full") << total << qint64(1000000) << qint64(1200000)
+        << quint64(3) << quint64(1674) << quint64(0) << qint64(-200000);
+    QTest::newRow("partial") << twoRecs << qint64(1000000) << qint64(100)
+        << quint64(2) << quint64(160) << quint64(1) << qint64(999900);
+    QTest::newRow("cutInThird") << twoRecs + h + 10 << qint64(1000000)
+        << qint64(100)
+        << quint64(2) << quint64(160) << quint64(1) << qint64(999900);
+    QTest::newRow("rejected") << quint64(0) << qint64(1000000) << qint64(50)
+        << quint64(0) << quint64(0) << quint64(3) << qint64(999950);
+}
+
+void TestTxPacket::sendQueueResult()
+{
+    QFETCH(quint64, sentLen);
+    QFETCH(qint64, usecDuration);
+    QFETCH(qint64, usecElapsed);
+    QFETCH(quint64, sentPkts);
+    QFETCH(quint64, sentBytes);
+    QFETCH(quint64, failures);
+    QFETCH(qint64, overheadUsec);
+
+    const QByteArray buf = threeRecords();
+
+    SendQueueResult r = ::sendQueueResult<TestHdr>(buf.constData(),
+            quint64(buf.size()), sentLen, 3, 1674, usecDuration, usecElapsed);
+
+    QCOMPARE(r.sent.pkts, sentPkts);
+    QCOMPARE(r.sent.bytes, sentBytes);
+    QCOMPARE(r.failures, failures);
+    QCOMPARE(r.overheadUsec, overheadUsec);
 }
 
 QTEST_APPLESS_MAIN(TestTxPacket)
