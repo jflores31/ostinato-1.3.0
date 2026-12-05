@@ -44,8 +44,7 @@ public slots:
     void showMyReservedPortsOnly(bool enabled);
 
 private slots:
-    void when_tvPortStats_selectionChanged(const QItemSelection &selected,
-                                           const QItemSelection &deselected);
+    void updateSelectionActions();
 
     void on_tbStartTransmit_clicked();
     void on_tbStopTransmit_clicked();
@@ -64,11 +63,14 @@ private slots:
     void on_tbFilter_clicked();
 
 private:
+    // Selected columns of the port stats table, as indexes of the source
+    // model, read from the selection when called (never cached)
+    QModelIndexList selectedSourceColumns() const;
+
     PortGroupList           *pgl;
     PortStatsModel          *model;
     PortStatsProxyModel   *proxyStatsModel;
     QStyledItemDelegate     *statusDelegate;
-    QModelIndexList         selectedColumns;
 
 };
 

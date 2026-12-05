@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "portstatsmodel.h"
 #include "portgrouplist.h"
+#include "portstatsdomain.h"
 
 #include <QApplication>
 #include <QPainter>
@@ -72,28 +73,11 @@ int PortStatsModel::columnCount(const QModelIndex &parent ) const
             return numPorts.last();
 }
 
-void PortStatsModel::getDomainIndexes(const QModelIndex &index,
+bool PortStatsModel::getDomainIndexes(const QModelIndex &index,
         uint &portGroupIdx, uint &portIdx) const
 {
-    int portNum;
-
-    // TODO(LOW): Optimize using binary search: see qLowerBound()
-    portNum = index.column() + 1;
-    for (portGroupIdx = 0; portGroupIdx < (uint) numPorts.size(); portGroupIdx++)
-        if (portNum <= numPorts.at(portGroupIdx))
-            break;
-
-    if (portGroupIdx)
-    {
-        if (numPorts.at(portGroupIdx -1))
-            portIdx = (portNum - 1) - numPorts.at(portGroupIdx - 1); 
-        else
-            portIdx = portNum - 1; 
-    }
-    else
-        portIdx = portNum - 1; 
-
-    //qDebug("PSM: %d - %d, %d", index.column(), portGroupIdx, portIdx);
+    return portStatsColumnToPort(numPorts, index.column(),
+                                 &portGroupIdx, &portIdx);
 }
 
 QVariant PortStatsModel::data(const QModelIndex &index, int role) const
@@ -122,7 +106,8 @@ QVariant PortStatsModel::data(const QModelIndex &index, int role) const
     }
 
     uint pgidx, pidx;
-    getDomainIndexes(index, pgidx, pidx);
+    if (!getDomainIndexes(index, pgidx, pidx))
+        return QVariant();
 
     OstProto::PortStats stats = pgl->mPortGroups.at(pgidx)
                                         ->mPorts[pidx]->getStats();
@@ -266,7 +251,8 @@ QVariant PortStatsModel::headerData(int section, Qt::Orientation orientation, in
 
             if (numPorts.isEmpty() || section >= numPorts.last())
                 return QVariant();
-            getDomainIndexes(index(0, section), portGroupIdx, portIdx);    
+            if (!getDomainIndexes(index(0, section), portGroupIdx, portIdx))
+                return QVariant();
             notes = pgl->mPortGroups.at(portGroupIdx)->mPorts[portIdx]->notes();
             if (!notes.isEmpty())
                 return notes;
@@ -306,7 +292,8 @@ QVariant PortStatsModel::headerData(int section, Qt::Orientation orientation, in
         if (numPorts.isEmpty() || section >= numPorts.last())
             return QVariant();
 
-        getDomainIndexes(index(0, section), portGroupIdx, portIdx);    
+        if (!getDomainIndexes(index(0, section), portGroupIdx, portIdx))
+            return QVariant();
 
         PortGroup *portGroup = pgl->mPortGroups.at(portGroupIdx);
         Port *port = portGroup->mPorts.at(portIdx);
@@ -347,7 +334,11 @@ void PortStatsModel::portListFromIndex(QModelIndexList indices,
     {
         uint portGroupIdx, portIdx;
 
-        getDomainIndexes(selectedCols.at(i), portGroupIdx, portIdx);    
+        // Skip invalid indexes (column -1) and columns that are not port
+        // columns (e.g. a stale selection): they have no port group or port
+        if (!getDomainIndexes(selectedCols.at(i), portGroupIdx, portIdx))
+            continue;
+
         for (j = 0; j < portList.size(); j++)
         {
             if (portList[j].portGroupId == portGroupIdx)
