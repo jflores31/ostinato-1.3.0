@@ -180,3 +180,29 @@ ost_add_test(tst_portviewactions
 ost_add_test(tst_sessioncheck
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS ostprotogui ostproto)
+
+# Length limit and bounded copy of the binary blob drone replies with (rpc/rpcblob.h)
+ost_add_test(tst_rpcblob
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc
+    LIBS Qt6::Core)
+
+# Capture file of a client Port: replaced by the next one, removed with the port (client/port.cpp)
+ost_add_test(tst_portcapture
+    SOURCES
+        ${PROJECT_SOURCE_DIR}/client/findreplace.h
+        ${PROJECT_SOURCE_DIR}/client/findreplace.cpp
+        ${PROJECT_SOURCE_DIR}/client/findreplace.ui
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.h
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.cpp
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.h
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.cpp
+        ${PROJECT_SOURCE_DIR}/client/stream.h
+        ${PROJECT_SOURCE_DIR}/client/stream.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.h
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.ui
+        ${PROJECT_SOURCE_DIR}/client/port.h
+        ${PROJECT_SOURCE_DIR}/client/port.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)

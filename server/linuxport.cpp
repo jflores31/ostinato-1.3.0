@@ -475,7 +475,7 @@ void LinuxPort::StatsMonitor::procStats()
                 qWarning("buffer size hit limit. no more stats");
                 return;
             }
-            qDebug("doubling buffer size. curr = %d", buf.size());
+            qDebug("doubling buffer size. curr = %lld", qlonglong(buf.size()));
             buf.resize(buf.size() * 2);
             continue;
         }
@@ -663,7 +663,7 @@ _retry:
             {
                 if (len == buf.size()) // Older Kernel returns truncated size
                 {
-                    qDebug("netlink buffer size %d not enough", buf.size());
+                    qDebug("netlink buffer size %lld not enough", qlonglong(buf.size()));
                     qDebug("retrying with double the size");
                     // Double the size and retry
                     buf.resize(buf.size()*2);
@@ -677,7 +677,7 @@ _retry:
                 }
             }
             else
-                qDebug("buffer size %d enough for netlink", buf.size());
+                qDebug("buffer size %lld enough for netlink", qlonglong(buf.size()));
 
             break;
         }

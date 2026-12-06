@@ -22,6 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pbqtio.h"
 #include "pbrpccommon.h"
 #include "pbrpccontroller.h"
+#include "rpcblob.h"
 #include "rpcmsglimit.h"
 #include "rpctoken.h"
 
@@ -128,6 +129,17 @@ void RpcConnection::sendRpcReply(
     char msgBuf[PB_HDR_SIZE];
     char* const msg = &msgBuf[0];
     int len;
+    qint64 blobLen;
+
+    // The length of a blob is declared in 32 bits: a larger one fails the call
+    // (an error reply) instead of being sent truncated
+    // The size is read once: the same value is checked, declared and copied
+    blob = controller->binaryBlob();
+    blobLen = blob ? blob->size() : 0;
+    if (blob && !controller->Failed() && !rpcBlobLengthAcceptable(blobLen))
+        controller->SetFailed(QString("Binary blob too large to send "
+                    "(%1 bytes; limit %2 bytes)")
+                .arg(blobLen).arg(kMaxRpcBlobLen));
 
     if (controller->Failed())
     {
@@ -142,24 +154,21 @@ void RpcConnection::sendRpcReply(
         goto _exit;
     }
 
-    blob = controller->binaryBlob();
     if (blob)
     {
-        len = blob->size();
-        qDebug("is binary blob of len %d", len);
+        qDebug("is binary blob of len %lld", qlonglong(blobLen));
 
-        writeHeader(msg, PB_MSG_TYPE_BINBLOB, pendingMethodId, len);
+        writeHeader(msg, PB_MSG_TYPE_BINBLOB, pendingMethodId, quint32(blobLen));
         clientSock->write(msg, PB_HDR_SIZE);
 
-        blob->seek(0);
-        while (!blob->atEnd())
-        {    
-            int l;
-
-            len = blob->read(msg, sizeof(msgBuf));
-            l = clientSock->write(msg, len);
-            Q_ASSERT(l == len);
-            Q_UNUSED(l);
+        // Exactly the declared length; if that cannot be sent the frame is
+        // broken, so the connection is closed rather than left misaligned
+        const qint64 sent = rpcCopyBlobBody(blob, clientSock, blobLen);
+        if (sent != blobLen)
+        {
+            qWarning("%s: sent %lld of %lld blob bytes, closing connection",
+                     __FUNCTION__, qlonglong(sent), qlonglong(blobLen));
+            controller->TriggerDisconnect();
         }
 
         goto _exit;

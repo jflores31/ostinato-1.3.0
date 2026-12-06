@@ -66,6 +66,10 @@ Port::~Port()
     qDebug("%s", __FUNCTION__);
     while (!mStreams.isEmpty())
         delete mStreams.takeFirst();
+
+    // Removes the last capture file (QTemporaryFile deletes it on destruction)
+    delete capFile_;
+    capFile_ = NULL;
 }
 
 void Port::protoDataCopyInto(OstProto::Port *data)
