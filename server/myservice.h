@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "../common/protocol.pb.h"
 #include "../rpc/sharedprotobufmessage.h"
 
+#include <QByteArray>
 #include <QList>
 #include <QObject>
 #include <QReadWriteLock>
@@ -38,6 +39,12 @@ class MyService: public QObject, public OstProto::OstService
 public:
     MyService();
     virtual ~MyService();
+
+    // Token the clients must send in checkVersion (empty: none needed). Set
+    // once by Drone::init(), before the server listens and so before any
+    // connection thread exists; after that it is only read, from the
+    // connection threads, so it needs no lock.
+    void setRpcToken(const QByteArray &token) { rpcToken_ = token; }
 
     /* Methods provided by the service */
     virtual void getPortIdList(::google::protobuf::RpcController* controller,
@@ -196,6 +203,7 @@ private:
     QList<AbstractPort*>    portInfo;
     QList<QReadWriteLock*>  portLock;
 
+    QByteArray rpcToken_;
 };
 
 #endif

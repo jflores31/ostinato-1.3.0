@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define _PORT_GROUP_H
 
 #include "port.h"
+#include <QByteArray>
 #include <QElapsedTimer>
 #include <QHostAddress>
 #include <QTcpSocket>
@@ -56,6 +57,8 @@ private:
     QString        mUserAlias;            // user defined
 
     bool            reconnect;
+    QByteArray      authToken_;             // sent in checkVersion
+    bool            connectWhenDisconnected_ = false;
     int             reconnectAfter;     // time in milliseconds
     static const int kMinReconnectWaitTime = 2000; // ms
     static const int kMaxReconnectWaitTime = 60000; // ms
@@ -91,7 +94,15 @@ public:
         compat = kUnknown;
         rpcChannel->establish(serverName, port);
     }
-    void disconnectFromHost() { reconnect = false; rpcChannel->tearDown(); }
+    void disconnectFromHost() {
+        reconnect = false;
+        connectWhenDisconnected_ = false;
+        rpcChannel->tearDown();
+    }
+
+    // Uses 'token' from now on and connects, as soon as the channel is down
+    // if it is not yet
+    void connectWithToken(const QByteArray &token);
 
     void setConfigAtConnect(const OstProto::PortGroupContent *config);
 
@@ -175,6 +186,8 @@ public:
     void processStreamStatsList(PbRpcController *controller);
 
 signals:
+    // Drone refused the connection: it needs a token (missing or wrong)
+    void authenticationRequired(quint32 portGroupId);
     void applyFinished();
     void portGroupDataChanged(int portGroupId, int portId = 0xFFFF);
     void portListAboutToBeChanged(quint32 portGroupId);

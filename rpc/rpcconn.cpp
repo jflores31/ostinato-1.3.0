@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pbrpccommon.h"
 #include "pbrpccontroller.h"
 #include "rpcmsglimit.h"
+#include "rpctoken.h"
 
 #include <google/protobuf/message.h>
 #include <google/protobuf/descriptor.h>
@@ -195,13 +196,37 @@ void RpcConnection::sendRpcReply(
     outStream->Flush();
 
     if (pendingMethodId == 15) {
-        isCompatCheckDone = true;
+        // A refused client (the reply closes the connection) never gets
+        // past the gate, even if it sent more requests before the close
+        isCompatCheckDone = !controller->Disconnect();
         isNotifEnabled = controller->NotifEnabled();
     }
 
 _exit:
-    if (controller->Disconnect())
+    if (controller->Disconnect()) {
+        if (pendingMethodId == 15) {
+            // Why the version check refused the client: the error or the
+            // note of the reply (never the request: it holds the token)
+            QString reason;
+            if (controller->Failed())
+                reason = controller->ErrorString();
+            else {
+                const google::protobuf::FieldDescriptor *notes =
+                    response->GetDescriptor()->FindFieldByName("notes");
+                if (notes && notes->cpp_type() ==
+                        google::protobuf::FieldDescriptor::CPPTYPE_STRING
+                        && !notes->is_repeated())
+                    reason = QString::fromStdString(
+                        response->GetReflection()->GetString(*response,
+                                                              notes));
+            }
+            fprintf(stderr, "Client %s:%d refused at the version check: %s\n",
+                    qPrintable(clientSock->peerAddress().toString()),
+                    clientSock->peerPort(), qPrintable(reason));
+            fflush(stderr);
+        }
         clientSock->disconnectFromHost();
+    }
 
     delete controller;
     isPending = false;
@@ -386,7 +411,7 @@ void RpcConnection::on_clientSock_dataAvail()
                "missing = \n%s----->",
                 method, methodDesc->name().c_str(),
                 methodDesc->input_type()->name().c_str(),
-                req->DebugString().c_str(),
+                rpcRedactedDebugString(*req).c_str(),
                 req->InitializationErrorString().c_str());
         error = QString("RPC %1() missing required fields in request - %2")
                     .arg(QString::fromStdString(
@@ -405,7 +430,7 @@ void RpcConnection::on_clientSock_dataAvail()
                "req = %s\n%s---->",
                 method, methodDesc->name().c_str(),
                 methodDesc->input_type()->name().c_str(),
-                req->DebugString().c_str());
+                rpcRedactedDebugString(*req).c_str());
     }
 
     controller = new PbRpcController(req, resp);

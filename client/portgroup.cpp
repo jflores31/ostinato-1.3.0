@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "jumpurl.h"
 #include "log.h"
+#include "rpctokenstore.h"
 #include "settings.h"
 
 #include "emulproto.pb.h"
@@ -58,6 +59,9 @@ PortGroup::PortGroup(QString serverName, quint16 port)
     atConnectConfig_ = NULL;
 
     compat = kUnknown;
+
+    if (appSettings)
+        authToken_ = storedRpcToken(*appSettings, serverName, port);
 
     reconnect = false;
     reconnectAfter = kMinReconnectWaitTime;
@@ -184,7 +188,9 @@ void PortGroup::on_rpcChannel_connected()
     qDebug("requesting version check ...");
     verInfo->set_client_name("ostinato");
     verInfo->set_version(version);
-    
+    if (!authToken_.isEmpty())
+        verInfo->set_auth_token(authToken_.toStdString());
+
     PbRpcController *controller = new PbRpcController(verInfo, verCompat);
     serviceStub->checkVersion(controller, verInfo, verCompat, 
             NewCallback(this, &PortGroup::processVersionCompatibility, 
@@ -206,6 +212,17 @@ void PortGroup::processVersionCompatibility(PbRpcController *controller)
                 qPrintable(controller->ErrorString()));
         logError(id(), QString("checkVersion RPC failed: %1")
                             .arg(controller->ErrorString()));
+        goto _error_exit;
+    }
+
+    if (verCompat->result() == OstProto::VersionCompatibility::kIncompatible
+            && verCompat->auth_failed()) {
+        logError(id(), "Drone needs a token: the token sent is missing or "
+                       "wrong");
+        compat = kIncompatible;
+        reconnect = false;
+        emit portGroupDataChanged(mPortGroupId);
+        emit authenticationRequired(mPortGroupId);
         goto _error_exit;
     }
 
@@ -282,6 +299,20 @@ void PortGroup::on_rpcChannel_disconnected()
                             .arg(double(reconnectAfter)/1000.0));
         reconnectTimer->start(reconnectAfter);
     }
+
+    if (connectWhenDisconnected_) {
+        connectWhenDisconnected_ = false;
+        connectToHost();
+    }
+}
+
+void PortGroup::connectWithToken(const QByteArray &token)
+{
+    authToken_ = token;
+    if (rpcChannel->state() == QAbstractSocket::UnconnectedState)
+        connectToHost();
+    else
+        connectWhenDisconnected_ = true;
 }
 
 void PortGroup::on_rpcChannel_callTimedOut(int methodId)

@@ -15,6 +15,7 @@ Each row names the document and the Plan Maestro section 16.2 row it answers.
 | [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | steps of a release | release |
 | [ADR-0001-base.md](ADR-0001-base.md) | decision: this repository is the base | ADR |
 | [ADR-0002-stack.md](ADR-0002-stack.md) | decision: the technology stack | ADR |
+| [ADR-0003-rpc-token.md](ADR-0003-rpc-token.md) | decision: an optional shared token on the drone RPC (OST-018) | ADR |
 | [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) | status of the 17 findings and the 12 upstream corrections | findings |
 
 Documents planned for later phases: FFI_CONTRACT, CAPTURE_FORMAT_SUPPORT, IMPORT_COMPATIBILITY_REPORT, PERFORMANCE_BASELINE.

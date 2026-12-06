@@ -37,6 +37,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "device.h"
 #include "devicemanager.h"
 #include "portmanager.h"
+#include "versioncheck.h"
 
 #include <QStringList>
 #include <QThread>
@@ -796,43 +797,12 @@ void MyService::checkVersion(::google::protobuf::RpcController* controller,
     ::OstProto::VersionCompatibility* response,
     ::google::protobuf::Closure* done)
 {
-    QString myVersion(version);
-    QString clientVersion;
-    QStringList my, client;
-
     qDebug("In %s", Q_FUNC_INFO);
 
-    my = myVersion.split('.');
+    applyVersionCheck(
+        checkClientVersion(rpcToken_, QString(version), *request, response),
+        *request, static_cast<PbRpcController*>(controller));
 
-    Q_ASSERT(my.size() >= 2);
-
-    clientVersion = QString::fromStdString(request->version());
-    client = clientVersion.split('.');
-
-    qDebug("client = %s, my = %s", 
-            qPrintable(clientVersion), qPrintable(myVersion));
-    
-    if (client.size() < 2)
-        goto _invalid_version;
-
-    // Compare only major and minor numbers
-    if (client[0] == my[0] && client[1] == my[1]) {
-        response->set_result(OstProto::VersionCompatibility::kCompatible);
-        static_cast<PbRpcController*>(controller)->EnableNotif(
-            request->client_name() == "python-ostinato" ? false : true);
-    }
-    else {
-        response->set_result(OstProto::VersionCompatibility::kIncompatible);
-        response->set_notes(QString("Drone needs controller version %1.%2.x")
-                .arg(my[0], my[1]).toStdString());
-        static_cast<PbRpcController*>(controller)->TriggerDisconnect();
-    }
-
-    done->Run();
-    return;
-
-_invalid_version:
-    controller->SetFailed("invalid version information");
     done->Run();
 }
 

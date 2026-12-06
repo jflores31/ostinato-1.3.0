@@ -141,4 +141,21 @@ ost_add_test(tst_pbrpcchannel
 
 # RPC server: connection count and lastClientDisconnected() (rpc/rpcserver.cpp)
 ost_add_test(tst_rpcserver
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
     LIBS pbrpc ostproto Qt6::Network)
+
+# Optional RPC token: comparison, setting, redaction, version check (rpc/rpctoken.h, server/versioncheck.h)
+ost_add_test(tst_rpctoken
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
+    LIBS ostprotogui ostproto pbrpc Qt6::Core)
+
+# Token dialog, prompt queue and token store of the GUI (client/tokendialog.*, tokenpromptqueue.*, rpctokenstore.h)
+ost_add_test(tst_tokenprompt
+    SOURCES
+        ${PROJECT_SOURCE_DIR}/client/tokenpromptqueue.h
+        ${PROJECT_SOURCE_DIR}/client/tokenpromptqueue.cpp
+        ${PROJECT_SOURCE_DIR}/client/tokendialog.h
+        ${PROJECT_SOURCE_DIR}/client/tokendialog.cpp
+        ${PROJECT_SOURCE_DIR}/client/rpctokenstore.h
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS Qt6::Widgets)

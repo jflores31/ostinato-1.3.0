@@ -1,0 +1,260 @@
+/*
+This file is part of "Ostinato"
+
+This is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <http://www.gnu.org/licenses/>
+*/
+
+// Unit tests for the optional RPC token (rpc/rpctoken.h, server/versioncheck.h):
+// comparison, reading the setting, redaction of the token in debug dumps and
+// the version check of drone.
+
+#include "rpctoken.h"
+#include "versioncheck.h"
+#include "fileformat.pb.h"
+#include "pbrpccontroller.h"
+#include "protocol.pb.h"
+
+#include <QtTest>
+
+Q_DECLARE_METATYPE(VersionCheck)
+Q_DECLARE_METATYPE(OstProto::VersionCompatibility::Compatibility)
+
+class TestRpcToken : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void tokenMatches_data()
+    {
+        QTest::addColumn<QByteArray>("expected");
+        QTest::addColumn<QByteArray>("given");
+        QTest::addColumn<bool>("match");
+
+        QTest::newRow("equal") << QByteArray("0123456789abcdef")
+                               << QByteArray("0123456789abcdef") << true;
+        QTest::newRow("same length, different")
+            << QByteArray("0123456789abcdef") << QByteArray("0123456789abcdeg")
+            << false;
+        QTest::newRow("different length")
+            << QByteArray("0123456789abcdef") << QByteArray("0123456789abcde")
+            << false;
+        QTest::newRow("empty vs not empty")
+            << QByteArray() << QByteArray("0123456789abcdef") << false;
+        QTest::newRow("not empty vs empty")
+            << QByteArray("0123456789abcdef") << QByteArray() << false;
+        QTest::newRow("both empty") << QByteArray() << QByteArray() << true;
+        QTest::newRow("equal non ASCII")
+            << QString::fromUtf8("clave-\xc3\xb1\xc3\xa1-0123456789").toUtf8()
+            << QString::fromUtf8("clave-\xc3\xb1\xc3\xa1-0123456789").toUtf8()
+            << true;
+    }
+
+    void tokenMatches()
+    {
+        QFETCH(QByteArray, expected);
+        QFETCH(QByteArray, given);
+        QFETCH(bool, match);
+        QCOMPARE(rpcTokenMatches(expected, given), match);
+    }
+
+    void tokenFromSetting_data()
+    {
+        QTest::addColumn<QVariant>("value");
+        QTest::addColumn<bool>("ok");
+        QTest::addColumn<QByteArray>("token");
+        QTest::addColumn<QString>("problem");
+
+        QTest::newRow("invalid variant") << QVariant() << true << QByteArray()
+                                         << QString();
+        QTest::newRow("empty string") << QVariant(QString()) << true
+                                      << QByteArray() << QString();
+        QTest::newRow("15 characters")
+            << QVariant(QString("012345678901234")) << false << QByteArray()
+            << QString("too short");
+        QTest::newRow("16 characters")
+            << QVariant(QString("0123456789abcdef")) << true
+            << QByteArray("0123456789abcdef") << QString();
+        QTest::newRow("16 characters non ASCII")
+            << QVariant(QString::fromUtf8("\xc3\xb1" "123456789abcdef"))
+            << true << QString::fromUtf8("\xc3\xb1" "123456789abcdef").toUtf8()
+            << QString();
+        QTest::newRow("string list (comma)")
+            << QVariant(QStringList{"abcdefgh", "ijklmnop"}) << false
+            << QByteArray() << QString("comma");
+    }
+
+    void tokenFromSetting()
+    {
+        QFETCH(QVariant, value);
+        QFETCH(bool, ok);
+        QFETCH(QByteArray, token);
+        QFETCH(QString, problem);
+
+        QByteArray got("untouched");
+        QString why;
+        QCOMPARE(rpcTokenFromSetting(value, &got, &why), ok);
+        if (ok) {
+            QCOMPARE(got, token);
+        }
+        else {
+            QVERIFY2(why.contains(problem), qPrintable(why));
+        }
+    }
+
+    void redactedDebugString()
+    {
+        OstProto::VersionInfo info;
+        info.set_version("1.3");
+        info.set_auth_token("s3cret-token-0123");
+
+        const std::string text = rpcRedactedDebugString(info);
+        QVERIFY(text.find("s3cret") == std::string::npos);
+        QVERIFY(text.find("<redacted>") != std::string::npos);
+        QVERIFY(text.find("1.3") != std::string::npos);
+
+        // The original message is untouched
+        QCOMPARE(QString::fromStdString(info.auth_token()),
+                 QString("s3cret-token-0123"));
+    }
+
+    void redactedDebugStringWithoutToken()
+    {
+        OstProto::VersionInfo info;
+        info.set_version("1.3");
+        QCOMPARE(rpcRedactedDebugString(info), info.DebugString());
+
+        OstProto::PortId portId;
+        portId.set_id(3);
+        QCOMPARE(rpcRedactedDebugString(portId), portId.DebugString());
+    }
+
+    void versionCheck_data()
+    {
+        using C = OstProto::VersionCompatibility;
+        const QByteArray T("0123456789abcdef");
+        const QByteArray other("fedcba9876543210");
+
+        QTest::addColumn<QByteArray>("droneToken");
+        QTest::addColumn<QByteArray>("sentToken");
+        QTest::addColumn<QString>("clientVersion");
+        QTest::addColumn<VersionCheck>("outcome");
+        QTest::addColumn<C::Compatibility>("result");
+        QTest::addColumn<bool>("authFailed");
+        QTest::addColumn<QString>("notes");
+
+        const QString authNote(kRpcAuthFailedNote);
+
+        QTest::newRow("no token, none sent")
+            << QByteArray() << QByteArray() << "1.3.0" << VersionCheck::Accepted
+            << C::kCompatible << false << QString();
+        QTest::newRow("no token, any sent")
+            << QByteArray() << QByteArray("cualquier-cosa-123") << "1.3.0"
+            << VersionCheck::Accepted << C::kCompatible << false << QString();
+        QTest::newRow("token, none sent")
+            << T << QByteArray() << "1.3.0" << VersionCheck::Refused
+            << C::kIncompatible << true << authNote;
+        QTest::newRow("token, other sent")
+            << T << other << "1.3.0" << VersionCheck::Refused
+            << C::kIncompatible << true << authNote;
+        QTest::newRow("token, right sent")
+            << T << T << "1.3.0" << VersionCheck::Accepted << C::kCompatible
+            << false << QString();
+        QTest::newRow("token, right sent, old version")
+            << T << T << "0.9" << VersionCheck::Refused << C::kIncompatible
+            << false << QString("Drone needs controller version 1.3.x");
+        QTest::newRow("no token, invalid version")
+            << QByteArray() << QByteArray() << "1" << VersionCheck::Invalid
+            << C::kIncompatible << false << QString();
+        QTest::newRow("token, none sent, invalid version")
+            << T << QByteArray() << "1" << VersionCheck::Refused
+            << C::kIncompatible << true << authNote;
+    }
+
+    void versionCheck()
+    {
+        using C = OstProto::VersionCompatibility;
+        QFETCH(QByteArray, droneToken);
+        QFETCH(QByteArray, sentToken);
+        QFETCH(QString, clientVersion);
+        QFETCH(VersionCheck, outcome);
+        QFETCH(C::Compatibility, result);
+        QFETCH(bool, authFailed);
+        QFETCH(QString, notes);
+
+        OstProto::VersionInfo request;
+        request.set_version(clientVersion.toStdString());
+        if (!sentToken.isEmpty())
+            request.set_auth_token(sentToken.toStdString());
+
+        C reply;
+        QCOMPARE(checkClientVersion(droneToken, "1.3.0", request, &reply),
+                 outcome);
+        if (outcome == VersionCheck::Invalid) {
+            // The reply is not touched
+            QVERIFY(!reply.has_result());
+            QVERIFY(!reply.has_notes());
+            return;
+        }
+        QCOMPARE(reply.result(), result);
+        QCOMPARE(reply.auth_failed(), authFailed);
+        QCOMPARE(QString::fromStdString(reply.notes()), notes);
+    }
+
+    void applyVersionCheck_data()
+    {
+        QTest::addColumn<VersionCheck>("outcome");
+        QTest::addColumn<QString>("clientName");
+        QTest::addColumn<bool>("notif");
+        QTest::addColumn<bool>("disconnect");
+        QTest::addColumn<bool>("failed");
+
+        QTest::newRow("accepted, ostinato")
+            << VersionCheck::Accepted << "ostinato" << true << false << false;
+        QTest::newRow("accepted, python-ostinato")
+            << VersionCheck::Accepted << "python-ostinato" << false << false
+            << false;
+        QTest::newRow("refused")
+            << VersionCheck::Refused << "ostinato" << true << true << false;
+        QTest::newRow("invalid")
+            << VersionCheck::Invalid << "ostinato" << true << true << true;
+    }
+
+    void applyVersionCheck()
+    {
+        QFETCH(VersionCheck, outcome);
+        QFETCH(QString, clientName);
+        QFETCH(bool, notif);
+        QFETCH(bool, disconnect);
+        QFETCH(bool, failed);
+
+        PbRpcController controller(new OstProto::VersionInfo,
+                                   new OstProto::VersionCompatibility);
+        OstProto::VersionInfo request;
+        request.set_client_name(clientName.toStdString());
+
+        ::applyVersionCheck(outcome, request, &controller);
+        QCOMPARE(controller.NotifEnabled(), notif);
+        QCOMPARE(controller.Disconnect(), disconnect);
+        QCOMPARE(controller.Failed(), failed);
+    }
+
+    void sessionHasNoTokenField()
+    {
+        QVERIFY(OstProto::PortGroupContent::descriptor()->FindFieldByName(
+                    "auth_token") == nullptr);
+    }
+};
+
+QTEST_GUILESS_MAIN(TestRpcToken)
+#include "tst_rpctoken.moc"

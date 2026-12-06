@@ -27,9 +27,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portgrouplist.h"
 #include "portwidget.h"
 #include "richtexticon.h"
+#include "rpctokenstore.h"
 #include "settings.h"
 #include "statuscolor.h"
 #include "streamswidget.h"
+#include "tokendialog.h"
 
 #include <QImage>
 #include <QInputDialog>
@@ -108,6 +110,12 @@ PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
 
     connect(plm->getPortModel(), SIGNAL(modelReset()), 
         SLOT(when_portModel_reset()));
+
+    // Queued, so one token dialog never opens inside another
+    connect(plm, &PortGroupList::authenticationRequired,
+            &tokenPrompts_, &TokenPromptQueue::request);
+    connect(&tokenPrompts_, &TokenPromptQueue::promptNeeded,
+            this, &PortsWindow::showTokenPrompt, Qt::QueuedConnection);
 
     connect(actionPort_Configuration, SIGNAL(triggered()),
         SLOT(when_actionPort_Configuration_triggered()));
@@ -659,6 +667,38 @@ void PortsWindow::on_actionDisconnect_Port_Group_triggered()
 
     if (current.isValid())
         plm->portGroup(current).disconnectFromHost();
+}
+
+void PortsWindow::showTokenPrompt(quint32 portGroupId)
+{
+    int index = plm->indexOfPortGroup(portGroupId);
+    if (index < 0) {
+        tokenPrompts_.finished();
+        return;
+    }
+
+    const PortGroup &pg = plm->portGroupByIndex(index);
+    const QString host = pg.serverName();
+    const quint16 port = pg.serverPort();
+
+    TokenDialog dialog(pg.serverFullName(), this);
+    const bool accepted = dialog.exec() == QDialog::Accepted;
+    const QByteArray token = dialog.token();
+    const bool remember = dialog.remember();
+
+    // The port group may have been deleted while the dialog was open
+    index = plm->indexOfPortGroup(portGroupId);
+    if (accepted && index >= 0) {
+        if (appSettings) {
+            if (remember)
+                storeRpcToken(*appSettings, host, port, token);
+            else
+                removeRpcToken(*appSettings, host, port);  // not a wrong one
+        }
+        plm->portGroupByIndex(index).connectWithToken(token);
+    }
+
+    tokenPrompts_.finished();
 }
 
 void PortsWindow::on_actionExclusive_Control_triggered(bool checked)

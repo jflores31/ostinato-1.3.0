@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "params.h"
 #include "rpclisten.h"
 #include "rpcserver.h"
+#include "rpctoken.h"
 #include "settings.h"
 #include "../common/updater.h"
 
@@ -77,6 +78,21 @@ bool Drone::init()
                 cmdLineAddr.isEmpty() ? "RpcServer/Address" : "-a");
         fflush(stderr);
         return false;
+    }
+
+    QByteArray token;
+    QString problem;
+    if (!rpcTokenFromSetting(appSettings->value(kRpcServerToken), &token,
+                             &problem)) {
+        // Never prints the token itself
+        fprintf(stderr, "RpcServer/Token %s\n", qPrintable(problem));
+        fflush(stderr);
+        return false;
+    }
+    if (!token.isEmpty()) {
+        service->setRpcToken(token);
+        fprintf(stderr, "Clients must send the token set in RpcServer/Token\n");
+        fflush(stderr);
     }
 
     if (!rpcServer->registerService(service, address, appParams.servicePortNumber()))

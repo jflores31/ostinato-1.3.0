@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pbrpcchannel.h"
 #include "pbqtio.h"
 #include "rpcmsglimit.h"
+#include "rpctoken.h"
 
 #include <QtGlobal>
 #include <qendian.h>
@@ -201,7 +202,7 @@ void PbRpcChannel::CallMethod(
                 "queued method = %d:%s\n"
                 "queued message = \n%s\n---->", 
                 pendingMethodId, method->index(), method->name().c_str(),
-                req->DebugString().c_str());
+                rpcRedactedDebugString(*req).c_str());
 
         call.method = method;
         call.controller = controller;
@@ -219,7 +220,7 @@ void PbRpcChannel::CallMethod(
     {
         qWarning("RpcChannel: missing required fields in request <----");
         qDebug("req = %s\n%s", method->input_type()->name().c_str(),
-                req->DebugString().c_str());
+                rpcRedactedDebugString(*req).c_str());
         qDebug("error = \n%s\n--->", req->InitializationErrorString().c_str());
 
         controller->SetFailed("Required fields missing");
@@ -248,7 +249,7 @@ void PbRpcChannel::CallMethod(
         qDebug("method = %d:%s\n req = %s\n%s\n---->",
                 method->index(), method->name().c_str(),
                 method->input_type()->name().c_str(),
-                req->DebugString().c_str());
+                rpcRedactedDebugString(*req).c_str());
     }
 
     mpSocket->write(msg, PB_HDR_SIZE);
@@ -463,7 +464,7 @@ void PbRpcChannel::finishCall()
                "req = %s\n%s\n---->",
                 call.method->index(), call.method->name().c_str(),
                 call.method->input_type()->name().c_str(),
-                call.request->DebugString().c_str());
+                rpcRedactedDebugString(*call.request).c_str());
         CallMethod(call.method, call.controller, call.request, call.response,
                 call.done);
     }

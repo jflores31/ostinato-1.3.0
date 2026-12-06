@@ -21,7 +21,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // be initialized. The server listens on 127.0.0.1 and the clients are
 // QTcpSocket created by the test (no real traffic).
 
+#include "pbrpcchannel.h"
+#include "pbrpccontroller.h"
 #include "rpcserver.h"
+#include "rpctoken.h"
+#include "versioncheck.h"
 #include "protocol.pb.h"
 
 #include <QHostAddress>
@@ -37,6 +41,34 @@ namespace {
 // implemented"); the tests never get to call one
 class EmptyService : public OstProto::OstService
 {
+};
+
+// checkVersion() applies the version check of drone (checkClientVersion()) with
+// a token, as MyService does; the other methods keep their default
+// implementation
+class VersionCheckService : public OstProto::OstService
+{
+public:
+    void checkVersion(::google::protobuf::RpcController *controller,
+                      const ::OstProto::VersionInfo *request,
+                      ::OstProto::VersionCompatibility *response,
+                      ::google::protobuf::Closure *done) override
+    {
+        applyVersionCheck(checkClientVersion(token, "1.3.0", *request,
+                                             response),
+                          *request, static_cast<PbRpcController*>(controller));
+        done->Run();
+    }
+
+    QByteArray token;
+};
+
+// Counts the runs of the closure of a call
+class CountClosure : public ::google::protobuf::Closure
+{
+public:
+    void Run() override { runs++; }
+    int runs{0};
 };
 
 // incomingConnection() made public to feed it an invalid descriptor
@@ -143,7 +175,123 @@ private slots:
         QCOMPARE(server_->connectionCount(), 0);
     }
 
+    // The token of drone: a client without it is refused and disconnected
+    void authFailureClosesConnection()
+    {
+        VersionCheckService tokenService;
+        tokenService.token = "0123456789abcdef";
+        TestRpcServer server;
+        QVERIFY(server.registerService(&tokenService, QHostAddress::LocalHost,
+                                       0));
+
+        PbRpcChannel channel("127.0.0.1", server.serverPort(),
+                             OstProto::Notification::default_instance());
+        QSignalSpy disconnected(&channel, &PbRpcChannel::disconnected);
+        channel.establish();
+        QTRY_COMPARE_WITH_TIMEOUT(channel.state(),
+                                  QAbstractSocket::ConnectedState, 5000);
+
+        OstProto::OstService::Stub stub(&channel);
+        PbRpcController ctl(versionRequest("1.3.0", QByteArray()),
+                            new OstProto::VersionCompatibility);
+        CountClosure done;
+        stub.checkVersion(&ctl, static_cast<OstProto::VersionInfo*>(
+                              ctl.request()),
+                          static_cast<OstProto::VersionCompatibility*>(
+                              ctl.response()), &done);
+
+        QTRY_COMPARE_WITH_TIMEOUT(done.runs, 1, 2000);
+        QVERIFY(!ctl.Failed());
+        auto *reply = static_cast<OstProto::VersionCompatibility*>(
+                          ctl.response());
+        QCOMPARE(reply->result(),
+                 OstProto::VersionCompatibility::kIncompatible);
+        QVERIFY(reply->auth_failed());
+        QTRY_COMPARE_WITH_TIMEOUT(channel.state(),
+                                  QAbstractSocket::UnconnectedState, 2000);
+        QVERIFY(disconnected.count() >= 1);
+    }
+
+    void rightTokenKeepsConnection()
+    {
+        VersionCheckService tokenService;
+        tokenService.token = "0123456789abcdef";
+        TestRpcServer server;
+        QVERIFY(server.registerService(&tokenService, QHostAddress::LocalHost,
+                                       0));
+
+        PbRpcChannel channel("127.0.0.1", server.serverPort(),
+                             OstProto::Notification::default_instance());
+        channel.establish();
+        QTRY_COMPARE_WITH_TIMEOUT(channel.state(),
+                                  QAbstractSocket::ConnectedState, 5000);
+
+        OstProto::OstService::Stub stub(&channel);
+        PbRpcController ctl(versionRequest("1.3.0", "0123456789abcdef"),
+                            new OstProto::VersionCompatibility);
+        CountClosure done;
+        stub.checkVersion(&ctl, static_cast<OstProto::VersionInfo*>(
+                              ctl.request()),
+                          static_cast<OstProto::VersionCompatibility*>(
+                              ctl.response()), &done);
+        QTRY_COMPARE_WITH_TIMEOUT(done.runs, 1, 2000);
+        QVERIFY(!ctl.Failed());
+        auto *reply = static_cast<OstProto::VersionCompatibility*>(
+                          ctl.response());
+        QCOMPARE(reply->result(), OstProto::VersionCompatibility::kCompatible);
+        QVERIFY(!reply->auth_failed());
+
+        // A second call gets an answer (an error: the method is not
+        // implemented), so it went through the gate, and the channel is
+        // still connected
+        PbRpcController ctl2(new OstProto::Void,
+                             new OstProto::PortIdList);
+        CountClosure done2;
+        stub.getPortIdList(&ctl2, static_cast<OstProto::Void*>(ctl2.request()),
+                           static_cast<OstProto::PortIdList*>(ctl2.response()),
+                           &done2);
+        QTRY_COMPARE_WITH_TIMEOUT(done2.runs, 1, 2000);
+        QCOMPARE(channel.state(), QAbstractSocket::ConnectedState);
+    }
+
+    void invalidVersionClosesConnection()
+    {
+        VersionCheckService plainService;
+        TestRpcServer server;
+        QVERIFY(server.registerService(&plainService, QHostAddress::LocalHost,
+                                       0));
+
+        PbRpcChannel channel("127.0.0.1", server.serverPort(),
+                             OstProto::Notification::default_instance());
+        channel.establish();
+        QTRY_COMPARE_WITH_TIMEOUT(channel.state(),
+                                  QAbstractSocket::ConnectedState, 5000);
+
+        OstProto::OstService::Stub stub(&channel);
+        PbRpcController ctl(versionRequest("1", QByteArray()),
+                            new OstProto::VersionCompatibility);
+        CountClosure done;
+        stub.checkVersion(&ctl, static_cast<OstProto::VersionInfo*>(
+                              ctl.request()),
+                          static_cast<OstProto::VersionCompatibility*>(
+                              ctl.response()), &done);
+        QTRY_COMPARE_WITH_TIMEOUT(done.runs, 1, 2000);
+        QVERIFY(ctl.Failed());
+        QTRY_COMPARE_WITH_TIMEOUT(channel.state(),
+                                  QAbstractSocket::UnconnectedState, 2000);
+    }
+
 private:
+    static OstProto::VersionInfo *versionRequest(const char *version,
+                                                 const QByteArray &token)
+    {
+        auto *req = new OstProto::VersionInfo;
+        req->set_version(version);
+        if (!token.isEmpty())
+            req->set_auth_token(token.toStdString());
+        return req;
+    }
+
     QTcpSocket *connectClient()
     {
         auto *s = new QTcpSocket;

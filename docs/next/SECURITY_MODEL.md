@@ -23,9 +23,9 @@ Actors: the local user, a peer on the same network, an author of a file the user
 
 | Surface | Where | What is there now | Phase |
 |---|---|---|---|
-| RPC listener on TCP 7878 | `server/rpclisten.h:28-50`, `server/drone.cpp:62-85`, `rpc/rpcserver.cpp:45` | no authentication, no TLS; address from `-a` or `RpcServer/Address`, default all interfaces only for a drone started by hand; an invalid address makes the start fail | Phase 4 (AUT-007, SEC-001 to SEC-006) |
-| RPC message size | `rpc/rpcmsglimit.h:31-46`, `rpc/rpcconn.cpp:289-303` | server limit 64 MiB, 64 KiB before `checkVersion`; only `checkVersion` is accepted before the version check (`rpc/rpcconn.cpp:328-335`) | done in OST-005b (`4dec910`) |
-| RPC client reading | `rpc/pbrpcchannel.cpp:267-317` (header checks: type, length, unexpected messages), `:466-536` (reading loop), `:81-94` and `:568-584` (call timeout), `:184-196` (queue limit), `:174-182` (call while not connected), `client/portgroup.cpp:73-81` | a response, error or notification that declares more than 64 MiB is rejected when its header arrives, and so is a response, error or binary blob nobody is waiting for (or for another method) and a message of an unknown type, which cut the connection; a binary blob has no limit because it goes to a file, not to memory; a call that makes no progress (no byte sent or received) for `RpcClient/CallTimeout` ms (30 s) drops the connection and the GUI reconnects; at most 1000 calls wait in the queue; a call made while not connected fails at once. The client reads straight from the socket (`:466-536`): a header split across reads, and a body that arrives in pieces, are put together before they are used, so the stream cannot desynchronize; a body that is not valid protobuf fails the call (response) or is dropped with a warning (notification) | done in OST-016 and OST-016b |
+| RPC listener on TCP 7878 | `server/rpclisten.h:28-50`, `server/drone.cpp:63-81`, `:98`, `rpc/rpcserver.cpp:45` | no TLS; address from `-a` or `RpcServer/Address`, default all interfaces only for a drone started by hand; an invalid address makes the start fail. Optional token: with `RpcServer/Token` in `drone.ini` (at least 16 characters; `server/drone.cpp:82-96`) only the clients that send it in `checkVersion` get past the version check (`server/versioncheck.h:40-72`, applied at `server/versioncheck.h:75-90`, compared in constant time at `rpc/rpctoken.h:49-62`); the others get `auth_failed` and the connection is closed (`rpc/rpcconn.cpp:206-229`). The token travels in clear text and no log shows it (`rpc/rpctoken.h:96-113`). Without the key nothing is checked | token: done in OST-018; TLS and the rest: Phase 4 (AUT-007, SEC-001 to SEC-006) |
+| RPC message size | `rpc/rpcmsglimit.h:31-46`, `rpc/rpcconn.cpp:318-333` | server limit 64 MiB, 64 KiB before `checkVersion`; only `checkVersion` is accepted before the version check (`rpc/rpcconn.cpp:357-363`) | done in OST-005b (`4dec910`) |
+| RPC client reading | `rpc/pbrpcchannel.cpp:268-318` (header checks: type, length, unexpected messages), `:467-537` (reading loop), `:82-95` and `:569-585` (call timeout), `:185-197` (queue limit), `:175-183` (call while not connected), `client/portgroup.cpp:77-85` | a response, error or notification that declares more than 64 MiB is rejected when its header arrives, and so is a response, error or binary blob nobody is waiting for (or for another method) and a message of an unknown type, which cut the connection; a binary blob has no limit because it goes to a file, not to memory; a call that makes no progress (no byte sent or received) for `RpcClient/CallTimeout` ms (30 s) drops the connection and the GUI reconnects; at most 1000 calls wait in the queue; a call made while not connected fails at once. The client reads straight from the socket (`:467-537`): a header split across reads, and a body that arrives in pieces, are put together before they are used, so the stream cannot desynchronize; a body that is not valid protobuf fails the call (response) or is dropped with a warning (notification) | done in OST-016 and OST-016b |
 | Local drone started by the GUI | `client/mainwindow.cpp:78-104` | `localServer_->start(serverApp, {"-a", "127.0.0.1"})`: it listens only on loopback, whatever `drone.ini` says | done in OST-015 |
 | Native files | `common/nativefileformat.cpp:94` | `buf.resize(file.size())` without a cap | Phase 2 (proposed) |
 | PCAP import | `common/pcapfileformat.cpp` | checks added in OST-002 (`6be5dab`); see F-01 to F-06 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) | Phase 2 |
@@ -42,8 +42,8 @@ IDs and names are those of the Plan Maestro section 27 **[documented]**; "today"
 
 | Control | Plan ID | Today | Arrives |
 |---|---|---|---|
-| Permissions and roles (viewer, operator, admin) | AUT-007 RBAC/TLS | none: any client that connects can do everything **[observed]** `server/myservice.cpp` has no check | Phase 4 |
-| TLS | AUT-007 RBAC/TLS | none: the RPC is plain TCP **[observed]** `rpc/pbrpcchannel.cpp:77` | Phase 4 |
+| Permissions and roles (viewer, operator, admin) | AUT-007 RBAC/TLS | only the optional token (OST-018): a client that sends it can do everything, one that does not gets nothing past `checkVersion`; no roles **[observed]** `server/myservice.cpp:795-807`, `rpc/rpcconn.cpp:357-363` | roles: Phase 4 |
+| TLS | AUT-007 RBAC/TLS | none: the RPC is plain TCP **[observed]** `rpc/pbrpcchannel.cpp:44` (a `QTcpSocket`, no TLS); the token of OST-018 is sent in clear text | Phase 4 |
 | Rate limit | SEC-001 Rate guard | none | Phase 4 |
 | Allowlist of interfaces | no ID in the Plan list (SEC-002 is a target allowlist) | partial: `PortList/Include` and `PortList/Exclude` **[observed]** `server/portmanager.cpp:249-251`; no allowlist of destinations | Phase 4 |
 | Audit log | SEC-005 Audit trail | none | Phase 4 |
@@ -52,16 +52,16 @@ IDs and names are those of the Plan Maestro section 27 **[documented]**; "today"
 
 ## How drone chooses its address
 
-`Drone::init` takes the address from `-a` if it is given, otherwise from `RpcServer/Address` (`server/drone.cpp:64-65`, key at `server/settings.h:37`); `rpcListenAddress` decides (`server/rpclisten.h:28-50`). **[observed]**
+`Drone::init` takes the address from `-a` if it is given, otherwise from `RpcServer/Address` (`server/drone.cpp:65-66`, key at `server/settings.h:37`); `rpcListenAddress` decides (`server/rpclisten.h:28-50`). **[observed]**
 
 - The `-a` value wins over `drone.ini`, and an invalid `-a` does not fall back to the file (`server/rpclisten.h:31`).
 - If the chosen text is empty, drone listens on `QHostAddress::Any` (all interfaces): this is what a drone started by hand does, without `-a` and without the key (`server/rpclisten.h:33-36`).
 - `localhost`, in any case, is `127.0.0.1` (`QHostAddress::LocalHost`); no name is resolved (`server/rpclisten.h:38-42`).
 - Anything else is parsed by `QHostAddress::setAddress`, which reads IPv4 and IPv6 literals only (`server/rpclisten.h:44-48`). **[documented]** Qt. Any other text, a host name included, is invalid.
-- An invalid address makes drone write `Invalid listen address <text> given by -a` (or `RpcServer/Address`) on stderr, with `fprintf` because without `-d` Qt messages are dropped, and exit with code 1; it never listens on Any (`server/drone.cpp:72-79`). **[observed]** Tested for the parts in `tests/tst_droneparams.cpp` (`listenAddress`).
+- An invalid address makes drone write `Invalid listen address <text> given by -a` (or `RpcServer/Address`) on stderr, with `fprintf` because without `-d` Qt messages are dropped, and exit with code 1; it never listens on Any (`server/drone.cpp:73-80`). **[observed]** Tested for the parts in `tests/tst_droneparams.cpp` (`listenAddress`).
 - A valid address that is not one of the machine makes `listen` fail and drone exit with 1; the reason is only logged with `-d` (`rpc/rpcserver.cpp:47-49`). **[observed]**
 
-Command-line options are `-a <address>`, `-d`, `-h`, `-p <port-number>` and `-v` (`server/params.cpp:48-53`; usage text at `:65`). The default port is set at `server/params.cpp:33`; the client default is `client/portgroup.h:38`. **[observed]** The GUI starts its own drone with `-a 127.0.0.1` (`client/mainwindow.cpp:104`), so that drone ignores `RpcServer/Address`. **[observed]**
+Command-line options are `-a <address>`, `-d`, `-h`, `-p <port-number>` and `-v` (`server/params.cpp:48-53`; usage text at `:65`). The default port is set at `server/params.cpp:33`; the client default is `client/portgroup.h:39`. **[observed]** The GUI starts its own drone with `-a 127.0.0.1` (`client/mainwindow.cpp:104`), so that drone ignores `RpcServer/Address`. **[observed]**
 
 ## Operations guide
 
@@ -82,8 +82,8 @@ Where the file lives (`server/drone_main.cpp:106-118`): if `drone.ini` exists ne
 
 | Key | Use | Evidence |
 |---|---|---|
-| `Internal/RxStatsFilter` | BPF filter of the statistics receiver, compiled at start | `server/pcaprxstats.cpp:85-87`, :121; key at `server/settings.h:48` |
-| `RpcServer/StopTransmitOnLastDisconnect` | `true` stops the transmission of all ports when the last RPC connection closes; off by default (first piece of SEC-006) | `server/drone.cpp:91-100`, :115-126; `rpc/rpcserver.cpp:85-99`; key at `server/settings.h:38-39` |
+| `Internal/RxStatsFilter` | BPF filter of the statistics receiver, compiled at start | `server/pcaprxstats.cpp:85-87`, :121; key at `server/settings.h:49` |
+| `RpcServer/StopTransmitOnLastDisconnect` | `true` stops the transmission of all ports when the last RPC connection closes; off by default (first piece of SEC-006) | `server/drone.cpp:107-115`, :131-142; `rpc/rpcserver.cpp:85-99`; key at `server/settings.h:38-39` |
 | `RateAccuracy` | TX timing mode | `server/portmanager.cpp:234` |
 | `PortList/Include`, `PortList/Exclude` | which interfaces drone uses | `server/portmanager.cpp:249-251` |
 
