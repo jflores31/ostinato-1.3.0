@@ -336,7 +336,15 @@ bool PbRpcChannel::receiveBlobBody()
         if (chunk.isEmpty())
             return false;
 
-        blob->write(chunk);
+        // A write that fails fails the call, once; the rest of the blob is
+        // still read, so that the next message starts where it should
+        if (!static_cast<PbRpcController*>(controller)->Failed()
+                && blob->write(chunk) != chunk.size())
+        {
+            static_cast<PbRpcController*>(controller)->SetFailed(
+                QString("Failed to write the data received from drone: %1")
+                    .arg(blob->errorString()));
+        }
         cumLen += quint64(chunk.size());
         //qDebug("%s: bin blob rcvd %d/%llu/%u", Q_FUNC_INFO, chunk.size(), cumLen, len);
     }

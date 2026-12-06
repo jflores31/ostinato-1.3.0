@@ -30,6 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portwidget.h"
 #include "richtexticon.h"
 #include "rpctokenstore.h"
+#include "sessioncheck.h"
 #include "settings.h"
 #include "statuscolor.h"
 #include "streamswidget.h"
@@ -210,11 +211,17 @@ int PortsWindow::reservedPortCount()
     return count;
 }
 
-//! Always return true
+//! Returns false, with the reason in 'error', if the session has a port group
+//! with no server port or one outside 1..65535; nothing is changed then
 bool PortsWindow::openSession(
         const OstProto::SessionContent *session,
-        QString & /*error*/)
+        QString &error)
 {
+    if (!sessionPortGroupsValid(*session, &error)) {
+        error += ". The session was not opened.";
+        return false;
+    }
+
     QProgressDialog progress("Opening Session", NULL,
                              0, session->port_groups_size(), mainWindow);
     progress.show();
@@ -588,8 +595,7 @@ void PortsWindow::on_pbApply_clicked()
 
     // FIXME(HI): shd this be a signal?
     //portGroup.when_configApply(port);
-    // FIXME(MED): mixing port id and index!!!
-    plm->portGroup(curPortGroup).when_configApply(plm->port(curPort).id());
+    plm->portGroup(curPortGroup).when_configApply(curPort.row());
 
 _exit:
     return;

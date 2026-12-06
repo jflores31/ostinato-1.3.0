@@ -175,3 +175,8 @@ ost_add_test(tst_portlistfilter
 ost_add_test(tst_portviewactions
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS Qt6::Network Qt6::Gui)
+
+# Validation of the port groups of a session before opening it (client/sessioncheck.h)
+ost_add_test(tst_sessioncheck
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS ostprotogui ostproto)

@@ -586,7 +586,8 @@ bool MainWindow::openSession(QString fileName, QString &error)
     // XXX: user can't cancel operation from here on!
     progress.close();
 
-    portsWindow->openSession(&session, error);
+    if (!portsWindow->openSession(&session, error))
+        goto _fail;
 
 _user_opt_cancel:
     ret = true;

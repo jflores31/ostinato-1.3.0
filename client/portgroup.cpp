@@ -292,6 +292,9 @@ void PortGroup::on_rpcChannel_disconnected()
 
     isGetStatsPending_ = false;
 
+    // The done of the calls cut by the disconnection do not run
+    viewCapturePending_.clear();
+
     if (reconnect)
     {
         qDebug("starting reconnect timer for %d ms ...", reconnectAfter);
@@ -1592,6 +1595,20 @@ _exit:
     delete controller;
 }
 
+// The id drone knows a port by, from its position in mPorts (which is what
+// the port statistics model and the port list give)
+bool PortGroup::portIdAt(uint portIndex, quint32 *portId) const
+{
+    if (portIndex >= uint(mPorts.size())) {
+        qWarning("PortGroup %u: no port at position %u (of %d): discarded",
+                 mPortGroupId, portIndex, int(mPorts.size()));
+        return false;
+    }
+
+    *portId = mPorts.at(int(portIndex))->id();
+    return true;
+}
+
 void PortGroup::startTx(QList<uint> *portList)
 {
     qDebug("In %s", __FUNCTION__);
@@ -1609,8 +1626,11 @@ void PortGroup::startTx(QList<uint> *portList)
 
         for (int i = 0; i < portList->size(); i++)
         {
+            quint32 pid;
+            if (!portIdAt(portList->at(i), &pid))
+                continue;
             OstProto::PortId *portId = portIdList->add_port_id();
-            portId->set_id(portList->at(i));
+            portId->set_id(pid);
         }
 
         serviceStub->startTransmit(controller, portIdList, ack,
@@ -1657,8 +1677,11 @@ void PortGroup::stopTx(QList<uint> *portList)
 
         for (int i = 0; i < portList->size(); i++)
         {
+            quint32 pid;
+            if (!portIdAt(portList->at(i), &pid))
+                continue;
             OstProto::PortId *portId = portIdList->add_port_id();
-            portId->set_id(portList->at(i));
+            portId->set_id(pid);
         }
 
         serviceStub->stopTransmit(controller, portIdList, ack,
@@ -1705,8 +1728,11 @@ void PortGroup::startCapture(QList<uint> *portList)
 
         for (int i = 0; i < portList->size(); i++)
         {
+            quint32 pid;
+            if (!portIdAt(portList->at(i), &pid))
+                continue;
             OstProto::PortId *portId = portIdList->add_port_id();
-            portId->set_id(portList->at(i));
+            portId->set_id(pid);
         }
 
         serviceStub->startCapture(controller, portIdList, ack,
@@ -1751,8 +1777,11 @@ void PortGroup::stopCapture(QList<uint> *portList)
 
         for (int i = 0; i < portList->size(); i++)
         {
+            quint32 pid;
+            if (!portIdAt(portList->at(i), &pid))
+                continue;
             OstProto::PortId *portId = portIdList->add_port_id();
-            portId->set_id(portList->at(i));
+            portId->set_id(pid);
         }
 
         serviceStub->stopCapture(controller, portIdList, ack,
@@ -1793,16 +1822,34 @@ void PortGroup::viewCapture(QList<uint> *portList)
 
     for (int i = 0; i < portList->size(); i++)
     {
+        quint32 pid;
+        if (!portIdAt(portList->at(i), &pid))
+            continue;
+
+        // getCaptureFile() deletes the file of the previous capture: not
+        // while a call is still going to write to it
+        if (viewCapturePending_.contains(pid)) {
+            logWarn(id(), pid,
+                    "View Capture is still in progress for this port");
+            continue;
+        }
+
+        QFile *capFile = mPorts.at(portList->at(i))->getCaptureFile();
+        if (!capFile->open(QIODevice::ReadWrite|QIODevice::Truncate)) {
+            logError(id(), pid,
+                    QString("Failed to open the capture file %1: %2")
+                        .arg(capFile->fileName(), capFile->errorString()));
+            continue;
+        }
+        qDebug("Temp CapFile = %s", qPrintable(capFile->fileName()));
+
         OstProto::PortId *portId = new OstProto::PortId;
         OstProto::CaptureBuffer *buf = new OstProto::CaptureBuffer;
         PbRpcController *controller = new PbRpcController(portId, buf);
-        QFile *capFile = mPorts[portList->at(i)]->getCaptureFile();
 
-        portId->set_id(portList->at(i));
-
-        static_cast<void>(capFile->open(QIODevice::ReadWrite|QIODevice::Truncate));
-        qDebug("Temp CapFile = %s", qPrintable(capFile->fileName()));
+        portId->set_id(pid);
         controller->setBinaryBlob(capFile);
+        viewCapturePending_.insert(pid);
 
         serviceStub->getCaptureBuffer(controller, portId, buf,
             NewCallback(this, &PortGroup::processViewCaptureAck, controller));
@@ -1822,15 +1869,25 @@ void PortGroup::processViewCaptureAck(PbRpcController *controller)
 
     qDebug("In %s", __FUNCTION__);
 
+    viewCapturePending_.remove(portId->id());
+
     if (controller->Failed())
     {
         qDebug("%s: rpc failed(%s)", __FUNCTION__,
                 qPrintable(controller->ErrorString()));
         logError(id(), portId->id(), controller->ErrorString());
+        capFile->close();
         goto _exit;
     }
 
-    capFile->flush();
+    if (!capFile->flush())
+    {
+        logError(id(), portId->id(),
+                QString("Failed to write the capture file %1: %2")
+                    .arg(capFile->fileName(), capFile->errorString()));
+        capFile->close();
+        goto _exit;
+    }
     capFile->close();
 
     if (!QFile::exists(viewer))
@@ -1868,8 +1925,11 @@ void PortGroup::resolveDeviceNeighbors(QList<uint> *portList)
 
         for (int i = 0; i < portList->size(); i++)
         {
+            quint32 pid;
+            if (!portIdAt(portList->at(i), &pid))
+                continue;
             OstProto::PortId *portId = portIdList->add_port_id();
-            portId->set_id(portList->at(i));
+            portId->set_id(pid);
         }
 
         serviceStub->resolveDeviceNeighbors(controller, portIdList, ack,
@@ -1916,8 +1976,11 @@ void PortGroup::clearDeviceNeighbors(QList<uint> *portList)
 
         for (int i = 0; i < portList->size(); i++)
         {
+            quint32 pid;
+            if (!portIdAt(portList->at(i), &pid))
+                continue;
             OstProto::PortId *portId = portIdList->add_port_id();
-            portId->set_id(portList->at(i));
+            portId->set_id(pid);
         }
 
         serviceStub->clearDeviceNeighbors(controller, portIdList, ack,
@@ -2014,8 +2077,11 @@ void PortGroup::clearPortStats(QList<uint> *portList)
         {
             for (int i = 0; i < portList->size(); i++)
             {
+                quint32 pid;
+                if (!portIdAt(portList->at(i), &pid))
+                    continue;
                 OstProto::PortId *portId = portIdList->add_port_id();
-                portId->set_id(portList->at(i));
+                portId->set_id(pid);
             }
         }
 
@@ -2063,9 +2129,12 @@ bool PortGroup::clearStreamStats(QList<uint> *portList)
     if (portList == NULL)
         guidList->mutable_port_id_list()->CopyFrom(*portIdList_);
     else
-        for (int i = 0; i < portList->size(); i++)
-            guidList->mutable_port_id_list()->add_port_id()
-                ->set_id(portList->at(i));
+        for (int i = 0; i < portList->size(); i++) {
+            quint32 pid;
+            if (!portIdAt(portList->at(i), &pid))
+                continue;
+            guidList->mutable_port_id_list()->add_port_id()->set_id(pid);
+        }
 
     serviceStub->clearStreamStats(controller, guidList, ack,
             NewCallback(this, &PortGroup::processClearStreamStatsAck,
@@ -2107,10 +2176,12 @@ bool PortGroup::getStreamStats(QList<uint> *portList)
         guidList->mutable_port_id_list()->CopyFrom(*portIdList_);
     else
         for (int i = 0; i < portList->size(); i++) {
-            guidList->mutable_port_id_list()->add_port_id()
-                ->set_id(portList->at(i));
-            if (mPorts.at(i)->isTransmitting())
-                logWarn(id(), i, "Port is still transmitting - stream stats may be unavailable or incomplete");
+            quint32 pid;
+            if (!portIdAt(portList->at(i), &pid))
+                continue;
+            guidList->mutable_port_id_list()->add_port_id()->set_id(pid);
+            if (mPorts.at(portList->at(i))->isTransmitting())
+                logWarn(id(), pid, "Port is still transmitting - stream stats may be unavailable or incomplete");
         }
 
     serviceStub->getStreamStats(controller, guidList, statsList,

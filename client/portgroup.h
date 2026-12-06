@@ -24,6 +24,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QHostAddress>
+#include <QSet>
 #include <QTcpSocket>
 
 #include "../common/protocol.pb.h"
@@ -65,6 +66,7 @@ private:
     PbRpcChannel    *rpcChannel;
     PbRpcController *statsController;
     bool            isGetStatsPending_;
+    QSet<quint32>   viewCapturePending_; // ids of the ports with a View Capture
     QElapsedTimer   applyTimer_;
 
     OstProto::OstService::Stub *serviceStub;
@@ -163,6 +165,8 @@ public:
     void processDeviceGroupConfigList(
             int portIndex,
             PbRpcController *controller);
+
+    bool portIdAt(uint portIndex, quint32 *portId) const;
 
     void startTx(QList<uint> *portList = NULL);
     void processStartTxAck(PbRpcController *controller);

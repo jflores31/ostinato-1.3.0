@@ -187,6 +187,7 @@ private slots:
     void notificationInPieces();
     void errorInPieces();
     void blobInPieces();
+    void blobWriteFailureFailsCall();
     void emptyBlobCompletesCall();
     void blobBeyond2GiB();
     void unexpectedResponseAborts_data();
@@ -696,6 +697,52 @@ void TestPbRpcChannel::blobInPieces()
     QCOMPARE(blob.data(), data);
 
     // Nothing of the blob is left to be read as a header
+    Call next;
+    next.start(channel_);
+    waitForRequest();
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody()));
+    QTRY_COMPARE(next.closure.runs, 1);
+    QVERIFY(!next.controller.Failed());
+    QCOMPARE(call.closure.runs, 1);
+    QCOMPARE(errors.count(), 0);
+}
+
+void TestPbRpcChannel::blobWriteFailureFailsCall()
+{
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    // A device that cannot be written to
+    QBuffer blob;
+    QVERIFY(blob.open(QIODevice::ReadOnly));
+    Call call;
+    call.controller.setBinaryBlob(&blob);
+    call.start(channel_);
+    waitForRequest();
+    peer_->readAll();
+
+    QByteArray data(1000, 0);
+    for (int i = 0; i < data.size(); i++)
+        data[i] = char(i % 251);
+    const QByteArray message = frame(PB_MSG_TYPE_BINBLOB, checkVersionId(),
+                                     data);
+    // Qt warns about the write; the call failure is logged once
+    QTest::ignoreMessage(QtWarningMsg,
+                         "QIODevice::write (QBuffer): ReadOnly device");
+    QTest::ignoreMessage(QtWarningMsg,
+        QRegularExpression("^Failed to write the data received from drone"));
+    sendPiece(message.left(6));
+    sendPiece(message.mid(6, 400));
+    QCOMPARE(call.closure.runs, 0);
+    sendPiece(message.mid(406));
+
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(call.controller.Failed());
+    QVERIFY(!call.controller.ErrorString().isEmpty());
+    QCOMPARE(errors.count(), 0);
+
+    // The rest of the blob was read: the next call gets its own reply
     Call next;
     next.start(channel_);
     waitForRequest();
