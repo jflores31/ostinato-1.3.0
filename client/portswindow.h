@@ -79,6 +79,8 @@ private slots:
     void on_actionDelete_Port_Group_triggered();
     void on_actionConnect_Port_Group_triggered();
     void on_actionDisconnect_Port_Group_triggered();
+    void on_actionSet_Port_Group_Token_triggered();
+    void on_actionForget_Port_Group_Token_triggered();
 
     void showTokenPrompt(quint32 portGroupId);
 
@@ -93,6 +95,9 @@ private:
     void updateThemedIcons();
     void setApplyHint(const QString &hint);
     void renderApplyHint();
+    QModelIndex currentSourceIndex() const;
+    // 'current': index in the source model (may be invalid)
+    void updateTokenActions(const QModelIndex &current);
 
     PortGroupList *plm;
     QString lastNewPortGroup;

@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QCheckBox>
 #include <QDialogButtonBox>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSettings>
@@ -158,6 +159,104 @@ private slots:
             removeRpcToken(s, "192.0.2.10", 7878);
             QVERIFY(!s.contains(rpcTokenSettingsKey("192.0.2.10", 7878)));
         }
+    }
+
+    void tokenMemoryOrder()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QSettings s(dir.filePath("tokens.ini"), QSettings::IniFormat);
+        const QByteArray remembered("remembered-token-0123");
+        const QByteArray automatic("automatic-token-01234");
+        const QByteArray entered("entered-token-0123456");
+
+        RpcTokenMemory m;
+        QCOMPARE(m.token("127.0.0.1", 7878, &s), QByteArray());
+        QCOMPARE(m.token("127.0.0.1", 7878, nullptr), QByteArray());
+
+        storeRpcToken(s, "127.0.0.1", 7878, remembered);
+        QCOMPARE(m.token("127.0.0.1", 7878, &s), remembered);
+        QCOMPARE(m.token("127.0.0.1", 7878, nullptr), QByteArray());
+
+        m.setAutomatic("127.0.0.1", 7878, automatic);
+        QCOMPARE(m.token("127.0.0.1", 7878, &s), automatic);
+
+        m.setEntered("127.0.0.1", 7878, entered);
+        QVERIFY(m.hasEntered("127.0.0.1", 7878));
+        QCOMPARE(m.token("127.0.0.1", 7878, &s), entered);
+
+        // Other port or host are not affected ("localhost" is not 127.0.0.1)
+        QCOMPARE(m.token("127.0.0.1", 7879, &s), QByteArray());
+        QCOMPARE(m.token("localhost", 7878, &s), QByteArray());
+        QVERIFY(!m.hasEntered("127.0.0.1", 7879));
+        QVERIFY(!m.hasEntered("localhost", 7878));
+
+        m.forgetEntered("127.0.0.1", 7878);
+        QVERIFY(!m.hasEntered("127.0.0.1", 7878));
+        QCOMPARE(m.token("127.0.0.1", 7878, &s), automatic);
+
+        // An empty token removes the entered one
+        m.setEntered("127.0.0.1", 7878, entered);
+        QCOMPARE(m.token("127.0.0.1", 7878, &s), entered);
+        m.setEntered("127.0.0.1", 7878, QByteArray());
+        QVERIFY(!m.hasEntered("127.0.0.1", 7878));
+        QCOMPARE(m.token("127.0.0.1", 7878, &s), automatic);
+    }
+
+    void tokenMemoryCanForget()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QSettings s(dir.filePath("tokens.ini"), QSettings::IniFormat);
+
+        RpcTokenMemory m;
+        QVERIFY(!m.canForget("127.0.0.1", 7878, &s));
+
+        // The automatic token does not count
+        m.setAutomatic("127.0.0.1", 7878, "automatic-token-01234");
+        QVERIFY(!m.canForget("127.0.0.1", 7878, &s));
+
+        storeRpcToken(s, "127.0.0.1", 7878, "remembered-token-0123");
+        QVERIFY(m.canForget("127.0.0.1", 7878, &s));
+        QVERIFY(!m.canForget("127.0.0.1", 7879, &s));
+        removeRpcToken(s, "127.0.0.1", 7878);
+        QVERIFY(!m.canForget("127.0.0.1", 7878, &s));
+
+        m.setEntered("127.0.0.1", 7878, "entered-token-0123456");
+        QVERIFY(m.canForget("127.0.0.1", 7878, &s));
+        QVERIFY(m.canForget("127.0.0.1", 7878, nullptr));
+        m.forgetEntered("127.0.0.1", 7878);
+        QVERIFY(!m.canForget("127.0.0.1", 7878, &s));
+    }
+
+    void tokenDialogChangeMode()
+    {
+        TokenDialog dlg("127.0.0.1:7878", TokenDialog::Purpose::Change, true);
+        auto *edit = dlg.findChild<QLineEdit*>("tokenEdit");
+        auto *remember = dlg.findChild<QCheckBox*>("rememberCheck");
+        auto *buttons = dlg.findChild<QDialogButtonBox*>();
+        QVERIFY(edit != nullptr);
+        QVERIFY(remember != nullptr);
+        QVERIFY(buttons != nullptr);
+
+        QCOMPARE(dlg.windowTitle(), QString("Drone Token"));
+        QVERIFY(remember->isChecked());
+        QVERIFY(dlg.remember());
+
+        bool foundLabel = false;
+        for (auto *label : dlg.findChildren<QLabel*>()) {
+            if (label->text().contains("from the next connection"))
+                foundLabel = true;
+        }
+        QVERIFY(foundLabel);
+
+        QPushButton *ok = buttons->button(QDialogButtonBox::Ok);
+        QVERIFY(ok != nullptr);
+        QVERIFY(!ok->isEnabled());
+        edit->setText("abc");
+        QVERIFY(ok->isEnabled());
+        edit->clear();
+        QVERIFY(!ok->isEnabled());
     }
 
     void tokenDialogDefaults()

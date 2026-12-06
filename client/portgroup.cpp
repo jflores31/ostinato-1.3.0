@@ -60,9 +60,6 @@ PortGroup::PortGroup(QString serverName, quint16 port)
 
     compat = kUnknown;
 
-    if (appSettings)
-        authToken_ = storedRpcToken(*appSettings, serverName, port);
-
     reconnect = false;
     reconnectAfter = kMinReconnectWaitTime;
     reconnectTimer = new QTimer(this);
@@ -188,8 +185,11 @@ void PortGroup::on_rpcChannel_connected()
     qDebug("requesting version check ...");
     verInfo->set_client_name("ostinato");
     verInfo->set_version(version);
-    if (!authToken_.isEmpty())
-        verInfo->set_auth_token(authToken_.toStdString());
+    // Asked at each connection: the token may have changed since the last one
+    const QByteArray authToken =
+        rpcTokenMemory().token(serverName(), serverPort(), appSettings);
+    if (!authToken.isEmpty())
+        verInfo->set_auth_token(authToken.toStdString());
 
     PbRpcController *controller = new PbRpcController(verInfo, verCompat);
     serviceStub->checkVersion(controller, verInfo, verCompat, 
@@ -306,9 +306,8 @@ void PortGroup::on_rpcChannel_disconnected()
     }
 }
 
-void PortGroup::connectWithToken(const QByteArray &token)
+void PortGroup::connectWithNewToken()
 {
-    authToken_ = token;
     if (rpcChannel->state() == QAbstractSocket::UnconnectedState)
         connectToHost();
     else

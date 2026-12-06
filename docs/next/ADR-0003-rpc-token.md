@@ -52,6 +52,9 @@ Add an **optional shared token**, checked in `checkVersion`, now. It is off by d
    - A session keeps `server_name` and `server_port` only (`common/fileformat.proto:46-51`, `client/portswindow.cpp:252-255`).
    - On opening a session, each port group uses the remembered token of its `host:port`, or prompts.
 7. **Local drone.** The drone started by the GUI gets no automatic token in OST-018. If its `drone.ini` sets one, the GUI prompts for `127.0.0.1:7878` like for any other drone.
+   - **Done in OST-021 (pending improvement 3):** the GUI makes a random token (32 bytes from the system generator, 64 hexadecimal characters) at each start and puts it in the environment of the drone it starts, in `OSTINATO_DRONE_TOKEN`, never in its own environment and never on the command line. drone takes it in `main()` and removes it from its environment before anything can start a child process. It accepts it and `RpcServer/Token` at the same time (any of them, in constant time). `LocalDrone/AutomaticToken=false` in the GUI settings turns it off.
+   - The GUI keeps it, and the tokens typed in this run, in memory only (`RpcTokenMemory`): a port group sends the typed one, else the automatic one, else the remembered one. The port group recreated when a session opens keeps using it.
+   - Limit: with two GUIs at once only the first starts its drone; the second asks for the token of that drone in the dialog.
 8. **Invalid version (pending improvement 1).** A `checkVersion` whose version cannot be read still fails the call, as today (`server/myservice.cpp:834-836`). From now on it also triggers the disconnect, as a version mismatch does. This holds with or without a token.
 9. **One prompt at a time (pending improvement 2).** The GUI never shows two token prompts at once. While one is open, the other port groups that need a token wait in a queue. Each is asked for in turn once the open prompt is answered.
 
@@ -100,9 +103,9 @@ Recorded on 2026-12-06 at the owner's request, before approval. The owner accept
 |---|---|---|---|
 | 1 | Close the connection when `checkVersion` gets an invalid version too. Today `server/myservice.cpp:834-836` fails the call without `TriggerDisconnect()`. | Without a token, a client can retry `checkVersion` without limit. With a token, the check comes first and already closes. | OST-018 (accepted) |
 | 2 | One token prompt at a time. When a session opens several port groups that need a token, the prompts wait in a queue instead of stacking modal dialogs. | Decision 5 would otherwise open one modal dialog per port group at once. | OST-018 (accepted) |
-| 3 | An automatic token for the GUI's own drone. The GUI makes a random token at each start and hands it to drone through an environment variable, not the command line. | Protects a machine shared by several users without any setup. | After OST-018 (own task) |
+| 3 | An automatic token for the GUI's own drone. The GUI makes a random token at each start and hands it to drone through an environment variable, not the command line. | Protects a machine shared by several users without any setup. | Done in OST-021 |
 | 4 | A pause after a failed authentication from the same address, growing with each failure. | Slows down online guessing (SEC-001). | Phase 4 (SEC-001) |
-| 5 | "Set token..." and "Forget token" in the port group menu. | Today the only way to change a token is the prompt, or editing the settings. | After OST-018 |
+| 5 | "Set token..." and "Forget token" in the port group menu. | Today the only way to change a token is the prompt, or editing the settings. | Done in OST-021 (they never connect or disconnect: the token is used from the next connection) |
 | 6 | Keep the GUI's token in the system key store: Credential Manager on Windows, libsecret on Linux. | Stronger than plain text in the registry or `ostinato.ini`. It needs a Linux dependency. | With TLS (S3) |
 | 7 | TLS, and a challenge-response so the token never travels. | Without them the token travels in clear (see Negative). | S3 (OST-301/303) |
 | 8 | Accept a second token while the first one is replaced. | Lets the token change without cutting every client at once. | Phase 4 |

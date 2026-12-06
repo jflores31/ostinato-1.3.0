@@ -20,9 +20,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 // Tokens of the drones the user chose to remember, in the settings of the
 // GUI: "RpcTokens/<host>:<port>" = token. They are kept in clear text, like
-// the rest of the settings, and they are not saved in sessions.
+// the rest of the settings, and they are not saved in sessions. Also the
+// tokens of this run, in memory (RpcTokenMemory).
 
 #include <QByteArray>
+#include <QHash>
 #include <QSettings>
 #include <QString>
 
@@ -56,6 +58,70 @@ inline void removeRpcToken(QSettings &settings, const QString &host,
                            quint16 port)
 {
     settings.remove(rpcTokenSettingsKey(host, port));
+}
+
+// Tokens of this run of the GUI, in memory only (never written to a file):
+//   - automatic: the random token the GUI gave to the drone it started
+//   - entered: the one typed in the token dialog or with Set Port Group Token
+// By "host:port". A port group sends the entered token, else the automatic
+// one, else the one remembered in the settings.
+class RpcTokenMemory {
+public:
+    void setAutomatic(const QString &host, quint16 port, const QByteArray &token)
+    {
+        automatic_.insert(rpcTokenSettingsKey(host, port), token);
+    }
+
+    // An empty token removes the entered one
+    void setEntered(const QString &host, quint16 port, const QByteArray &token)
+    {
+        if (token.isEmpty())
+            forgetEntered(host, port);
+        else
+            entered_.insert(rpcTokenSettingsKey(host, port), token);
+    }
+
+    void forgetEntered(const QString &host, quint16 port)
+    {
+        entered_.remove(rpcTokenSettingsKey(host, port));
+    }
+
+    bool hasEntered(const QString &host, quint16 port) const
+    {
+        return entered_.contains(rpcTokenSettingsKey(host, port));
+    }
+
+    // The entered token, else the automatic one, else the remembered one in
+    // 'settings' (may be nullptr)
+    QByteArray token(const QString &host, quint16 port,
+                     const QSettings *settings) const
+    {
+        const QString key = rpcTokenSettingsKey(host, port);
+        QByteArray t = entered_.value(key);
+        if (t.isEmpty())
+            t = automatic_.value(key);
+        if (t.isEmpty() && settings)
+            t = storedRpcToken(*settings, host, port);
+        return t;
+    }
+
+    // Is there something to forget: an entered or a remembered token? (The
+    // automatic one does not count)
+    bool canForget(const QString &host, quint16 port,
+                   const QSettings *settings) const
+    {
+        return hasEntered(host, port)
+               || (settings && !storedRpcToken(*settings, host, port).isEmpty());
+    }
+
+private:
+    QHash<QString, QByteArray> automatic_, entered_;  // by rpcTokenSettingsKey()
+};
+
+inline RpcTokenMemory &rpcTokenMemory()
+{
+    static RpcTokenMemory memory;
+    return memory;
 }
 
 #endif

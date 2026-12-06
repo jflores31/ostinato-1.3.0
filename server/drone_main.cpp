@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "../common/protocolmanager.h"
 #include "params.h"
+#include "rpctoken.h"
 #include "settings.h"
 #include "turbo.h"
 
@@ -92,6 +93,11 @@ int main(int argc, char *argv[])
 
     appParams.parseCommandLine(argc, argv);
 
+    // Take the token the GUI gave through the environment and remove it from
+    // there now, before anything can start a child process (bindconfig.exe
+    // runs while the ports are enumerated, before Drone::init())
+    const QString environmentToken = takeRpcTokenEnvironment();
+
     fprintf(stderr, "Starting (will take a few seconds) ...\n");
     fflush(stderr);
 
@@ -126,7 +132,7 @@ int main(int argc, char *argv[])
     drone = new Drone();
     OstProtocolManager = new ProtocolManager();
 
-    if (!drone->init())
+    if (!drone->init(environmentToken))
     {
         exitCode = 1;
         goto _exit;

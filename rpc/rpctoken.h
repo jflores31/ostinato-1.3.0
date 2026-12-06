@@ -27,6 +27,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QByteArray>
 #include <QCryptographicHash>
+#include <QList>
+#include <QRandomGenerator>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
@@ -59,6 +61,46 @@ inline bool rpcTokenMatches(const QByteArray &expected, const QByteArray &given)
         diff |= static_cast<unsigned char>(a.at(i) ^ b.at(i));
     diff |= (a.size() != b.size()) ? 1 : 0;
     return diff == 0;
+}
+
+// True if 'given' matches any non-empty entry of 'expected'. It goes through
+// all the entries, with no early exit. An empty list, or one with only empty
+// entries, matches nothing.
+inline bool rpcTokenMatchesAny(const QList<QByteArray> &expected,
+                               const QByteArray &given)
+{
+    bool ok = false;
+    for (const QByteArray &token : expected) {
+        if (token.isEmpty())
+            continue;
+        ok |= rpcTokenMatches(token, given);
+    }
+    return ok;
+}
+
+// Environment variable through which the GUI gives drone a random token (an
+// environment variable, not an argument: the command line shows in the process
+// list)
+const char kRpcTokenEnvVar[] = "OSTINATO_DRONE_TOKEN";
+
+// A new random token: 32 bytes from the system generator, as 64 lowercase hex
+// characters
+inline QByteArray newRpcToken()
+{
+    quint32 words[8];
+    QRandomGenerator::system()->fillRange(words);
+    return QByteArray(reinterpret_cast<const char *>(words),
+                      sizeof(words)).toHex();
+}
+
+// Returns the value of kRpcTokenEnvVar (empty if not set) and removes the
+// variable from the environment of the process, so that no child process
+// inherits it
+inline QString takeRpcTokenEnvironment()
+{
+    const QString value = qEnvironmentVariable(kRpcTokenEnvVar);
+    qunsetenv(kRpcTokenEnvVar);
+    return value;
 }
 
 // Reads the RpcServer/Token setting. A missing or empty value means no

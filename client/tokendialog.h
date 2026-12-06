@@ -32,8 +32,16 @@ class TokenDialog : public QDialog
     Q_OBJECT
 
 public:
-    // 'serverName' is the full name of the drone shown to the user
-    explicit TokenDialog(const QString &serverName, QWidget *parent = nullptr);
+    // Required: the drone refused the connection without a (right) token.
+    // Change: the user chose to set the token of a port group.
+    enum class Purpose { Required, Change };
+
+    // 'serverName' is the full name of the drone shown to the user;
+    // 'remember' is the initial state of the Remember check box
+    TokenDialog(const QString &serverName, Purpose purpose, bool remember,
+                QWidget *parent = nullptr);
+    explicit TokenDialog(const QString &serverName, QWidget *parent = nullptr)
+        : TokenDialog(serverName, Purpose::Required, false, parent) {}
 
     QByteArray token() const;       // UTF-8
     bool remember() const;

@@ -82,6 +82,10 @@ const QString kThemeKey("Theme");
 const QString kRpcCallTimeoutKey("RpcClient/CallTimeout");
 const int kRpcCallTimeoutDefaultValue = 30000;
 
+// Give the drone the GUI starts a random token (default true): see
+// MainWindow. false: the drone accepts any client, as before
+const QString kLocalDroneAutomaticTokenKey("LocalDrone/AutomaticToken");
+
 const QString kUserKey("User");
 extern QString kUserDefaultValue;
 

@@ -52,7 +52,7 @@ Drone::~Drone()
     delete service;
 }
 
-bool Drone::init()
+bool Drone::init(const QString &environmentToken)
 {
     const QString cmdLineAddr = appParams.rpcServerAddress();
     const QString iniAddr = appSettings->value(kRpcServerAddress).toString();
@@ -73,6 +73,7 @@ bool Drone::init()
     }
 
     QByteArray token;
+    QByteArray envToken;
     QString problem;
     if (!rpcTokenFromSetting(appSettings->value(kRpcServerToken), &token,
                              &problem)) {
@@ -81,9 +82,30 @@ bool Drone::init()
         fflush(stderr);
         return false;
     }
-    if (!token.isEmpty()) {
-        service->setRpcToken(token);
-        fprintf(stderr, "Clients must send the token set in RpcServer/Token\n");
+    if (!rpcTokenFromSetting(QVariant(environmentToken), &envToken,
+                             &problem)) {
+        fprintf(stderr, "%s %s\n", kRpcTokenEnvVar, qPrintable(problem));
+        fflush(stderr);
+        return false;
+    }
+    if (!token.isEmpty() || !envToken.isEmpty()) {
+        QList<QByteArray> tokens;
+        if (!token.isEmpty())
+            tokens << token;
+        if (!envToken.isEmpty())
+            tokens << envToken;
+        service->setRpcTokens(tokens);
+
+        if (!token.isEmpty() && !envToken.isEmpty())
+            fprintf(stderr, "Clients must send the token set in "
+                    "RpcServer/Token or the one given in %s\n",
+                    kRpcTokenEnvVar);
+        else if (!token.isEmpty())
+            fprintf(stderr,
+                    "Clients must send the token set in RpcServer/Token\n");
+        else
+            fprintf(stderr, "Clients must send the token given in %s\n",
+                    kRpcTokenEnvVar);
         fflush(stderr);
     }
 

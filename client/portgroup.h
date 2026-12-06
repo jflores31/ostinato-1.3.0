@@ -57,7 +57,6 @@ private:
     QString        mUserAlias;            // user defined
 
     bool            reconnect;
-    QByteArray      authToken_;             // sent in checkVersion
     bool            connectWhenDisconnected_ = false;
     int             reconnectAfter;     // time in milliseconds
     static const int kMinReconnectWaitTime = 2000; // ms
@@ -100,9 +99,10 @@ public:
         rpcChannel->tearDown();
     }
 
-    // Uses 'token' from now on and connects, as soon as the channel is down
-    // if it is not yet
-    void connectWithToken(const QByteArray &token);
+    // Connects, as soon as the channel is down if it is not yet. The token is
+    // asked from rpcTokenMemory() at each connection, so the one entered a
+    // moment ago is used
+    void connectWithNewToken();
 
     void setConfigAtConnect(const OstProto::PortGroupContent *config);
 

@@ -800,7 +800,7 @@ void MyService::checkVersion(::google::protobuf::RpcController* controller,
     qDebug("In %s", Q_FUNC_INFO);
 
     applyVersionCheck(
-        checkClientVersion(rpcToken_, QString(version), *request, response),
+        checkClientVersion(rpcTokens_, QString(version), *request, response),
         *request, static_cast<PbRpcController*>(controller));
 
     done->Run();

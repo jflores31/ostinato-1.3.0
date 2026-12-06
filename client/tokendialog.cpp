@@ -24,14 +24,18 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QPushButton>
 #include <QVBoxLayout>
 
-TokenDialog::TokenDialog(const QString &serverName, QWidget *parent)
+TokenDialog::TokenDialog(const QString &serverName, Purpose purpose,
+                         bool remember, QWidget *parent)
     : QDialog(parent)
 {
     setWindowTitle(tr("Drone Token"));
 
     auto *info = new QLabel(
-        tr("The drone at %1 needs a token to accept this connection.")
-            .arg(serverName));
+        purpose == Purpose::Change
+            ? tr("The token is sent to the drone at %1 from the next "
+                 "connection.").arg(serverName)
+            : tr("The drone at %1 needs a token to accept this connection.")
+                  .arg(serverName));
     info->setTextFormat(Qt::PlainText);
     info->setWordWrap(true);
 
@@ -45,7 +49,7 @@ TokenDialog::TokenDialog(const QString &serverName, QWidget *parent)
 
     rememberCheck_ = new QCheckBox(tr("&Remember the token for this drone"));
     rememberCheck_->setObjectName("rememberCheck");
-    rememberCheck_->setChecked(false);
+    rememberCheck_->setChecked(remember);
 
     buttons_ = new QDialogButtonBox(QDialogButtonBox::Ok
                                     | QDialogButtonBox::Cancel);

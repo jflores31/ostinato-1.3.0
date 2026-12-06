@@ -310,6 +310,16 @@
     <string>Disconnect Port Group</string>
    </property>
   </action>
+  <action name="actionSet_Port_Group_Token">
+   <property name="text">
+    <string>Set Port Group Token...</string>
+   </property>
+  </action>
+  <action name="actionForget_Port_Group_Token">
+   <property name="text">
+    <string>Forget Port Group Token</string>
+   </property>
+  </action>
   <action name="actionExclusive_Control">
    <property name="checkable">
     <bool>true</bool>

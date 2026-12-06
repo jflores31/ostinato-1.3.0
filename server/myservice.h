@@ -44,7 +44,7 @@ public:
     // once by Drone::init(), before the server listens and so before any
     // connection thread exists; after that it is only read, from the
     // connection threads, so it needs no lock.
-    void setRpcToken(const QByteArray &token) { rpcToken_ = token; }
+    void setRpcTokens(const QList<QByteArray> &tokens) { rpcTokens_ = tokens; }
 
     /* Methods provided by the service */
     virtual void getPortIdList(::google::protobuf::RpcController* controller,
@@ -203,7 +203,7 @@ private:
     QList<AbstractPort*>    portInfo;
     QList<QReadWriteLock*>  portLock;
 
-    QByteArray rpcToken_;
+    QList<QByteArray> rpcTokens_;
 };
 
 #endif

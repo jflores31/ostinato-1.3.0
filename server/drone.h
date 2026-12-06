@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define _DRONE_H
 
 #include <QObject>
+#include <QString>
 
 class RpcServer;
 class MyService;
@@ -31,7 +32,8 @@ class Drone : public QObject
 public:
     Drone(QObject *parent = 0);
     ~Drone();
-    bool init();
+    // 'environmentToken': the token given in OSTINATO_DRONE_TOKEN (empty: none)
+    bool init(const QString &environmentToken);
     MyService* rpcService();
 
 private slots:

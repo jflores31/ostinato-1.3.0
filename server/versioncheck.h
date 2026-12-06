@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "rpctoken.h"
 
 #include <QByteArray>
+#include <QList>
 #include <QString>
 #include <QStringList>
 
@@ -34,17 +35,22 @@ enum class VersionCheck {
     Invalid     // the version of the client is not valid; reply not touched
 };
 
-// Checks 'request' against the token of drone ('token', empty: none needed)
-// and its version. The token goes before the version: a client without the
-// token learns nothing else.
+// Checks 'request' against the tokens of drone ('tokens': a token is needed if
+// any entry is not empty, and any of them is accepted) and its version. The
+// token goes before the version: a client without the token learns nothing
+// else.
 inline VersionCheck checkClientVersion(
-        const QByteArray &token, const QString &serverVersion,
+        const QList<QByteArray> &tokens, const QString &serverVersion,
         const OstProto::VersionInfo &request,
         OstProto::VersionCompatibility *reply)
 {
-    if (!token.isEmpty()
-            && !rpcTokenMatches(token,
-                                QByteArray::fromStdString(request.auth_token()))) {
+    bool tokenNeeded = false;
+    for (const QByteArray &token : tokens)
+        tokenNeeded |= !token.isEmpty();
+
+    if (tokenNeeded
+            && !rpcTokenMatchesAny(
+                tokens, QByteArray::fromStdString(request.auth_token()))) {
         reply->set_result(OstProto::VersionCompatibility::kIncompatible);
         reply->set_auth_failed(true);
         reply->set_notes(kRpcAuthFailedNote);
@@ -69,6 +75,16 @@ inline VersionCheck checkClientVersion(
     reply->set_notes(QString("Drone needs controller version %1.%2.x")
                          .arg(my[0], my[1]).toStdString());
     return VersionCheck::Refused;
+}
+
+// Same with a single token (empty: none needed)
+inline VersionCheck checkClientVersion(
+        const QByteArray &token, const QString &serverVersion,
+        const OstProto::VersionInfo &request,
+        OstProto::VersionCompatibility *reply)
+{
+    return checkClientVersion(QList<QByteArray>{token}, serverVersion, request,
+                              reply);
 }
 
 // What MyService::checkVersion does with the outcome of the check

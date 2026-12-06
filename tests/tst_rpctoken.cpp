@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pbrpccontroller.h"
 #include "protocol.pb.h"
 
+#include <QRegularExpression>
 #include <QtTest>
 
 Q_DECLARE_METATYPE(VersionCheck)
@@ -247,6 +248,102 @@ private slots:
         QCOMPARE(controller.NotifEnabled(), notif);
         QCOMPARE(controller.Disconnect(), disconnect);
         QCOMPARE(controller.Failed(), failed);
+    }
+
+    void newTokenIsRandomHex()
+    {
+        const QByteArray a = newRpcToken();
+        const QByteArray b = newRpcToken();
+
+        QCOMPARE(a.size(), 64);
+        QVERIFY2(QRegularExpression("^[0-9a-f]{64}$")
+                     .match(QString::fromLatin1(a)).hasMatch(),
+                 "not 64 lowercase hex characters");
+        QVERIFY(a != b);
+
+        QByteArray got;
+        QString why;
+        QVERIFY(rpcTokenFromSetting(QVariant(QString::fromLatin1(a)), &got,
+                                    &why));
+        QCOMPARE(got, a);
+    }
+
+    void takeTokenEnvironment()
+    {
+        qunsetenv(kRpcTokenEnvVar);
+        QCOMPARE(takeRpcTokenEnvironment(), QString());
+
+        qputenv(kRpcTokenEnvVar, "0123456789abcdef0123");
+        QCOMPARE(takeRpcTokenEnvironment(), QString("0123456789abcdef0123"));
+        QVERIFY(!qEnvironmentVariableIsSet(kRpcTokenEnvVar));
+    }
+
+    void tokenMatchesAny()
+    {
+        const QByteArray a("0123456789abcdef");
+        const QByteArray b("fedcba9876543210");
+
+        QVERIFY(!rpcTokenMatchesAny({}, a));
+        QVERIFY(!rpcTokenMatchesAny({QByteArray(), QByteArray()}, a));
+        QVERIFY(!rpcTokenMatchesAny({QByteArray(), QByteArray()}, QByteArray()));
+        QVERIFY(rpcTokenMatchesAny({a, b}, a));
+        QVERIFY(rpcTokenMatchesAny({a, b}, b));
+        QVERIFY(rpcTokenMatchesAny({QByteArray(), b}, b));
+        QVERIFY(!rpcTokenMatchesAny({a, b}, QByteArray("otro-token-12345678")));
+        QVERIFY(!rpcTokenMatchesAny({a, b}, QByteArray()));
+    }
+
+    void versionCheckTwoTokens_data()
+    {
+        using C = OstProto::VersionCompatibility;
+        const QByteArray ini("0123456789abcdef");
+        const QByteArray env("fedcba9876543210");
+
+        QTest::addColumn<QList<QByteArray>>("tokens");
+        QTest::addColumn<QByteArray>("sentToken");
+        QTest::addColumn<VersionCheck>("outcome");
+        QTest::addColumn<C::Compatibility>("result");
+        QTest::addColumn<bool>("authFailed");
+
+        const QList<QByteArray> both{ini, env};
+        QTest::newRow("ini token") << both << ini << VersionCheck::Accepted
+                                   << C::kCompatible << false;
+        QTest::newRow("env token") << both << env << VersionCheck::Accepted
+                                   << C::kCompatible << false;
+        QTest::newRow("wrong token")
+            << both << QByteArray("otro-token-12345678") << VersionCheck::Refused
+            << C::kIncompatible << true;
+        QTest::newRow("no token") << both << QByteArray() << VersionCheck::Refused
+                                  << C::kIncompatible << true;
+        QTest::newRow("only env configured, env sent")
+            << QList<QByteArray>{QByteArray(), env} << env
+            << VersionCheck::Accepted << C::kCompatible << false;
+        QTest::newRow("empty list") << QList<QByteArray>() << QByteArray()
+                                    << VersionCheck::Accepted << C::kCompatible
+                                    << false;
+        QTest::newRow("two empty tokens")
+            << QList<QByteArray>{QByteArray(), QByteArray()} << QByteArray()
+            << VersionCheck::Accepted << C::kCompatible << false;
+    }
+
+    void versionCheckTwoTokens()
+    {
+        using C = OstProto::VersionCompatibility;
+        QFETCH(QList<QByteArray>, tokens);
+        QFETCH(QByteArray, sentToken);
+        QFETCH(VersionCheck, outcome);
+        QFETCH(C::Compatibility, result);
+        QFETCH(bool, authFailed);
+
+        OstProto::VersionInfo request;
+        request.set_version("1.3.0");
+        if (!sentToken.isEmpty())
+            request.set_auth_token(sentToken.toStdString());
+
+        C reply;
+        QCOMPARE(checkClientVersion(tokens, "1.3.0", request, &reply), outcome);
+        QCOMPARE(reply.result(), result);
+        QCOMPARE(reply.auth_failed(), authFailed);
     }
 
     void sessionHasNoTokenField()

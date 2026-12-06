@@ -34,6 +34,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portstatswindow.h"
 #include "portswindow.h"
 #include "preferences.h"
+#include "rpctoken.h"
+#include "rpctokenstore.h"
 #include "sessionfileformat.h"
 #include "settings.h"
 #include "ui_about.h"
@@ -45,6 +47,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QProgressDialog>
 #include <QTextDocumentFragment>
 #include <QTimer>
@@ -98,6 +101,20 @@ MainWindow::MainWindow(QWidget *parent)
         connect(localServer_, &QProcess::errorOccurred,
                 this, &MainWindow::onLocalServerError, Qt::QueuedConnection);
         localServer_->setProcessChannelMode(QProcess::ForwardedChannels);
+
+        // A random token for this drone, given through its environment (not
+        // the command line, which the process list shows) and never put in
+        // the environment of the GUI itself: the port group of the drone
+        // gets it from rpcTokenMemory()
+        if (appSettings->value(kLocalDroneAutomaticTokenKey, true).toBool()) {
+            const QByteArray token = newRpcToken();
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert(kRpcTokenEnvVar, QString::fromLatin1(token));
+            localServer_->setProcessEnvironment(env);
+            rpcTokenMemory().setAutomatic("127.0.0.1", DEFAULT_SERVER_PORT,
+                                          token);
+        }
+
         // The GUI only talks to its drone over loopback (portgroup.h), so
         // nobody else should reach it; -a wins over drone.ini
         localServer_->start(serverApp, {"-a", "127.0.0.1"});

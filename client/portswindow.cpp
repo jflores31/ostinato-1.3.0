@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "applymsg.h"
 #include "deviceswidget.h"
 #include "fileformat.pb.h"
+#include "log.h"
 #include "portconfigdialog.h"
 #include "portgrouplist.h"
 #include "portwidget.h"
@@ -70,6 +71,8 @@ PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
     tvPortList->addAction(actionDelete_Port_Group);
     tvPortList->addAction(actionConnect_Port_Group);
     tvPortList->addAction(actionDisconnect_Port_Group);
+    tvPortList->addAction(actionSet_Port_Group_Token);
+    tvPortList->addAction(actionForget_Port_Group_Token);
 
     tvPortList->addAction(actionExclusive_Control);
     tvPortList->addAction(actionPort_Configuration);
@@ -538,7 +541,25 @@ void PortsWindow::updatePortViewActions(const QModelIndex& currentIndex)
     }
 
 _EXIT:
-    return;
+    updateTokenActions(current);
+}
+
+// Set and Forget go with Delete: enabled on a port group, not on a port or
+// without selection. Forget only when there is a token to forget.
+void PortsWindow::updateTokenActions(const QModelIndex &current)
+{
+    const bool isGroup = current.isValid() && plm->isPortGroup(current);
+
+    actionSet_Port_Group_Token->setEnabled(isGroup);
+    if (!isGroup) {
+        actionForget_Port_Group_Token->setEnabled(false);
+        return;
+    }
+
+    const PortGroup &pg = plm->portGroup(current);
+    actionForget_Port_Group_Token->setEnabled(
+        rpcTokenMemory().canForget(pg.serverName(), pg.serverPort(),
+                                   appSettings));
 }
 
 void PortsWindow::on_pbApply_clicked()
@@ -689,16 +710,85 @@ void PortsWindow::showTokenPrompt(quint32 portGroupId)
     // The port group may have been deleted while the dialog was open
     index = plm->indexOfPortGroup(portGroupId);
     if (accepted && index >= 0) {
+        // The port group (and the ones that will replace it when a session
+        // is opened) sends it from now on, remembered or not
+        rpcTokenMemory().setEntered(host, port, token);
         if (appSettings) {
             if (remember)
                 storeRpcToken(*appSettings, host, port, token);
             else
                 removeRpcToken(*appSettings, host, port);  // not a wrong one
         }
-        plm->portGroupByIndex(index).connectWithToken(token);
+        plm->portGroupByIndex(index).connectWithNewToken();
     }
 
+    updateTokenActions(currentSourceIndex());
     tokenPrompts_.finished();
+}
+
+QModelIndex PortsWindow::currentSourceIndex() const
+{
+    QModelIndex current = tvPortList->selectionModel()->currentIndex();
+
+    if (proxyPortModel)
+        current = proxyPortModel->mapToSource(current);
+    return current;
+}
+
+void PortsWindow::on_actionSet_Port_Group_Token_triggered()
+{
+    const QModelIndex current = currentSourceIndex();
+    if (!current.isValid() || !plm->isPortGroup(current))
+        return;
+
+    const PortGroup &pg = plm->portGroup(current);
+    const quint32 portGroupId = pg.id();
+    const QString host = pg.serverName();
+    const quint16 port = pg.serverPort();
+    const bool wasRemembered =
+        appSettings && !storedRpcToken(*appSettings, host, port).isEmpty();
+
+    TokenDialog dialog(pg.serverFullName(), TokenDialog::Purpose::Change,
+                       wasRemembered, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    // The port group may have been deleted while the dialog was open
+    const int index = plm->indexOfPortGroup(portGroupId);
+    if (index < 0) {
+        updateTokenActions(currentSourceIndex());
+        return;
+    }
+
+    const QByteArray token = dialog.token();
+    rpcTokenMemory().setEntered(host, port, token);
+    if (appSettings) {
+        if (dialog.remember())
+            storeRpcToken(*appSettings, host, port, token);
+        else
+            removeRpcToken(*appSettings, host, port);
+    }
+
+    // Neither connects nor disconnects: the token is used from the next
+    // connection
+    logInfo(portGroupId, "Token set: the port group sends it from its next "
+                         "connection");
+    updateTokenActions(currentSourceIndex());
+}
+
+void PortsWindow::on_actionForget_Port_Group_Token_triggered()
+{
+    const QModelIndex current = currentSourceIndex();
+    if (!current.isValid() || !plm->isPortGroup(current))
+        return;
+
+    const PortGroup &pg = plm->portGroup(current);
+    rpcTokenMemory().forgetEntered(pg.serverName(), pg.serverPort());
+    if (appSettings)
+        removeRpcToken(*appSettings, pg.serverName(), pg.serverPort());
+
+    logInfo(pg.id(), "Token forgotten");
+    updateTokenActions(currentSourceIndex());
 }
 
 void PortsWindow::on_actionExclusive_Control_triggered(bool checked)
