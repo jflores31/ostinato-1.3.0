@@ -45,11 +45,12 @@ int Params::parseCommandLine(int argc, char* argv[])
     QCommandLineParser parser;
     parser.setSingleDashWordOptionMode(
             QCommandLineParser::ParseAsCompactedShortOptions);
+    const QCommandLineOption address("a", QString(), "address");
     const QCommandLineOption enableLogs("d");
     const QCommandLineOption help("h");
     const QCommandLineOption port("p", QString(), "port-number");
     const QCommandLineOption showVersion("v");
-    parser.addOptions({enableLogs, help, port, showVersion});
+    parser.addOptions({address, enableLogs, help, port, showVersion});
 
     bool ok = parser.parse(args);
     if (!ok && !parser.unknownOptionNames().isEmpty()) {
@@ -61,7 +62,7 @@ int Params::parseCommandLine(int argc, char* argv[])
     }
 
     if (!ok || parser.isSet(help)) {
-        printf("usage: %s [-dhv] [-p <port-number>]\n",
+        printf("usage: %s [-dhv] [-a <address>] [-p <port-number>]\n",
                 argc > 0 ? argv[0] : "drone");
         exit(1);
     }
@@ -80,6 +81,8 @@ int Params::parseCommandLine(int argc, char* argv[])
         logsDisabled_ = false;
     if (parser.isSet(port))
         myPort_ = parser.value(port).toInt();
+    if (parser.isSet(address))
+        rpcServerAddress_ = parser.value(address);
 
     args_ = parser.positionalArguments();
 
@@ -94,6 +97,11 @@ bool Params::optLogsDisabled()
 int Params::servicePortNumber()
 {
     return myPort_;
+}
+
+QString Params::rpcServerAddress() const
+{
+    return rpcServerAddress_;
 }
 
 int Params::argumentCount()

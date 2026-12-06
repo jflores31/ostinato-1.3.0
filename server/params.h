@@ -29,6 +29,7 @@ public:
 
     bool optLogsDisabled();
     int servicePortNumber();
+    QString rpcServerAddress() const;
 
     int argumentCount();
     QString argument(int index);
@@ -36,6 +37,7 @@ public:
 private:
     bool logsDisabled_;
     int myPort_;
+    QString rpcServerAddress_;
     QStringList args_;
 };
 

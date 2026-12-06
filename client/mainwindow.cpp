@@ -99,7 +99,9 @@ MainWindow::MainWindow(QWidget *parent)
         connect(localServer_, &QProcess::errorOccurred,
                 this, &MainWindow::onLocalServerError, Qt::QueuedConnection);
         localServer_->setProcessChannelMode(QProcess::ForwardedChannels);
-        localServer_->start(serverApp, QStringList());
+        // The GUI only talks to its drone over loopback (portgroup.h), so
+        // nobody else should reach it; -a wins over drone.ini
+        localServer_->start(serverApp, {"-a", "127.0.0.1"});
         QTimer::singleShot(5000, this, SLOT(stopLocalServerMonitor()));
     }
     else

@@ -109,7 +109,7 @@ ost_add_test(tst_droneparams
         ${PROJECT_SOURCE_DIR}/server/pcapextra.cpp
         ${PROJECT_SOURCE_DIR}/server/turbo.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/server
-    LIBS ostversion ostpcap Qt6::Core)
+    LIBS ostversion ostpcap Qt6::Core Qt6::Network)
 target_compile_definitions(tst_droneparams PRIVATE WIN32_LEAN_AND_MEAN)
 
 # 64-bit time differences of drone TX loop (server/timestamp.h)

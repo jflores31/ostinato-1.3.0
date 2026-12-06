@@ -23,10 +23,10 @@ Actors: the local user, a peer on the same network, an author of a file the user
 
 | Surface | Where | What is there now | Phase |
 |---|---|---|---|
-| RPC listener on TCP 7878 | `server/drone.cpp:61-73`, `rpc/rpcserver.cpp:45` | no authentication, no TLS; address from `RpcServer/Address`, default all interfaces | Phase 4 (AUT-007, SEC-001 to SEC-006) |
+| RPC listener on TCP 7878 | `server/rpclisten.h:28-50`, `server/drone.cpp:62-85`, `rpc/rpcserver.cpp:45` | no authentication, no TLS; address from `-a` or `RpcServer/Address`, default all interfaces only for a drone started by hand; an invalid address makes the start fail | Phase 4 (AUT-007, SEC-001 to SEC-006) |
 | RPC message size | `rpc/rpcmsglimit.h:31-46`, `rpc/rpcconn.cpp:289-303` | server limit 64 MiB, 64 KiB before `checkVersion`; only `checkVersion` is accepted before the version check (`rpc/rpcconn.cpp:328-335`) | done in OST-005b (`4dec910`) |
 | RPC client reading | `rpc/pbrpcchannel.cpp:193-195` | the client does not limit the length it reads from the server | Phase 4 (proposed) |
-| Local drone started by the GUI | `client/mainwindow.cpp:78-102` | `localServer_->start(serverApp, QStringList())`: no arguments, so it also listens on all interfaces | Phase 4 (proposed) |
+| Local drone started by the GUI | `client/mainwindow.cpp:78-104` | `localServer_->start(serverApp, {"-a", "127.0.0.1"})`: it listens only on loopback, whatever `drone.ini` says | done in OST-015 |
 | Native files | `common/nativefileformat.cpp:94` | `buf.resize(file.size())` without a cap | Phase 2 (proposed) |
 | PCAP import | `common/pcapfileformat.cpp` | checks added in OST-002 (`6be5dab`); see F-01 to F-06 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) | Phase 2 |
 | External processes | `common/pcapfileformat.cpp:120-153` (gzip), :194-212 (TShark), :355 and :416 (awk), :451 (diff) | started with `QProcess` without a shell and without a timeout; the program paths come from `common/ostprotolib.cpp` | Phase 2 |
@@ -52,15 +52,22 @@ IDs and names are those of the Plan Maestro section 27 **[documented]**; "today"
 
 ## How drone chooses its address
 
-`Drone::init` reads `RpcServer/Address` (`server/drone.cpp:61-63`, key at `server/settings.h:37`). If it is empty, drone listens on `QHostAddress::Any`. If the text is not a valid address, drone logs "Invalid RpcServer Address" with `qWarning` and also falls back to Any (`server/drone.cpp:69-73`). **[observed]** A host name such as `localhost` is not parsed by `QHostAddress`, so it falls back to Any too. **[documented]** Qt: `QHostAddress` parses IP literals only; **[not verified]** by running drone.
+`Drone::init` takes the address from `-a` if it is given, otherwise from `RpcServer/Address` (`server/drone.cpp:64-65`, key at `server/settings.h:37`); `rpcListenAddress` decides (`server/rpclisten.h:28-50`). **[observed]**
 
-Command-line options are only `-d`, `-h`, `-p` and `-v` (`server/params.cpp:48-52`): there is no option for the address. The default port is set at `server/params.cpp:33`; the client default is `client/portgroup.h:38`. **[observed]**
+- The `-a` value wins over `drone.ini`, and an invalid `-a` does not fall back to the file (`server/rpclisten.h:31`).
+- If the chosen text is empty, drone listens on `QHostAddress::Any` (all interfaces): this is what a drone started by hand does, without `-a` and without the key (`server/rpclisten.h:33-36`).
+- `localhost`, in any case, is `127.0.0.1` (`QHostAddress::LocalHost`); no name is resolved (`server/rpclisten.h:38-42`).
+- Anything else is parsed by `QHostAddress::setAddress`, which reads IPv4 and IPv6 literals only (`server/rpclisten.h:44-48`). **[documented]** Qt. Any other text, a host name included, is invalid.
+- An invalid address makes drone write `Invalid listen address <text> given by -a` (or `RpcServer/Address`) on stderr, with `fprintf` because without `-d` Qt messages are dropped, and exit with code 1; it never listens on Any (`server/drone.cpp:72-79`). **[observed]** Tested for the parts in `tests/tst_droneparams.cpp` (`listenAddress`).
+- A valid address that is not one of the machine makes `listen` fail and drone exit with 1; the reason is only logged with `-d` (`rpc/rpcserver.cpp:47-49`). **[observed]**
+
+Command-line options are `-a <address>`, `-d`, `-h`, `-p <port-number>` and `-v` (`server/params.cpp:48-53`; usage text at `:65`). The default port is set at `server/params.cpp:33`; the client default is `client/portgroup.h:38`. **[observed]** The GUI starts its own drone with `-a 127.0.0.1` (`client/mainwindow.cpp:104`), so that drone ignores `RpcServer/Address`. **[observed]**
 
 ## Operations guide
 
 ### Listen only on the local machine
 
-Edit `drone.ini` (INI format) and set:
+Start drone with `-a 127.0.0.1`, or edit `drone.ini` (INI format) and set:
 
 ```
 [RpcServer]
@@ -69,7 +76,7 @@ Address=127.0.0.1
 
 Where the file lives (`server/drone_main.cpp:106-118`): if `drone.ini` exists next to `drone.exe` (the folder `bin` of the distribution), drone uses it (portable mode); otherwise it uses `QSettings(IniFormat, UserScope, "Ostinato", "drone")`, which is not the registry. **[observed]** On Windows that is `%APPDATA%\Ostinato\drone.ini` and on Linux `~/.config/Ostinato/drone.ini`. **[documented]** Qt. With `-d`, drone prints the file in use (`server/drone_main.cpp:118`, `qDebug("Settings: ...")`).
 
-Remember that the drone started by `Ostinato.exe` reads the same file, because the GUI starts it with no arguments (`client/mainwindow.cpp:78-102`). **[observed]**
+`-a 127.0.0.1` does the same without touching `drone.ini`, and wins over it. The drone started by `Ostinato.exe` already does this: the GUI starts it with `-a 127.0.0.1` (`client/mainwindow.cpp:104`), so `RpcServer/Address` does not affect it. **[observed]** `localhost` works in both places and means `127.0.0.1`; another name makes drone refuse to start.
 
 ### Other keys of `drone.ini`
 

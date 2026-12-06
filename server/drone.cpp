@@ -21,11 +21,14 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "myservice.h"
 #include "params.h"
+#include "rpclisten.h"
 #include "rpcserver.h"
 #include "settings.h"
 #include "../common/updater.h"
 
 #include <QMetaType>
+
+#include <cstdio>
 
 extern Params appParams;
 #include "version.h"
@@ -58,18 +61,22 @@ Drone::~Drone()
 
 bool Drone::init()
 {
-    QString addr = appSettings->value(kRpcServerAddress).toString();
-    QHostAddress address = addr.isEmpty() ?
-        QHostAddress::Any : QHostAddress(addr);
+    const QString cmdLineAddr = appParams.rpcServerAddress();
+    const QString iniAddr = appSettings->value(kRpcServerAddress).toString();
+    QHostAddress address;
 
     Q_ASSERT(rpcServer);
 
     qRegisterMetaType<SharedProtobufMessage>("SharedProtobufMessage");
 
-    if (address.isNull()) {
-        qWarning("Invalid RpcServer Address <%s> specified. Using 'Any'",
-                qPrintable(addr));
-        address = QHostAddress::Any;
+    if (!rpcListenAddress(cmdLineAddr, iniAddr, &address)) {
+        // Always on stderr: without -d the Qt message handler drops warnings
+        fprintf(stderr, "Invalid listen address <%s> given by %s: "
+                "use an IP address such as 127.0.0.1, or localhost\n",
+                qPrintable(cmdLineAddr.isEmpty() ? iniAddr : cmdLineAddr),
+                cmdLineAddr.isEmpty() ? "RpcServer/Address" : "-a");
+        fflush(stderr);
+        return false;
     }
 
     if (!rpcServer->registerService(service, address, appParams.servicePortNumber()))
