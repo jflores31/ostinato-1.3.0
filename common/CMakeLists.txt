@@ -52,7 +52,6 @@ add_library(ostproto STATIC
     protocollist.h
     protocollistiterator.h
     streambase.h
-    updater.h
     mac.h
     vlan.h
     svlan.h
@@ -89,7 +88,6 @@ add_library(ostproto STATIC
     protocollist.cpp
     protocollistiterator.cpp
     streambase.cpp
-    updater.cpp
     mac.cpp
     vlan.cpp
     svlan.cpp

@@ -40,7 +40,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "fileformat.pb.h"
 
-#include <QDate>
 #include <QDesktopServices>
 #include <QDockWidget>
 #include <QFileDialog>
@@ -514,56 +513,6 @@ void MainWindow::reportLocalServerError()
            "provide the <b>-c</b> option to Ostinato on the command line.</p>"
            "<p>Learn about Ostinato's <a href='%1'>Controller-Agent "
            "architecture</a></p>").arg(jumpUrl("arch")));
-}
-
-void MainWindow::onNewVersion(QString newVersion)
-{
-    QDate today = QDate::currentDate();
-    QDate lastChecked = QDate::fromString(
-                            appSettings->value(kLastUpdateCheck).toString(),
-                            Qt::ISODate);
-    if (lastChecked.daysTo(today) >= 5) {
-        QMessageBox::information(this, tr("Update check"),
-            tr("<p><b>Ostinato version %1 is now available</b> (you have %2). "
-                "See <a href='%3'>change log</a>.</p>"
-                "<p>Visit <a href='%4'>ostinato.org</a> to download.</p>")
-                .arg(newVersion)
-                .arg(version)
-                .arg(jumpUrl("changelog", "app", "status", "update"))
-                .arg(jumpUrl("download", "app", "status", "update")));
-    }
-    else {
-        QLabel *msg = new QLabel(tr("New Ostinato version %1 available. Visit "
-                    "<a href='%2'>ostinato.org</a> to download")
-                .arg(newVersion)
-                .arg(jumpUrl("download", "app", "status", "update")));
-        msg->setOpenExternalLinks(true);
-        statusBar()->addPermanentWidget(msg);
-    }
-
-    appSettings->setValue(kLastUpdateCheck, today.toString(Qt::ISODate));
-    sender()->deleteLater();
-}
-
-void MainWindow::onLatestVersion(QString latestVersion)
-{
-    if (version != latestVersion) {
-        QMessageBox::information(this, tr("Update check"),
-            tr("<p><b>Ostinato version %1 is now available</b> (you have %2). "
-                "See <a href='%3'>change log</a>.</p>"
-                "<p>Visit <a href='%4'>ostinato.org</a> to download.</p>")
-                .arg(latestVersion)
-                .arg(version)
-                .arg(jumpUrl("changelog", "app", "status", "update"))
-                .arg(jumpUrl("download", "app", "status", "update")));
-    }
-    else {
-        QMessageBox::information(this, tr("Update check"),
-            tr("You are already running the latest Ostinato version - %1")
-                .arg(version));
-    }
-
-    sender()->deleteLater();
 }
 
 //! Returns true on success (or user cancel) and false on failure

@@ -11,7 +11,7 @@ Evidence tags: **[observed]** checked in this repository; **[documented]** from 
 ## Context
 
 Whoever reaches drone's TCP port controls it: they can start traffic on any port, capture, and read captures. **[observed]** `docs/next/SECURITY_MODEL.md:26` and `:45`; `server/myservice.cpp` checks nothing.
-- Since OST-015 the drone started by the GUI listens only on 127.0.0.1 (`client/mainwindow.cpp:104`). Every local user of the machine can still reach it.
+- Since OST-015 the drone started by the GUI listens only on 127.0.0.1 (`client/mainwindow.cpp:103`). Every local user of the machine can still reach it.
 - A drone started by hand listens on all interfaces when neither `-a` nor `RpcServer/Address` is given (`server/rpclisten.h:33-36`).
 
 The only request accepted before the version check is `checkVersion` (`rpc/rpcconn.cpp:332-339`). Today it carries only `version` and `client_name` (`common/protocol.proto:24-27`).

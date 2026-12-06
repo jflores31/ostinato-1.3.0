@@ -35,7 +35,6 @@ public:
     MyService* rpcService();
 
 private slots:
-    void onNewVersion(QString version);
     void onLastClientDisconnected();
 
 private:

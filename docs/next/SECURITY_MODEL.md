@@ -23,10 +23,10 @@ Actors: the local user, a peer on the same network, an author of a file the user
 
 | Surface | Where | What is there now | Phase |
 |---|---|---|---|
-| RPC listener on TCP 7878 | `server/rpclisten.h:28-50`, `server/drone.cpp:63-81`, `:98`, `rpc/rpcserver.cpp:45` | no TLS; address from `-a` or `RpcServer/Address`, default all interfaces only for a drone started by hand; an invalid address makes the start fail. Optional token: with `RpcServer/Token` in `drone.ini` (at least 16 characters; `server/drone.cpp:82-96`) only the clients that send it in `checkVersion` get past the version check (`server/versioncheck.h:40-72`, applied at `server/versioncheck.h:75-90`, compared in constant time at `rpc/rpctoken.h:49-62`); the others get `auth_failed` and the connection is closed (`rpc/rpcconn.cpp:206-229`). The token travels in clear text and no log shows it (`rpc/rpctoken.h:96-113`). Without the key nothing is checked | token: done in OST-018; TLS and the rest: Phase 4 (AUT-007, SEC-001 to SEC-006) |
+| RPC listener on TCP 7878 | `server/rpclisten.h:28-50`, `server/drone.cpp:55-73`, `:90`, `rpc/rpcserver.cpp:45` | no TLS; address from `-a` or `RpcServer/Address`, default all interfaces only for a drone started by hand; an invalid address makes the start fail. Optional token: with `RpcServer/Token` in `drone.ini` (at least 16 characters; `server/drone.cpp:74-88`) only the clients that send it in `checkVersion` get past the version check (`server/versioncheck.h:40-72`, applied at `server/versioncheck.h:75-90`, compared in constant time at `rpc/rpctoken.h:49-62`); the others get `auth_failed` and the connection is closed (`rpc/rpcconn.cpp:206-229`). The token travels in clear text and no log shows it (`rpc/rpctoken.h:96-113`). Without the key nothing is checked | token: done in OST-018; TLS and the rest: Phase 4 (AUT-007, SEC-001 to SEC-006) |
 | RPC message size | `rpc/rpcmsglimit.h:31-46`, `rpc/rpcconn.cpp:318-333` | server limit 64 MiB, 64 KiB before `checkVersion`; only `checkVersion` is accepted before the version check (`rpc/rpcconn.cpp:357-363`) | done in OST-005b (`4dec910`) |
 | RPC client reading | `rpc/pbrpcchannel.cpp:268-318` (header checks: type, length, unexpected messages), `:467-537` (reading loop), `:82-95` and `:569-585` (call timeout), `:185-197` (queue limit), `:175-183` (call while not connected), `client/portgroup.cpp:77-85` | a response, error or notification that declares more than 64 MiB is rejected when its header arrives, and so is a response, error or binary blob nobody is waiting for (or for another method) and a message of an unknown type, which cut the connection; a binary blob has no limit because it goes to a file, not to memory; a call that makes no progress (no byte sent or received) for `RpcClient/CallTimeout` ms (30 s) drops the connection and the GUI reconnects; at most 1000 calls wait in the queue; a call made while not connected fails at once. The client reads straight from the socket (`:467-537`): a header split across reads, and a body that arrives in pieces, are put together before they are used, so the stream cannot desynchronize; a body that is not valid protobuf fails the call (response) or is dropped with a warning (notification) | done in OST-016 and OST-016b |
-| Local drone started by the GUI | `client/mainwindow.cpp:78-104` | `localServer_->start(serverApp, {"-a", "127.0.0.1"})`: it listens only on loopback, whatever `drone.ini` says | done in OST-015 |
+| Local drone started by the GUI | `client/mainwindow.cpp:77-103` | `localServer_->start(serverApp, {"-a", "127.0.0.1"})`: it listens only on loopback, whatever `drone.ini` says | done in OST-015 |
 | Native files | `common/nativefileformat.cpp:94` | `buf.resize(file.size())` without a cap | Phase 2 (proposed) |
 | PCAP import | `common/pcapfileformat.cpp` | checks added in OST-002 (`6be5dab`); see F-01 to F-06 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) | Phase 2 |
 | External processes | `common/pcapfileformat.cpp:120-153` (gzip), :194-212 (TShark), :355 and :416 (awk), :451 (diff) | started with `QProcess` without a shell and without a timeout; the program paths come from `common/ostprotolib.cpp` | Phase 2 |
@@ -35,6 +35,7 @@ Actors: the local user, a peer on the same network, an author of a file the user
 | Received packets: signature trailer parser | `common/sign.cpp:257-291`, `common/sign.cpp:297-345`; caller `server/pcaprxstats.cpp:146-164` | length checks and an initialized output added in OST-003 (`7d77fde`); no fuzzing yet | Phase 3 (proposed) |
 | `drone.ini` | `server/drone_main.cpp:106-118` | whoever can write the file decides the listen address, the BPF filter (`Internal/RxStatsFilter`) and the interfaces (`PortList/Include`, `PortList/Exclude`); drone does not check the file permissions (R-11 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md)) | Phase 4 or later |
 | Windows exclusive control | `server/winpcapport.cpp:105-148` | runs `bindconfig.exe` from the drone folder | Phase 3 (proposed), [not verified] |
+| Outbound connections of drone | none in `server/` (no `Updater`, no `QNetworkAccessManager`: `git grep -n -E "Updater|QNetworkAccessManager" -- server` finds nothing) | drone makes no outbound connection of its own: the check for a new upstream version (plain HTTP, no timeout, no limit on the reply) was removed in OST-019 **[observed]** | done in OST-019 |
 
 ## Controls of Plan section 16.2
 
@@ -52,16 +53,16 @@ IDs and names are those of the Plan Maestro section 27 **[documented]**; "today"
 
 ## How drone chooses its address
 
-`Drone::init` takes the address from `-a` if it is given, otherwise from `RpcServer/Address` (`server/drone.cpp:65-66`, key at `server/settings.h:37`); `rpcListenAddress` decides (`server/rpclisten.h:28-50`). **[observed]**
+`Drone::init` takes the address from `-a` if it is given, otherwise from `RpcServer/Address` (`server/drone.cpp:57-58`, key at `server/settings.h:37`); `rpcListenAddress` decides (`server/rpclisten.h:28-50`). **[observed]**
 
 - The `-a` value wins over `drone.ini`, and an invalid `-a` does not fall back to the file (`server/rpclisten.h:31`).
 - If the chosen text is empty, drone listens on `QHostAddress::Any` (all interfaces): this is what a drone started by hand does, without `-a` and without the key (`server/rpclisten.h:33-36`).
 - `localhost`, in any case, is `127.0.0.1` (`QHostAddress::LocalHost`); no name is resolved (`server/rpclisten.h:38-42`).
 - Anything else is parsed by `QHostAddress::setAddress`, which reads IPv4 and IPv6 literals only (`server/rpclisten.h:44-48`). **[documented]** Qt. Any other text, a host name included, is invalid.
-- An invalid address makes drone write `Invalid listen address <text> given by -a` (or `RpcServer/Address`) on stderr, with `fprintf` because without `-d` Qt messages are dropped, and exit with code 1; it never listens on Any (`server/drone.cpp:73-80`). **[observed]** Tested for the parts in `tests/tst_droneparams.cpp` (`listenAddress`).
+- An invalid address makes drone write `Invalid listen address <text> given by -a` (or `RpcServer/Address`) on stderr, with `fprintf` because without `-d` Qt messages are dropped, and exit with code 1; it never listens on Any (`server/drone.cpp:65-72`). **[observed]** Tested for the parts in `tests/tst_droneparams.cpp` (`listenAddress`).
 - A valid address that is not one of the machine makes `listen` fail and drone exit with 1; the reason is only logged with `-d` (`rpc/rpcserver.cpp:47-49`). **[observed]**
 
-Command-line options are `-a <address>`, `-d`, `-h`, `-p <port-number>` and `-v` (`server/params.cpp:48-53`; usage text at `:65`). The default port is set at `server/params.cpp:33`; the client default is `client/portgroup.h:39`. **[observed]** The GUI starts its own drone with `-a 127.0.0.1` (`client/mainwindow.cpp:104`), so that drone ignores `RpcServer/Address`. **[observed]**
+Command-line options are `-a <address>`, `-d`, `-h`, `-p <port-number>` and `-v` (`server/params.cpp:48-53`; usage text at `:65`). The default port is set at `server/params.cpp:33`; the client default is `client/portgroup.h:39`. **[observed]** The GUI starts its own drone with `-a 127.0.0.1` (`client/mainwindow.cpp:103`), so that drone ignores `RpcServer/Address`. **[observed]**
 
 ## Operations guide
 
@@ -76,14 +77,14 @@ Address=127.0.0.1
 
 Where the file lives (`server/drone_main.cpp:106-118`): if `drone.ini` exists next to `drone.exe` (the folder `bin` of the distribution), drone uses it (portable mode); otherwise it uses `QSettings(IniFormat, UserScope, "Ostinato", "drone")`, which is not the registry. **[observed]** On Windows that is `%APPDATA%\Ostinato\drone.ini` and on Linux `~/.config/Ostinato/drone.ini`. **[documented]** Qt. With `-d`, drone prints the file in use (`server/drone_main.cpp:118`, `qDebug("Settings: ...")`).
 
-`-a 127.0.0.1` does the same without touching `drone.ini`, and wins over it. The drone started by `Ostinato.exe` already does this: the GUI starts it with `-a 127.0.0.1` (`client/mainwindow.cpp:104`), so `RpcServer/Address` does not affect it. **[observed]** `localhost` works in both places and means `127.0.0.1`; another name makes drone refuse to start.
+`-a 127.0.0.1` does the same without touching `drone.ini`, and wins over it. The drone started by `Ostinato.exe` already does this: the GUI starts it with `-a 127.0.0.1` (`client/mainwindow.cpp:103`), so `RpcServer/Address` does not affect it. **[observed]** `localhost` works in both places and means `127.0.0.1`; another name makes drone refuse to start.
 
 ### Other keys of `drone.ini`
 
 | Key | Use | Evidence |
 |---|---|---|
 | `Internal/RxStatsFilter` | BPF filter of the statistics receiver, compiled at start | `server/pcaprxstats.cpp:85-87`, :121; key at `server/settings.h:49` |
-| `RpcServer/StopTransmitOnLastDisconnect` | `true` stops the transmission of all ports when the last RPC connection closes; off by default (first piece of SEC-006) | `server/drone.cpp:107-115`, :131-142; `rpc/rpcserver.cpp:85-99`; key at `server/settings.h:38-39` |
+| `RpcServer/StopTransmitOnLastDisconnect` | `true` stops the transmission of all ports when the last RPC connection closes; off by default (first piece of SEC-006) | `server/drone.cpp:99-107`, :117-128; `rpc/rpcserver.cpp:85-99`; key at `server/settings.h:38-39` |
 | `RateAccuracy` | TX timing mode | `server/portmanager.cpp:234` |
 | `PortList/Include`, `PortList/Exclude` | which interfaces drone uses | `server/portmanager.cpp:249-251` |
 

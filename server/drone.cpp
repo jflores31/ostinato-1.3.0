@@ -25,7 +25,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "rpcserver.h"
 #include "rpctoken.h"
 #include "settings.h"
-#include "../common/updater.h"
 
 #include <QMetaType>
 
@@ -37,8 +36,6 @@ extern Params appParams;
 Drone::Drone(QObject *parent)
      : QObject(parent)
 {
-    Updater *updater = new Updater();
-
 #ifdef QT_DEBUG
     bool enableLogs = true;
 #else
@@ -47,11 +44,6 @@ Drone::Drone(QObject *parent)
 
     rpcServer = new RpcServer(enableLogs);
     service = new MyService();
-
-    connect(updater, SIGNAL(newVersionAvailable(QString)),
-            this, SLOT(onNewVersion(QString)));
-    updater->checkForNewVersion();
-
 }
 
 Drone::~Drone()
@@ -120,12 +112,6 @@ bool Drone::init()
 MyService* Drone::rpcService()
 {
     return service;
-}
-
-void Drone::onNewVersion(QString newVersion)
-{
-    qWarning("%s", qPrintable(QString("New Ostinato version %1 available. "
-                "Visit http://ostinato.org to download").arg(newVersion)));
 }
 
 void Drone::onLastClientDisconnected()

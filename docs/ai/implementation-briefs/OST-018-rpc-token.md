@@ -341,7 +341,7 @@ Instalación en `out/live-test/ost018`, drone con `-a 127.0.0.1` y la GUI con `-
   - la GUI con `-c` y un `ostinato.ini` portable vacío;
   - sesiones generadas con un port group (`127.0.0.1:7878`) y con dos (7878 y 7879);
   - token de prueba aleatorio de 32 caracteres hexadecimales.
-  - Sin tráfico: solo RPC en `127.0.0.1`.
+  - Tráfico: el RPC en `127.0.0.1` y, sin que se supiera entonces, la consulta de versión que drone hacía a upstream en cada arranque (HTTP a `update.ostinato.org`; en el log con `-d` del paso 6 salen `Updater: user-agent: ...` y `Updater: latest version = 2.1.0`). OST-019 la quita.
   - Toda la interacción fue por patrones de UIA (`ValuePattern`, `TogglePattern`, `InvokePattern`, `WindowPattern.Close`), sin entrada sintética.
 - **1. Token de 15 caracteres:** drone escribe `RpcServer/Token is too short: use at least 16 characters`, sale con código 1 y no escucha.
 - **2. Token válido, GUI sin token:**
@@ -369,4 +369,4 @@ Instalación en `out/live-test/ost018`, drone con `-a 127.0.0.1` y la GUI con `-
 ## Aprobaciones
 - ADR-0003: aprobado por el usuario el 2026-12-06 ("Si con las mejoras").
 - Revisión de Opus: **PASS** (2026-12-06) tras la ronda 3, en código, tests, documentación y la prueba a mano.
-- Aprobación del usuario: el ADR cubre el diseño. La prueba a mano no genera tráfico (solo RPC en 127.0.0.1).
+- Aprobación del usuario: el ADR cubre el diseño. La prueba a mano solo debía generar RPC en 127.0.0.1; drone hizo además, en cada arranque, su consulta de versión a upstream, que quita OST-019.

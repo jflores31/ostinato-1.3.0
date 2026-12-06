@@ -92,7 +92,6 @@ const QString kApplicationWindowGeometryKey("LastUse/ApplicationWindowGeometry")
 const QString kApplicationWindowLayout("LastUse/ApplicationWindowLayout");
 // Version of the saved layout - see kMainWindowLayoutVersion
 const QString kLayoutVersionKey("mainWindow/layoutVersion");
-const QString kLastUpdateCheck("LastUse/UpdateCheck");
 
 #endif
 
