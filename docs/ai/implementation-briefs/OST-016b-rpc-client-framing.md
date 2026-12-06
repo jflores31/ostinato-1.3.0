@@ -243,6 +243,12 @@ Slots nuevos en `tests/tst_pbrpcchannel.cpp`, con los helpers que ya hay (`frame
     2. Un drone hostil que envíe otra RESPONSE del mismo método haría ejecutar el mismo `done` dos veces.
 
     Un drone 1.3.0 no hace lo segundo, y lo primero necesita una notificación con el diálogo abierto 30 s. Se cierra con una guarda en `on_mpSocket_readyRead()` mientras corre `done->Run()`: el bucle de fuera sigue leyendo al volver.
+
+    **Corrección (OST-016c):** este riesgo estaba mal explicado y no existe así.
+    - Qt no emite `readyRead()` de forma recursiva ("readyRead() is not emitted recursively", documentación de `QIODevice::readyRead`), y el slot está conectado de forma directa.
+    - Por eso, mientras corre `done->Run()`, no se vuelve a entrar en `on_mpSocket_readyRead()`: lo que llega espera en el buffer.
+    - Además, el temporizador está parado durante el `done`.
+    - Lo que sí pasaba era otra cosa: que la conexión se reinicie, y se reconecte, durante el `done`. Al volver, `finishCall()` borraba el estado de la conexión nueva. Lo corrige OST-016c (`docs/ai/implementation-briefs/OST-016c-rpc-reset-during-done.md`).
 - **Corrección de Opus:** en `SECURITY_MODEL.md:28`, la cita de las comprobaciones de la cabecera pasa de `:267-319` a `:267-317`.
 - **Comprobación manual, sin tráfico.** Montaje:
   - instalación limpia en `out/live-test/ost016b`;

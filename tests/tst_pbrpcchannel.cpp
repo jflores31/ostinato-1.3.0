@@ -32,6 +32,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QtEndian>
 #include <QtTest>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -56,6 +57,19 @@ public:
 
 private:
     PbRpcChannel *channel_;
+};
+
+// Closure that runs a function when the call completes (it may spin the event
+// loop, as a modal dialog does)
+class FunctionClosure : public ::google::protobuf::Closure
+{
+public:
+    explicit FunctionClosure(std::function<void()> fn) : fn_(std::move(fn)) {}
+    void Run() override { runs++; if (fn_) fn_(); }
+    int runs{0};
+
+private:
+    std::function<void()> fn_;
 };
 
 // One checkVersion call: the controller owns the request and the response
@@ -181,6 +195,8 @@ private slots:
     void malformedReplyFailsCall();
     void malformedNotificationIsDropped();
     void doneThatTearsDownStopsReading();
+    void resetDuringDoneKeepsTheNewCall();
+    void longDoneReadsNothingMore();
 
 private:
     // What a notification slot gets (the channel deletes it after the emit)
@@ -857,6 +873,101 @@ void TestPbRpcChannel::doneThatTearsDownStopsReading()
     QCOMPARE(tearDown.runs, 1);
     QCOMPARE(errors.count(), 0);
     QCOMPARE(channel_->state(), QAbstractSocket::UnconnectedState);
+}
+
+// A done() that spins the event loop (a modal dialog) sees the connection
+// drop and come back with a new call in flight: finishing the old call must
+// leave that new call alone
+void TestPbRpcChannel::resetDuringDoneKeepsTheNewCall()
+{
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    Call second;
+    QTcpSocket *newPeer = nullptr;
+    bool doneFinished = false;
+    FunctionClosure firstDone([&]() {
+        channel_->tearDown();
+        QTRY_COMPARE_WITH_TIMEOUT(channel_->state(),
+                                  QAbstractSocket::UnconnectedState, 2000);
+
+        channel_->establish();
+        QTRY_VERIFY_WITH_TIMEOUT(server_.hasPendingConnections(), 2000);
+        newPeer = server_.nextPendingConnection();
+        QVERIFY(newPeer != nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(channel_->state(),
+                                  QAbstractSocket::ConnectedState, 2000);
+
+        second.start(channel_);
+        QTRY_VERIFY_WITH_TIMEOUT(newPeer->bytesAvailable() > 0, 2000);
+        newPeer->readAll();
+        doneFinished = true;
+    });
+
+    Call first;
+    first.start(channel_, &firstDone);
+    waitForRequest();
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody()));
+
+    QTRY_VERIFY_WITH_TIMEOUT(doneFinished, 5000);
+    QCOMPARE(firstDone.runs, 1);
+    QVERIFY(newPeer != nullptr);
+
+    // Now drone answers the call of the new connection
+    newPeer->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                         compatibleBody()));
+    newPeer->flush();
+
+    QTRY_COMPARE_WITH_TIMEOUT(second.closure.runs, 1, 2000);
+    QVERIFY(!second.controller.Failed());
+    QCOMPARE(errors.count(), 0);
+    QCOMPARE(firstDone.runs, 1);
+    QCOMPARE(channel_->state(), QAbstractSocket::ConnectedState);
+}
+
+// While a done() runs nothing more is read from the socket and the timer of
+// the call does not cut it
+void TestPbRpcChannel::longDoneReadsNothingMore()
+{
+    channel_->setCallTimeout(100);
+    connectChannel();
+    collectNotifications();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+    QSignalSpy timedOut(channel_, &PbRpcChannel::callTimedOut);
+    QSignalSpy disconnected(channel_, &PbRpcChannel::disconnected);
+
+    int during = -1;
+    bool doneFinished = false;
+    FunctionClosure longDone([&]() {
+        QTimer::singleShot(50, peer_, [this]() {
+            peer_->write(frame(PB_MSG_TYPE_NOTIFY, OstProto::portConfigChanged,
+                               notificationBody(1)));
+            peer_->flush();
+        });
+        QTest::qWait(400);      // 4x the call timeout
+        during = int(notifs_.size());
+        doneFinished = true;
+    });
+
+    Call call;
+    call.start(channel_, &longDone);
+    waitForRequest();
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody()));
+
+    QTRY_VERIFY_WITH_TIMEOUT(doneFinished, 5000);
+    QCOMPARE(during, 0);
+    QCOMPARE(longDone.runs, 1);
+
+    // The notification waited in the socket and is read once done() is over
+    QTRY_COMPARE_WITH_TIMEOUT(int(notifs_.size()), 1, 2000);
+    QCOMPARE(notifs_[0].type, int(OstProto::portConfigChanged));
+    QCOMPARE(notifs_[0].ports, 1);
+    QCOMPARE(timedOut.count(), 0);
+    QCOMPARE(disconnected.count(), 0);
+    QCOMPARE(errors.count(), 0);
+    QCOMPARE(channel_->state(), QAbstractSocket::ConnectedState);
 }
 
 QTEST_GUILESS_MAIN(TestPbRpcChannel)

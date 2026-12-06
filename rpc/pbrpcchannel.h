@@ -92,6 +92,10 @@ class PbRpcChannel : public QObject, public ::google::protobuf::RpcChannel
     QTimer *callTimer_;
     int callTimeoutMs_{0};
 
+    // Times the state of the connection was reset: finishCall() compares it
+    // before and after done->Run() to know if that closure reset it
+    quint64 connectionResets_{0};
+
     void restartCallTimer();
     void resetStreams();
     void resetConnectionState();

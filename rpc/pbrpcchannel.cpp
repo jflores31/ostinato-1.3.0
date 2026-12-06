@@ -106,6 +106,7 @@ void PbRpcChannel::resetStreams()
 // message half received) may survive into the next one. Safe to call twice.
 void PbRpcChannel::resetConnectionState()
 {
+    connectionResets_++;
     callTimer_->stop();
 
     pendingMethodId = -1;
@@ -437,7 +438,15 @@ void PbRpcChannel::finishCall()
 {
     // done may send the next call: the timer of this one is over
     callTimer_->stop();
+
+    const quint64 resets = connectionResets_;
     done->Run();
+
+    // A modal dialog inside done() runs the event loop: the connection may
+    // have dropped and come back with a new call already sent. That state
+    // (and that queue) belongs to the new connection: leave it alone.
+    if (connectionResets_ != resets)
+        return;
 
     pendingMethodId = -1;
     this->method = NULL;
