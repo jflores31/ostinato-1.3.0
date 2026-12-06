@@ -32,8 +32,9 @@ Actors: the local user, a peer on the same network, an author of a file the user
 | External processes | `common/pcapfileformat.cpp:120-153` (gzip), :194-212 (TShark), :355 and :416 (awk), :451 (diff) | started with `QProcess` without a shell and without a timeout; the program paths come from `common/ostprotolib.cpp` | Phase 2 |
 | User scripts | `common/userscript.cpp:37` | `QJSEngine` with no time or memory limit; drone also runs scripts that arrive in RPC streams (`common/protocolmanager.cpp:142-143`) | S2 (SEC-004) |
 | Emulated devices parsing | `server/emulparse.h` (ARP :87, ICMP echo :118, NDP :147, VLAN tags :44), used at `server/devicemanager.cpp:236-275`, :366-381 and `server/emuldevice.cpp:206` | bounds checks added in OST-005b (`4dec910`) | done |
-| Received packets: signature trailer parser | `common/sign.cpp:257-291`, `common/sign.cpp:297-345`; caller `server/pcaprxstats.cpp:146-164` | length checks and an initialized output added in OST-003 (`7d77fde`); no fuzzing yet | Phase 3 (proposed) |
+| Received packets: signature trailer parser | `common/sign.cpp:257-291`, `common/sign.cpp:297-345`; caller `server/pcaprxstats.cpp:127-147` | length checks and an initialized output added in OST-003 (`7d77fde`); no fuzzing yet | Phase 3 (proposed) |
 | `drone.ini` | `server/drone_main.cpp:106-118` | whoever can write the file decides the listen address, the BPF filter (`Internal/RxStatsFilter`) and the interfaces (`PortList/Include`, `PortList/Exclude`); drone does not check the file permissions (R-11 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md)) | Phase 4 or later |
+| Captures and drone's own RPC | `server/pcapport.cpp:444-458`, `server/pcapfilters.h:86-89`, port from `server/params.h:31` | every capture of drone applies `not (tcp port <RPC port>)` before it dumps (7878 by default, `-p` changes it), so a capture, on the loopback adapter above all, no longer holds the RPC between the GUI and drone, the token in clear text included; if the filter cannot be compiled or applied, drone warns and captures everything as before; the traffic of any other program on that TCP port is left out too (A4, OST-020) | done in OST-020 |
 | Windows exclusive control | `server/winpcapport.cpp:105-148` | runs `bindconfig.exe` from the drone folder | Phase 3 (proposed), [not verified] |
 | Outbound connections of drone | none in `server/` (no `Updater`, no `QNetworkAccessManager`: `git grep -n Updater -- server` and `git grep -n QNetworkAccessManager -- server` find nothing) | drone makes no outbound connection of its own: the check for a new upstream version (plain HTTP, no timeout, no limit on the reply) was removed in OST-019 **[observed]** | done in OST-019 |
 
@@ -46,7 +47,7 @@ IDs and names are those of the Plan Maestro section 27 **[documented]**; "today"
 | Permissions and roles (viewer, operator, admin) | AUT-007 RBAC/TLS | only the optional token (OST-018): a client that sends it can do everything, one that does not gets nothing past `checkVersion`; no roles **[observed]** `server/myservice.cpp:795-807`, `rpc/rpcconn.cpp:357-363` | roles: Phase 4 |
 | TLS | AUT-007 RBAC/TLS | none: the RPC is plain TCP **[observed]** `rpc/pbrpcchannel.cpp:44` (a `QTcpSocket`, no TLS); the token of OST-018 is sent in clear text | Phase 4 |
 | Rate limit | SEC-001 Rate guard | none | Phase 4 |
-| Allowlist of interfaces | no ID in the Plan list (SEC-002 is a target allowlist) | partial: `PortList/Include` and `PortList/Exclude` **[observed]** `server/portmanager.cpp:249-251`; no allowlist of destinations | Phase 4 |
+| Allowlist of interfaces | no ID in the Plan list (SEC-002 is a target allowlist) | partial: `PortList/Include` and `PortList/Exclude` **[observed]** `server/portmanager.cpp:244-262` (called at :84), `server/portlistfilter.h:36-72`; on Windows a pattern matches the name `\Device\NPF_{...}` or the description (the connection name), elsewhere the name; no allowlist of destinations | Phase 4 |
 | Audit log | SEC-005 Audit trail | none | Phase 4 |
 | Parser limits | -- | yes: PCAP import (OST-002, `6be5dab`), signature parser (OST-003, `7d77fde`), RPC and device packet bounds (OST-005b, `4dec910`) | done; more in Phase 2 and S3 |
 | Script sandbox | SEC-004 Script sandbox | none: `QJSEngine` without limits (F-15) | S2 |
@@ -83,10 +84,10 @@ Where the file lives (`server/drone_main.cpp:106-118`): if `drone.ini` exists ne
 
 | Key | Use | Evidence |
 |---|---|---|
-| `Internal/RxStatsFilter` | BPF filter of the statistics receiver, compiled at start | `server/pcaprxstats.cpp:85-87`, :121; key at `server/settings.h:49` |
+| `Internal/RxStatsFilter` | BPF filter of the statistics receiver, compiled at start; it replaces the default filter, which depends on the link type of the interface (`DLT_EN10MB` keeps the filter with `vlan`; `DLT_NULL`, Npcap's loopback adapter, gets it without `vlan`) | `server/pcaprxstats.cpp:76-86`, :102; default at `server/pcapfilters.h:35-74`; key at `server/settings.h:51` |
 | `RpcServer/StopTransmitOnLastDisconnect` | `true` stops the transmission of all ports when the last RPC connection closes; off by default (first piece of SEC-006) | `server/drone.cpp:99-107`, :117-128; `rpc/rpcserver.cpp:85-99`; key at `server/settings.h:38-39` |
-| `RateAccuracy` | TX timing mode | `server/portmanager.cpp:234` |
-| `PortList/Include`, `PortList/Exclude` | which interfaces drone uses | `server/portmanager.cpp:249-251` |
+| `RateAccuracy` | TX timing mode | `server/portmanager.cpp:231` |
+| `PortList/Include`, `PortList/Exclude` | which interfaces drone uses: shell wildcards, case sensitive, against the name or (Windows) the description of the interface | `server/portmanager.cpp:244-262`, `server/portlistfilter.h:36-72`; keys at `server/settings.h:45-46` |
 
 ### Privileges
 

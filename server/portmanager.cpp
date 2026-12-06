@@ -24,6 +24,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "interfaceinfo.h"
 #include "linuxport.h"
 #include "pcapport.h"
+#include "portlistfilter.h"
 #include "settings.h"
 #include "turbo.h"
 #include "winpcapport.h"
@@ -80,11 +81,7 @@ PortManager::PortManager()
         if (device->description)
             qDebug(" (%s)\n", device->description);
 
-#if defined(Q_OS_WIN32)
-        if (!filterAcceptsPort(device->description))
-#else
-        if (!filterAcceptsPort(device->name))
-#endif
+        if (!filterAcceptsPort(device->name, device->description))
         {
             qDebug("%s (%s) rejected by filter. Skipping!",
                     device->name, device->description);
@@ -244,45 +241,23 @@ AbstractPort::Accuracy PortManager::rateAccuracy()
     return AbstractPort::kHighAccuracy;
 }
 
-bool PortManager::filterAcceptsPort(const char *name)
+bool PortManager::filterAcceptsPort(const char *name, const char *description)
 {
-    QStringList includeList = appSettings->value(kPortListIncludeKey)
-                                    .toStringList();
-    QStringList excludeList = appSettings->value(kPortListExcludeKey)
-                                    .toStringList();
-    const QString portName = QString::fromUtf8(name);
+    const QStringList includeList = appSettings->value(kPortListIncludeKey)
+                                        .toStringList();
+    const QStringList excludeList = appSettings->value(kPortListExcludeKey)
+                                        .toStringList();
+    QStringList names;
 
-    // Shell style wildcard matched against the whole port name, like the
-    // old QRegExp::Wildcard exactMatch(). NonPathWildcardConversion keeps
-    // '*' matching '\' too - Windows port names look like \Device\NPF_{...}
-    auto wildcardMatch = [&portName](const QString &wildcard) {
-        return QRegularExpression(
-                QRegularExpression::wildcardToRegularExpression(wildcard,
-                    QRegularExpression::NonPathWildcardConversion))
-            .match(portName).hasMatch();
-    };
+    // Windows port names look like \Device\NPF_{...}; the description is the
+    // name of the connection (see GetPortList()), which users know better, so
+    // a pattern may match either. Elsewhere the port is known by its name
+    names << QString::fromUtf8(name);
+#if defined(Q_OS_WIN32)
+    names << QString::fromUtf8(description);
+#else
+    Q_UNUSED(description);
+#endif
 
-    // An empty (or missing) includeList accepts all ports
-    // NOTE: A blank "IncludeList=" is read as a stringlist with one
-    // string which is empty => treat it same as an empty stringlist
-    if (includeList.isEmpty()
-            || (includeList.size() == 1 && includeList.at(0).isEmpty()))
-        goto _include_pass;
-
-    foreach (QString str, includeList) {
-        if (wildcardMatch(str))
-            goto _include_pass;
-    }
-
-    // IncludeList is not empty and port did not match a pattern
-    return false;
-
-_include_pass:
-    foreach (QString str, excludeList) {
-        if (wildcardMatch(str))
-            return false;
-    }
-
-    // Port did not match a pattern in ExcludeList
-    return true;
+    return portListAccepts(includeList, excludeList, names);
 }

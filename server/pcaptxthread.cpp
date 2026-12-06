@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "pcaptxthread.h"
 
+#include "pcapfilters.h"
 #include "sign.h"
 #include "statstuple.h"
 #include "timestamp.h"
@@ -52,6 +53,7 @@ PcapTxThread::PcapTxThread(const char *device)
         goto _open_error;
 
     usingInternalHandle_ = true;
+    updateSendQueueUsable();
 
     stats_ = NULL;
 
@@ -232,6 +234,17 @@ void PcapTxThread::setHandle(pcap_t *handle)
         pcap_close(handle_);
     handle_ = handle;
     usingInternalHandle_ = false;
+    updateSendQueueUsable();
+}
+
+// Called whenever handle_ changes
+void PcapTxThread::updateSendQueueUsable()
+{
+    sendQueueUsable_ = handle_ && sendQueueSupported(pcap_datalink(handle_));
+    if (handle_ && !sendQueueUsable_)
+        qDebug("%s: link type %d does not support send queues, sending "
+               "packet by packet", qPrintable(objectName()),
+               pcap_datalink(handle_));
 }
 
 void PcapTxThread::setStats(StatsTuple *stats)
@@ -326,8 +339,10 @@ _restart:
                 TimeStamp ovrStart, ovrEnd;
 
                 // Use Windows-only pcap_sendqueue_transmit() if duration < 1s
-                // and no stream timing is configured
-                if (seq->usecDuration_ <= long(1e6) && firstTtagPkt_ < 0) {
+                // and no stream timing is configured and the link type of
+                // the device takes send queues (not Npcap's loopback adapter)
+                if (sendQueueUsable_ && seq->usecDuration_ <= long(1e6)
+                        && firstTtagPkt_ < 0) {
                     getTimeStamp(&ovrStart);
                     // Returns the number of bytes of the send queue buffer
                     // actually sent; less than queue->len means an error

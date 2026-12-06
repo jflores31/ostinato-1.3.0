@@ -159,3 +159,14 @@ ost_add_test(tst_tokenprompt
         ${PROJECT_SOURCE_DIR}/client/rpctokenstore.h
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS Qt6::Widgets)
+
+# Link type dependent filters of drone, compiled with libpcap (server/pcapfilters.h)
+ost_add_test(tst_pcapfilters
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostpcap Qt6::Core)
+target_compile_definitions(tst_pcapfilters PRIVATE WIN32_LEAN_AND_MEAN)
+
+# PortList of drone.ini matched against name and description (server/portlistfilter.h)
+ost_add_test(tst_portlistfilter
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)

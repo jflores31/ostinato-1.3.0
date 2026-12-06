@@ -70,6 +70,7 @@ private:
     int sendQueueTransmit(pcap_t *p, PacketSequence *seq,
             qint64 &overHead, int sync);
     void updateTxStreamStats();
+    void updateSendQueueUsable();
 
     // Intermediate state variables used while building the packet list
     PacketSequence *currentPacketSequence_;
@@ -87,6 +88,7 @@ private:
 
     bool usingInternalHandle_;
     pcap_t *handle_;
+    bool sendQueueUsable_{false}; // link type of handle_ takes a send queue
     volatile bool stop_;
     volatile State state_;
 
