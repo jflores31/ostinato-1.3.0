@@ -186,6 +186,12 @@ ost_add_test(tst_rpcblob
     INCLUDES ${PROJECT_SOURCE_DIR}/rpc
     LIBS Qt6::Core)
 
+# Frame length of a stream: min above max in StreamBase, validation for the stream dialog (client/framelencheck.h)
+ost_add_test(tst_framelen
+    SOURCES linkstubs.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS ostproto ostversion)
+
 # Capture file of a client Port: replaced by the next one, removed with the port (client/port.cpp)
 ost_add_test(tst_portcapture
     SOURCES

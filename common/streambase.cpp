@@ -226,13 +226,18 @@ quint16    StreamBase::frameLen(int streamIndex) const
             pktLen = mCore->frame_len();
             break;
         case e_fl_inc:
-            pktLen = frameLenMin() + (streamIndex %
-                (frameLenMax() - frameLenMin() + 1));
-            break;
         case e_fl_dec:
-            pktLen = frameLenMax() - (streamIndex %
-                (frameLenMax() - frameLenMin() + 1));
+        {
+            // A minimum above the maximum is one length, the minimum
+            const int range = frameLenMax() - frameLenMin() + 1;
+            if (range <= 0)
+                pktLen = frameLenMin();
+            else if (lenMode() == e_fl_inc)
+                pktLen = frameLenMin() + (streamIndex % range);
+            else
+                pktLen = frameLenMax() - (streamIndex % range);
             break;
+        }
         case e_fl_random:
             //! \todo (MED) This 'random' sequence is same across iterations
         {
@@ -304,6 +309,8 @@ quint16 StreamBase::frameLenAvg() const
         avgFrameLen = frameLen();
     else if (lenMode() == e_fl_imix)
         avgFrameLen = (7*64 + 4*594 + 1*1518)/12; // 64,594,1518 in 7:4:1 ratio
+    else if (frameLenMin() > frameLenMax())
+        avgFrameLen = frameLenMin(); // the only length sent
     else
         avgFrameLen = (frameLenMin() + frameLenMax())/2;
 
@@ -490,8 +497,12 @@ int StreamBase::frameSizeVariableCount() const
         case e_fl_inc:
         case e_fl_dec:
         case e_fl_random:
-            count = qMin(frameLenMax() - frameLenMin() + 1, frameCount());
+        {
+            // A minimum above the maximum counts as one length
+            const int range = qMax(frameLenMax() - frameLenMin() + 1, 1);
+            count = qMin(range, frameCount());
             break;
+        }
         case e_fl_imix:
             count = 12; // 7:4:1 ratio, so 7+4+1
             break;
@@ -500,7 +511,7 @@ int StreamBase::frameSizeVariableCount() const
             break;
     }
 
-    return count;
+    return qMax(count, 1);
 }
 
 int StreamBase::frameVariableCount() const

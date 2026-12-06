@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QRegularExpression>
 
 #include "streamconfigdialog.h"
+#include "framelencheck.h"
 #include "stream.h"
 #include "abstractprotocol.h"
 #include "abstractprotocolconfig.h"
@@ -1232,6 +1233,25 @@ void StreamConfigDialog::on_leBitsPerSec_textEdited(const QString &text)
 
 bool StreamConfigDialog::isCurrentStreamValid()
 {
+    const FrameLengthCheck lenCheck = checkFrameLengthInput(
+            cmbPktLenMode->currentIndex(), lePktLen->text(),
+            lePktLenMin->text(), lePktLenMax->text(),
+            MIN_PKT_LEN, MAX_PKT_LEN);
+    if (lenCheck.field != FrameLengthField::None)
+    {
+        QMessageBox::warning(this, tr("Invalid Frame Length"), lenCheck.error);
+        twTopLevel->setCurrentWidget(packetConfigTab);
+
+        QLineEdit *field = lePktLen;
+        if (lenCheck.field == FrameLengthField::Min)
+            field = lePktLenMin;
+        else if (lenCheck.field == FrameLengthField::Max)
+            field = lePktLenMax;
+        field->setFocus();
+        field->selectAll();
+        return false;
+    }
+
     QStringList log;
 
     if ((mPort.transmitMode() == OstProto::kInterleavedTransmit)

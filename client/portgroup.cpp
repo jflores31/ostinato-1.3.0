@@ -591,7 +591,12 @@ void PortGroup::when_configApply(int portIndex)
     Q_ASSERT(portIndex < mPorts.size());
 
     if (state() != QAbstractSocket::ConnectedState)
+    {
+        // Close the "applying" message of the ports window
+        qWarning("%s: not connected, nothing applied", __FUNCTION__);
+        emit applyFinished();
         return;
+    }
 
     QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
     mainWindow->setDisabled(true);
