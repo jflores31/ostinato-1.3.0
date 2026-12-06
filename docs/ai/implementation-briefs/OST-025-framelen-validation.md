@@ -126,7 +126,7 @@
 
 ## Aprobaciones
 - Revisión de Opus: aprobada (PASS en una ronda; ver "Revisión de Opus").
-- Aprobación del usuario: no hace falta (riesgo medio, sin dependencias, red real, push ni release). El usuario pidió la tarea: "Sí, OST-025".
+- Aprobación del usuario: no hace falta (riesgo medio, sin dependencias, red real, push ni release). El usuario pidió la tarea: "Sí, OST-025". La prueba en vivo la aprobó aparte: "Si" a probar el aviso por UIA en el loopback y sin tráfico, y "Sí, con Backspace (Recomendado)" a los mensajes de teclado dirigidos.
 
 ## Informe del implementer
 **Archivos tocados**
@@ -199,5 +199,29 @@
 - Quedan para la tarea de interfaz (G33): la validación al salir del campo, el motivo junto al campo y OK desactivado.
 
 **No verificado**
-- El diálogo y D29 no tienen test ni prueba en vivo; se revisaron en el código.
-- La prueba en vivo del aviso se puede hacer por UIA sin teclas de texto: el validador acepta mínimo 256 y máximo 64. Necesita la aprobación del usuario (GUI y drone en el loopback).
+- El diálogo no tiene test, pero se probó después en vivo (ver "Prueba en vivo").
+- D29 no tiene test ni prueba en vivo: el estado del socket que lo dispara es transitorio. Se revisó en el código.
+
+## Prueba en vivo del aviso
+
+Ejecutada el 2026-12-06 tras el commit `dbfc8c0`, con ese código instalado en `out/live-test/ost025`, en modo portable (`User=ost025`). `bin/drone.ini` solo incluye `Adapter for loopback traffic capture`. El log de la GUI (`-d`) es `out/live-test/gui-ost025-1.log`, con 426 líneas, fuera de git.
+
+**Cómo se manejó la GUI**
+- Por UIA (Select, SetValue, ExpandCollapse, SetFocus, `WindowPattern.Close`) y con mensajes de teclado dirigidos por `PostMessage`, solo a ventanas de `ostinato.exe`: flechas, Return, Escape y Backspace, nunca texto.
+- New Stream se abrió con el menú Streams abierto por UIA más Down y Return, así que el diálogo corrió desde el bucle de eventos. Las teclas y SetFocus fueron necesarios porque `SelectionItem.Select` no fija el puerto actual.
+- OK se pulsó con Return, con el foco en `pbOk`, para que el aviso también corriera desde el bucle de eventos y UIA pudiera leerlo.
+
+| Paso | Resultado |
+|---|---|
+| V0 | drone escucha solo en `127.0.0.1:7878`, con el token automático (`auth_token: "<redacted>"`, línea 54). Hay un solo puerto, "Port 0: if0 (Adapter for loopback traffic capture)" |
+| V1 | PASS. Random con mínimo 256 y máximo 64, y OK desde la pestaña Stream Control. Sale "Invalid Frame Length": "Minimum frame length (256 bytes) must not be greater than maximum frame length (64 bytes).", con el icono de aviso y un botón OK. Tras cerrarlo con Return, el diálogo sigue abierto en Protocol Selection, con el foco en `lePktLenMin` (256) |
+| V2 | PASS. Un solo Backspace vacía el mínimo, lo que confirma que el texto estaba seleccionado. OK da "Minimum frame length must be a whole number from 64 to 16384 bytes."; Escape lo cierra y el foco sigue en `lePktLenMin` |
+| V3 | PASS. Fixed con "6" (un Backspace sobre "64"), el valor intermedio que OST-023 no pudo escribir en B10, y OK desde Packet View. Sale "Frame length must be a whole number from 64 to 16384 bytes.". Tras cerrarlo, el diálogo vuelve a Protocol Selection con el foco en `lePktLen` ("6"). El mínimo vacío, desactivado en Fixed, no cuenta |
+| V4 | PASS. Fixed 128 y OK: no sale ningún aviso de longitud, el diálogo se cierra y "ost025-random" aparece en la lista. Con los protocolos por defecto tampoco sale el de preflight. No se pulsó Apply |
+| V5 | PASS. La GUI se cerró con `WindowPattern.Close`. No quedó ningún `ostinato.exe` ni `drone.exe`, y nada escucha en 7878. El log no tiene `addStream`, `modifyStream`, `deleteStream`, `build`, `startTransmit` ni `startCapture`, ni avisos ni errores |
+
+**Observaciones de interfaz (`qt-ui-design`)**
+- El icono del aviso es una imagen sin nombre accesible, el estándar de `QMessageBox`. El título y el texto ya dan el sentido, así que no se pierde información.
+- Tras el aviso, el foco va a un campo cuyo nombre accesible es "Frame Length (including FCS)", el mismo que el de los otros tres: un lector de pantalla no distingue el mínimo de la longitud. Es el punto G30 del plan.
+
+**Veredicto de la prueba: PASS.** D28 queda probado en vivo, también con un valor intermedio.
