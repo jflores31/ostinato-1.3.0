@@ -211,7 +211,7 @@ void PbRpcChannel::CallMethod(
         call.done = done;
 
         pendingCallList.append(call);
-	qDebug("pendingCallList size = %d", pendingCallList.size());
+	qDebug("pendingCallList size = %lld", qlonglong(pendingCallList.size()));
 
         return;
     }
@@ -235,7 +235,7 @@ void PbRpcChannel::CallMethod(
     this->response=response;
     isPending = true;
 
-    len = req->ByteSize();
+    len = int(req->ByteSizeLong());
     *((quint16*)(msg+0)) = qToBigEndian(quint16(PB_MSG_TYPE_REQUEST)); // type
     *((quint16*)(msg+2)) = qToBigEndian(quint16(method->index())); // method id
     *((quint32*)(msg+4)) = qToBigEndian(quint32(len)); // len

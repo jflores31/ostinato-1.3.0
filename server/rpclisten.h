@@ -21,14 +21,20 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QHostAddress>
 #include <QString>
 
-// Address drone listens on: the -a option wins over RpcServer/Address;
-// both empty means all interfaces and "localhost" means 127.0.0.1.
+#include <optional>
+
+// Address drone listens on: the -a option, if given, is the only one used
+// (even if empty: that is an error); else RpcServer/Address, where empty
+// means all interfaces. "localhost" means 127.0.0.1.
 // Returns false, leaving *address unchanged, if the text chosen is
 // neither "localhost" nor an IPv4 or IPv6 address.
-inline bool rpcListenAddress(const QString &cmdLine, const QString &ini,
-                             QHostAddress *address)
+inline bool rpcListenAddress(const std::optional<QString> &cmdLine,
+                             const QString &ini, QHostAddress *address)
 {
-    const QString text = cmdLine.isEmpty() ? ini : cmdLine;
+    const QString text = cmdLine ? *cmdLine : ini;
+
+    if (cmdLine && text.isEmpty())
+        return false;
 
     if (text.isEmpty()) {
         *address = QHostAddress::Any;

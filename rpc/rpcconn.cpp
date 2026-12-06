@@ -176,7 +176,7 @@ void RpcConnection::sendRpcReply(
         goto _exit;
     }
 
-    len = response->ByteSize();
+    len = int(response->ByteSizeLong());
     writeHeader(msg, PB_MSG_TYPE_RESPONSE, pendingMethodId, len);
 
     // Avoid printing stats since it happens once every couple of seconds
@@ -256,7 +256,7 @@ void RpcConnection::sendNotification(int notifType,
         return;
     }
 
-    len = notifData->ByteSize();
+    len = int(notifData->ByteSizeLong());
     writeHeader(msg, PB_MSG_TYPE_NOTIFY, notifType, len);
 
     qDebug("Server(%s): sending %d bytes to client <----",

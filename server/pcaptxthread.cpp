@@ -119,8 +119,8 @@ void PcapTxThread::loopNextPacketSet(qint64 size, qint64 repeats,
 {
     currentPacketSequence_ = new PacketSequence(trackStreamStats_);
     currentPacketSequence_->repeatCount_ = repeats;
-    currentPacketSequence_->usecDelay_ = repeatDelaySec * long(1e6)
-                                            + repeatDelayNsec/1000;
+    currentPacketSequence_->usecDelay_ =
+            usecFromSecNsec(repeatDelaySec, repeatDelayNsec);
 
     repeatSequenceStart_ = packetSequenceList_.size();
     repeatSize_ = size;
@@ -147,9 +147,7 @@ bool PcapTxThread::appendToPacketList(long sec, long nsec,
     {
         struct timeval diff;
         timersub(&pktHdr.ts, &currentPacketSequence_->lastPacket_->ts, &diff);
-        currentPacketSequence_->usecDelay_ = diff.tv_usec;
-        if (diff.tv_sec)
-            currentPacketSequence_->usecDelay_ += diff.tv_sec*1e6;
+        currentPacketSequence_->usecDelay_ = usecFromTimeval(diff);
 
         //! \todo (LOW): calculate sendqueue size
         currentPacketSequence_ = new PacketSequence(trackStreamStats_);
@@ -294,17 +292,18 @@ void PcapTxThread::run()
     txFailures_ = 0;
     failedStreamStats_.clear();
 
-    qDebug("packetSequenceList_.size = %d", packetSequenceList_.size());
+    qDebug("packetSequenceList_.size = %lld",
+            qlonglong(packetSequenceList_.size()));
     if (packetSequenceList_.size() <= 0) {
         lastTxDuration_ = 0.0;
         goto _exit2;
     }
 
     for(i = 0; i < packetSequenceList_.size(); i++) {
-        qDebug("sendQ[%d]: rptCnt = %d, rptSz = %d, usecDelay = %ld", i,
+        qDebug("sendQ[%d]: rptCnt = %d, rptSz = %d, usecDelay = %lld", i,
                 packetSequenceList_.at(i)->repeatCount_,
                 packetSequenceList_.at(i)->repeatSize_,
-                packetSequenceList_.at(i)->usecDelay_);
+                qlonglong(packetSequenceList_.at(i)->usecDelay_));
         qDebug("sendQ[%d]: pkts = %ld, usecDuration = %llu, ttagL4CksumOfs = %hu", i,
                 packetSequenceList_.at(i)->packets_,
                 qulonglong(packetSequenceList_.at(i)->usecDuration_),

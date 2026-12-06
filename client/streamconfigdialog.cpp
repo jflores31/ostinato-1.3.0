@@ -850,11 +850,11 @@ void StreamConfigDialog::__updateProtocol(int level, int newId)
 
     if (!isUpdateInProgress)
     {
-        int ret;
+        bool ret;
         AbstractProtocol *p;
 
         ret = skipProtocols(level-1);
-        Q_ASSERT(ret == true);
+        Q_ASSERT(ret);
         Q_UNUSED(ret);
 
         Q_ASSERT(oldId != newId);

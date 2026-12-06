@@ -69,7 +69,7 @@ static qint64 inline udiffTimeStamp(const TimeStamp *start, const TimeStamp *end
 #elif defined(Q_OS_WIN32)
 #include <winsock2.h> // struct timeval
 #include <windows.h>
-static quint64 gTicksFreq;
+inline quint64 gTicksFreq = 0; // one for the whole program (C++17)
 typedef LARGE_INTEGER TimeStamp;
 static void inline getTimeStamp(TimeStamp* stamp)
 {
@@ -104,6 +104,19 @@ static inline qint64 udiffTimeval(const struct timeval &start,
 {
     return (qint64(end.tv_sec) - start.tv_sec) * 1000000
             + (qint64(end.tv_usec) - start.tv_usec);
+}
+
+// Microseconds in 64 bits of a delay given in seconds and nanoseconds, or
+// as a struct timeval (a long is 32 bits on Windows: past 2147 s it
+// overflowed)
+inline qint64 usecFromSecNsec(qint64 sec, qint64 nsec)
+{
+    return sec * 1000000 + nsec / 1000;
+}
+
+inline qint64 usecFromTimeval(const struct timeval &tv)
+{
+    return qint64(tv.tv_sec) * 1000000 + tv.tv_usec;
 }
 
 // Calls delayFn for usecs microseconds in chunks of at most

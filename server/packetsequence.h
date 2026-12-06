@@ -88,7 +88,7 @@ public:
     quint64 usecDuration_;
     int repeatCount_;
     int repeatSize_;
-    long usecDelay_;
+    qint64 usecDelay_;
     quint16 ttagL4CksumOffset_;  // For ttag packets
     StreamStats streamStatsMeta_;
 

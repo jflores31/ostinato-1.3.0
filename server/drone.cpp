@@ -54,7 +54,7 @@ Drone::~Drone()
 
 bool Drone::init(const QString &environmentToken)
 {
-    const QString cmdLineAddr = appParams.rpcServerAddress();
+    const std::optional<QString> cmdLineAddr = appParams.rpcServerAddress();
     const QString iniAddr = appSettings->value(kRpcServerAddress).toString();
     QHostAddress address;
 
@@ -66,8 +66,8 @@ bool Drone::init(const QString &environmentToken)
         // Always on stderr: without -d the Qt message handler drops warnings
         fprintf(stderr, "Invalid listen address <%s> given by %s: "
                 "use an IP address such as 127.0.0.1, or localhost\n",
-                qPrintable(cmdLineAddr.isEmpty() ? iniAddr : cmdLineAddr),
-                cmdLineAddr.isEmpty() ? "RpcServer/Address" : "-a");
+                qPrintable(cmdLineAddr ? *cmdLineAddr : iniAddr),
+                cmdLineAddr ? "-a" : "RpcServer/Address");
         fflush(stderr);
         return false;
     }
@@ -111,7 +111,11 @@ bool Drone::init(const QString &environmentToken)
 
     if (!rpcServer->registerService(service, address, appParams.servicePortNumber()))
     {
-        //qCritical(qPrintable(rpcServer->errorString()));
+        // Always on stderr, like the other start up errors
+        fprintf(stderr, "Unable to listen on %s port %d: %s\n",
+                qPrintable(address.toString()), appParams.servicePortNumber(),
+                qPrintable(rpcServer->errorString()));
+        fflush(stderr);
         return false;
     }
 

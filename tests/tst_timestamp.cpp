@@ -38,6 +38,7 @@ private slots:
     void timevalDiff();
     void udelayChunked_data();
     void udelayChunked();
+    void delayAbove2147s();
     void streamTimingLatencyAbove2s();
 };
 
@@ -191,6 +192,19 @@ void TestTimestamp::udelayChunked()
     gDelays.clear();
     ::udelayChunked(recordDelay, usecs);
     QCOMPARE(gDelays, expected);
+}
+
+// Regression: a delay above 2147 s (2^31 usecs) does not overflow, even where
+// a long is 32 bits
+void TestTimestamp::delayAbove2147s()
+{
+    QCOMPARE(usecFromSecNsec(3000, 500000000), qint64(3000500000LL));
+    QCOMPARE(usecFromSecNsec(0, 999), qint64(0));
+
+    struct timeval tv;
+    tv.tv_sec = 3000;
+    tv.tv_usec = 250;
+    QCOMPARE(usecFromTimeval(tv), qint64(3000000250LL));
 }
 
 // Regression: latencies above 2 s do not overflow (time_t is 64 bits)

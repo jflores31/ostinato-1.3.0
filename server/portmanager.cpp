@@ -37,11 +37,6 @@ PortManager *PortManager::instance_ = NULL;
 #if defined(Q_OS_WIN32)
 #include <QUuid>
 #include <ipHlpApi.h>
-// Define the function prototypes since they are not defined in ipHlpApi.h
-NETIO_STATUS WINAPI ConvertInterfaceGuidToLuid(
-        const GUID *InterfaceGuid, PNET_LUID InterfaceLuid);
-NETIO_STATUS WINAPI ConvertInterfaceLuidToAlias(
-        const NET_LUID *InterfaceLuid, PWSTR InterfaceAlias, SIZE_T Length);
 
 #define MyGetProcAddress(hDll, function) \
     hDll ? reinterpret_cast<decltype(&function)> (GetProcAddress(hDll, #function)) : NULL;

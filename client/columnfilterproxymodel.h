@@ -46,10 +46,11 @@ public:
     {
         // QRegExp::exactMatch() also let '.' match newlines, which stream
         // stats titles contain ("Total\nTx Pkts")
+        beginFilterChange();
         columnFilter_ = QRegularExpression(
                 QRegularExpression::anchoredPattern(pattern),
                 QRegularExpression::DotMatchesEverythingOption);
-        invalidateColumnsFilter();
+        endFilterChange(QSortFilterProxyModel::Direction::Columns);
     }
 
     void setSourceModel(QAbstractItemModel *model) override
@@ -79,8 +80,10 @@ private slots:
     void onSourceHeaderDataChanged(Qt::Orientation orientation,
                                    int /*first*/, int /*last*/)
     {
-        if (orientation == Qt::Horizontal)
-            invalidateColumnsFilter();
+        if (orientation == Qt::Horizontal) {
+            beginFilterChange();
+            endFilterChange(QSortFilterProxyModel::Direction::Columns);
+        }
     }
 
 private:

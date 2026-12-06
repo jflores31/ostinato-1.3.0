@@ -99,7 +99,7 @@ int Params::servicePortNumber()
     return myPort_;
 }
 
-QString Params::rpcServerAddress() const
+std::optional<QString> Params::rpcServerAddress() const
 {
     return rpcServerAddress_;
 }
