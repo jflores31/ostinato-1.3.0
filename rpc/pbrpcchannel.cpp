@@ -24,6 +24,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QtGlobal>
 #include <qendian.h>
 
+#include <memory>
+
 PbRpcChannel::PbRpcChannel(QString serverName, quint16 port,
                            const ::google::protobuf::Message &notifProto)
     : notifPrototype(notifProto)
@@ -40,9 +42,6 @@ PbRpcChannel::PbRpcChannel(QString serverName, quint16 port,
     mServerPort = port;
     mpSocket = new QTcpSocket(this);
 
-    inStream = new google::protobuf::io::CopyingInputStreamAdaptor(
-            new PbQtInputStream(mpSocket));
-    inStream->SetOwnsCopyingStream(true);
     outStream = new google::protobuf::io::CopyingOutputStreamAdaptor(
             new PbQtOutputStream(mpSocket));
     outStream->SetOwnsCopyingStream(true);
@@ -75,7 +74,6 @@ PbRpcChannel::~PbRpcChannel()
     // The socket may emit disconnected() while it is deleted: the slot must
     // not run on streams that are already gone
     mpSocket->disconnect(this);
-    delete inStream;
     delete outStream;
     delete mpSocket;
 }
@@ -98,11 +96,6 @@ void PbRpcChannel::restartCallTimer()
 // There's no way to reset a stream adaptor, so we delete-create
 void PbRpcChannel::resetStreams()
 {
-    delete inStream;
-    inStream = new google::protobuf::io::CopyingInputStreamAdaptor(
-                    new PbQtInputStream(mpSocket));
-    inStream->SetOwnsCopyingStream(true);
-
     delete outStream;
     outStream = new google::protobuf::io::CopyingOutputStreamAdaptor(
                     new PbQtOutputStream(mpSocket));
@@ -125,8 +118,9 @@ void PbRpcChannel::resetConnectionState()
     pendingCallList.clear();
 
     cumLen = 0;
-    buffer.clear();
-    errorBuf.clear();
+    type = 0;
+    methodId = 0;
+    len = 0;
 
     resetStreams();
 }
@@ -268,162 +262,105 @@ void PbRpcChannel::CallMethod(
         callTimer_->start(callTimeoutMs_);
 }
 
-void PbRpcChannel::on_mpSocket_readyRead()
+// Checks the header just read, before waiting for the body. Anything that
+// makes no sense drops the connection (and returns false).
+bool PbRpcChannel::headerAcceptable()
 {
-    const uchar      *msg;
-    int               msgLen;
+    //BUFDUMP(msg, PB_HDR_SIZE);
+    //qDebug("type = %hu, method = %hu, len = %u", type, methodId, len);
 
-    // drone is making progress on the call
-    restartCallTimer();
-
-_top:
-    //qDebug("%s(entry): bytesAvail = %d", __FUNCTION__, mpSocket->bytesAvailable());
-
-    if (!parsing)
+    // Only these types can come from drone; anything else would make us wait
+    // for a body of up to 4 GiB
+    if (type != PB_MSG_TYPE_RESPONSE && type != PB_MSG_TYPE_BINBLOB
+            && type != PB_MSG_TYPE_ERROR && type != PB_MSG_TYPE_NOTIFY)
     {
-        // Do we have an entire header? If not, we'll wait ...
-        if (inStream->Next((const void**)&msg, &msgLen) == false) {
-            qDebug("No more data or stream error");
-            goto _exit;
-        }
-
-        if (msgLen < PB_HDR_SIZE) {
-            qDebug("read less than PB_HDR_SIZE bytes; putting back");
-            inStream->BackUp(msgLen);
-            goto _exit;
-        }
-
-        type = qFromBigEndian<quint16>(msg+0);
-        methodId = qFromBigEndian<quint16>(msg+2);
-        len = qFromBigEndian<quint32>(msg+4);
-
-        if (msgLen > PB_HDR_SIZE)
-            inStream->BackUp(msgLen - PB_HDR_SIZE);
-
-        //BUFDUMP(msg, PB_HDR_SIZE);
-        //qDebug("type = %hu, method = %hu, len = %u", type, method, len);
-
-        // Whatever drone declares, we never accumulate more than the limit
-        // (a binary blob goes to the device of the controller, not to memory)
-        if ((type == PB_MSG_TYPE_RESPONSE || type == PB_MSG_TYPE_ERROR
-                    || type == PB_MSG_TYPE_NOTIFY)
-                && !rpcMessageLengthAcceptable(len, true))
-        {
-            qWarning("RPC message from %s:%u too large (%u bytes; limit %u "
-                    "bytes)", qPrintable(mServerHost), mServerPort, len,
-                    kMaxRpcMsgLen);
-            abortBadData();
-            goto _exit2;
-        }
-
-        // An error or a binary blob only make sense as the answer to the
-        // call in flight, and a blob needs a device to go to
-        if ((type == PB_MSG_TYPE_ERROR || type == PB_MSG_TYPE_BINBLOB)
-                && (!isPending || pendingMethodId != methodId))
-        {
-            qWarning("unexpected message type %d for method %d (pending = %d)",
-                    type, methodId, isPending ? pendingMethodId : -1);
-            abortBadData();
-            goto _exit2;
-        }
-        if (type == PB_MSG_TYPE_BINBLOB
-                && static_cast<PbRpcController*>(controller)->binaryBlob()
-                    == NULL)
-        {
-            qWarning("binary blob for method %d, which has no device to "
-                    "receive it", methodId);
-            abortBadData();
-            goto _exit2;
-        }
-
-        parsing = true;
+        qWarning("%s: unexpected type %d", Q_FUNC_INFO, type);
+        abortBadData();
+        return false;
     }
 
+    // Whatever drone declares, we never accumulate more than the limit
+    // (a binary blob goes to the device of the controller, not to memory)
+    if ((type == PB_MSG_TYPE_RESPONSE || type == PB_MSG_TYPE_ERROR
+                || type == PB_MSG_TYPE_NOTIFY)
+            && !rpcMessageLengthAcceptable(len, true))
+    {
+        qWarning("RPC message from %s:%u too large (%u bytes; limit %u "
+                "bytes)", qPrintable(mServerHost), mServerPort, len,
+                kMaxRpcMsgLen);
+        abortBadData();
+        return false;
+    }
+
+    // A response, an error or a binary blob only make sense as the answer to
+    // the call in flight
+    if (type != PB_MSG_TYPE_NOTIFY
+            && (!isPending || pendingMethodId != methodId))
+    {
+        qWarning("unexpected message type %d for method %d (pending = %d)",
+                type, methodId, isPending ? pendingMethodId : -1);
+        abortBadData();
+        return false;
+    }
+
+    // ... and a blob needs a device to go to
+    if (type == PB_MSG_TYPE_BINBLOB
+            && static_cast<PbRpcController*>(controller)->binaryBlob() == NULL)
+    {
+        qWarning("binary blob for method %d, which has no device to "
+                "receive it", methodId);
+        abortBadData();
+        return false;
+    }
+
+    return true;
+}
+
+// Writes the body of a binary blob to the device of the call, as it arrives.
+// Returns true when the whole body is in.
+bool PbRpcChannel::receiveBlobBody()
+{
+    // The header check made sure of a pending call with a blob
+    QIODevice *blob = static_cast<PbRpcController*>(controller)->binaryBlob();
+
+    while (cumLen < len)
+    {
+        qint64 avail = mpSocket->bytesAvailable();
+        if (avail <= 0)
+            return false;
+
+        qint64 n = qMin(qMin(avail, qint64(len - cumLen)), qint64(64 * 1024));
+        QByteArray chunk = mpSocket->read(n);
+        if (chunk.isEmpty())
+            return false;
+
+        blob->write(chunk);
+        cumLen += quint64(chunk.size());
+        //qDebug("%s: bin blob rcvd %d/%llu/%u", Q_FUNC_INFO, chunk.size(), cumLen, len);
+    }
+
+    qDebug("%s: bin blob rcvd %llu/%u", Q_FUNC_INFO, cumLen, len);
+    return true;
+}
+
+// The body of a response, an error or a notification has arrived entire.
+// Returns true if the message completes the call in flight.
+bool PbRpcChannel::handleBody(const QByteArray &body)
+{
     switch (type)
     {
-        case PB_MSG_TYPE_BINBLOB:
-        {
-            QIODevice *blob;
-            int l = 0;
-
-            // The header check made sure of a pending call with a blob
-            blob = static_cast<PbRpcController*>(controller)->binaryBlob();
-
-            msgLen = 0;
-            while (cumLen < len)
-            {
-                if (inStream->Next((const void**)&msg, &msgLen) == false) {
-                    //qDebug("No more data or stream error");
-                    goto _exit;
-                }
-
-                l = qMin(msgLen, int(len - cumLen));
-                blob->write((char*)msg, l);
-                cumLen += l;
-                //qDebug("%s: bin blob rcvd %d/%d/%d", Q_FUNC_INFO, l, cumLen, len);
-            }
-
-            if (l < msgLen) {
-                qDebug("read extra bytes after blob; putting back");
-                inStream->BackUp(msgLen - l);
-            }
-
-            qDebug("%s: bin blob rcvd %d/%d", Q_FUNC_INFO, cumLen, len);
-
-            if (cumLen < len)
-                goto _exit;
-
-            cumLen = 0;
-
-            break;
-        }
-
         case PB_MSG_TYPE_RESPONSE:
         {
-            int l = 0;
-
-            if (!isPending)
+            // The header check made sure of a pending call for this method
+            bool ok = (len == 0) || response->ParsePartialFromArray(
+                                        body.constData(), int(len));
+            if (!ok)
             {
-                qWarning("not waiting for response");
-                goto _error_exit;
+                qWarning("RpcChannel: malformed response for method %d",
+                        methodId);
+                controller->SetFailed("Malformed reply from drone");
+                return true;
             }
-
-            if (pendingMethodId != methodId)
-            {
-                qWarning("invalid method id %d (expected = %d)", methodId,
-                    pendingMethodId);
-                goto _error_exit;
-            }
-
-            msgLen = 0;
-            while (cumLen < len)
-            {
-                if (inStream->Next((const void**)&msg, &msgLen) == false) {
-                    //qDebug("No more data or stream error");
-                    goto _exit;
-                }
-
-                l = qMin(msgLen, int(len - cumLen));
-                buffer.append(QByteArray((char*)msg, l));
-                cumLen += l;
-                //qDebug("%s: buffer rcvd %d/%d/%d", Q_FUNC_INFO, l, cumLen, len);
-            }
-
-            if (l < msgLen) {
-                qDebug("read extra bytes after response; putting back");
-                inStream->BackUp(msgLen - l);
-            }
-
-#if 0 // not needed?
-            if (cumLen < len)
-                goto _exit;
-#endif
-
-            if (len)
-                response->ParseFromArray((const void*)buffer, len);
-
-            cumLen = 0;
-            buffer.resize(0);
 
             // Avoid printing stats
             if (methodId != 13)
@@ -441,62 +378,37 @@ _top:
                 qDebug("resp = %s\n%s",
                         this->method->output_type()->name().c_str(),
                         response->DebugString().c_str());
-                qDebug("error = \n%s\n--->", 
+                qDebug("error = \n%s\n--->",
                         response->InitializationErrorString().c_str());
 
                 controller->SetFailed("Required fields missing");
             }
-            break;
+            return true;
         }
+
         case PB_MSG_TYPE_ERROR:
-        {
-            int l = 0;
-
-            msgLen = 0;
-            while (cumLen < len)
-            {
-                if (inStream->Next((const void**)&msg, &msgLen) == false) {
-                    //qDebug("No more data or stream error");
-                    goto _exit;
-                }
-
-                l = qMin(msgLen, int(len - cumLen));
-                errorBuf.append(QByteArray((char*)msg, l));
-                cumLen += l;
-                //qDebug("%s: error rcvd %d/%d/%d", Q_FUNC_INFO, l, cumLen, len);
-            }
-
-            if (l < msgLen) {
-                qDebug("read extra bytes after error; putting back");
-                inStream->BackUp(msgLen - l);
-            }
-
-            qDebug("%s: error rcvd %d/%d", Q_FUNC_INFO, cumLen, len);
-
-            if (cumLen < len)
-                goto _exit;
-
             // The header check made sure of a pending call for this method
             static_cast<PbRpcController*>(controller)->SetFailed(
-                    QString::fromUtf8(errorBuf, len));
+                    QString::fromUtf8(body));
+            return true;
 
-            cumLen = 0;
-            errorBuf.resize(0);
-
-            break;
-        }
-
-        case PB_MSG_TYPE_NOTIFY: 
+        case PB_MSG_TYPE_NOTIFY:
         {
-            notif = notifPrototype.New();
+            std::unique_ptr< ::google::protobuf::Message> notif(
+                    notifPrototype.New());
             if (!notif)
             {
                 qWarning("failed to alloc notify");
-                goto _error_exit;
+                return false;
             }
 
-            if (len)
-                notif->ParseFromBoundedZeroCopyStream(inStream, len);
+            if (len && !notif->ParsePartialFromArray(body.constData(),
+                                                     int(len)))
+            {
+                qWarning("RpcChannel: malformed notify (type %d); dropped",
+                        methodId);
+                return false;
+            }
 
             qDebug("client(%s): Received Notif Msg <---- ", __FUNCTION__);
             qDebug("type = %d\nnotif = \n%s\n---->",
@@ -506,28 +418,23 @@ _top:
             {
                 qWarning("RpcChannel: missing required fields in notify <----");
                 qDebug("notify = \n%s", notif->DebugString().c_str());
-                qDebug("error = \n%s\n--->", 
+                qDebug("error = \n%s\n--->",
                         notif->InitializationErrorString().c_str());
             }
-            else 
-                emit notification(methodId, notif);
+            else
+                emit notification(methodId, notif.get());
 
-            delete notif;
-            notif = NULL;
-
-            parsing = false;
-            goto _exit;
-
-            break;
+            return false;
         }
-
-        default:
-            qWarning("%s: unexpected type %d", Q_FUNC_INFO, type);
-            abortBadData();
-            goto _exit2;
-
     }
 
+    return false;
+}
+
+// The answer to the call in flight is complete: report it and go on with the
+// next call of the queue
+void PbRpcChannel::finishCall()
+{
     // done may send the next call: the timer of this one is over
     callTimer_->stop();
     done->Run();
@@ -535,9 +442,9 @@ _top:
     pendingMethodId = -1;
     this->method = NULL;
     controller = NULL;
+    done = NULL;
     response = NULL;
     isPending = false;
-    parsing = false;
 
     if (pendingCallList.size())
     {
@@ -551,27 +458,81 @@ _top:
         CallMethod(call.method, call.controller, call.request, call.response,
                 call.done);
     }
+}
 
-    goto _exit;
+// Reads whole messages as long as the data lasts. What is left of a message
+// stays in the socket until the rest arrives (a header split across two
+// reads, a body in pieces).
+void PbRpcChannel::on_mpSocket_readyRead()
+{
+    // drone is making progress on the call
+    restartCallTimer();
 
-_error_exit:
-    inStream->Skip(len);
-    parsing = false;
-    qDebug("client(%s) discarding received msg <----", __FUNCTION__);
-    qDebug("method = %d\n---->", methodId);
-_exit:
-    // If we have some data still available continue reading/parsing
-    if (inStream->Next((const void**)&msg, &msgLen)) {
-        if (msgLen >= PB_HDR_SIZE) {
-            inStream->BackUp(msgLen);
-            qDebug("===>> MORE DATA PENDING (%d bytes)... CONTINUE", msgLen);
-            goto _top;
+    // A done() or a notification slot may close the connection: look again
+    // after each message
+    while (mpSocket->state() == QAbstractSocket::ConnectedState)
+    {
+        if (!parsing)
+        {
+            // Do we have an entire header? If not, we'll wait ...
+            if (mpSocket->bytesAvailable() < PB_HDR_SIZE)
+                return;
+
+            uchar hdr[PB_HDR_SIZE];
+            if (mpSocket->read(reinterpret_cast<char*>(hdr), PB_HDR_SIZE)
+                    != PB_HDR_SIZE)
+            {
+                qWarning("RpcChannel: failed to read the message header");
+                abortBadData();
+                return;
+            }
+
+            type = qFromBigEndian<quint16>(hdr+0);
+            methodId = qFromBigEndian<quint16>(hdr+2);
+            len = qFromBigEndian<quint32>(hdr+4);
+
+            if (!headerAcceptable())
+                return;
+
+            parsing = true;
+            cumLen = 0;
         }
+
+        bool endsCall;
+
+        if (type == PB_MSG_TYPE_BINBLOB)
+        {
+            if (!receiveBlobBody())
+                return;
+            endsCall = true;
+        }
+        else
+        {
+            // Not more than kMaxRpcMsgLen (header check): it waits in the
+            // buffer of the socket until it is all here
+            if (mpSocket->bytesAvailable() < qint64(len))
+                return;
+
+            QByteArray body;
+            if (len)
+            {
+                body = mpSocket->read(len);
+                if (quint32(body.size()) != len)
+                {
+                    qWarning("RpcChannel: failed to read the message body");
+                    abortBadData();
+                    return;
+                }
+            }
+            parsing = false;
+            endsCall = handleBody(body);
+        }
+
+        parsing = false;
+        cumLen = 0;
+        if (endsCall)
+            finishCall();
     }
-    if (mpSocket->bytesAvailable())
-        qDebug("%s (exit): bytesAvail = %lld", __FUNCTION__, mpSocket->bytesAvailable());
-_exit2:
-    return;
 }
 
 void PbRpcChannel::on_mpSocket_stateChanged(

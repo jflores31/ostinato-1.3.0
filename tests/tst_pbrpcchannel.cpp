@@ -46,6 +46,18 @@ public:
     int runs{0};
 };
 
+// Closure that drops the connection when the call completes
+class TearDownClosure : public ::google::protobuf::Closure
+{
+public:
+    explicit TearDownClosure(PbRpcChannel *channel) : channel_(channel) {}
+    void Run() override { runs++; channel_->tearDown(); }
+    int runs{0};
+
+private:
+    PbRpcChannel *channel_;
+};
+
 // One checkVersion call: the controller owns the request and the response
 class Call
 {
@@ -55,10 +67,13 @@ public:
     {
     }
 
-    void start(PbRpcChannel *channel)
+    // 'other' replaces the closure of the call, if given
+    void start(PbRpcChannel *channel,
+               ::google::protobuf::Closure *other = nullptr)
     {
         channel->CallMethod(method(), &controller, controller.request(),
-                            controller.response(), &closure);
+                            controller.response(),
+                            other ? other : &closure);
     }
 
     const OstProto::VersionCompatibility &response()
@@ -108,6 +123,22 @@ QByteArray compatibleBody(const QByteArray &notes = QByteArray())
     return QByteArray::fromStdString(r.SerializeAsString());
 }
 
+// A portConfigChanged notification for 'ports' ports
+QByteArray notificationBody(int ports)
+{
+    OstProto::Notification n;
+    n.set_notif_type(OstProto::portConfigChanged);
+    for (int i = 0; i < ports; i++)
+        n.mutable_port_id_list()->add_port_id()->set_id(quint32(i));
+    return QByteArray::fromStdString(n.SerializeAsString());
+}
+
+// Not protobuf: a varint that never ends
+QByteArray garbageBody()
+{
+    return QByteArray(5, '\xff');
+}
+
 quint16 checkVersionId()
 {
     return quint16(Call::method()->index());
@@ -135,7 +166,48 @@ private slots:
     void callWhileUnconnectedFailsAtOnce();
     void timeoutMidResponseLeavesNoStaleState();
 
+    void splitHeaderIsReassembled_data();
+    void splitHeaderIsReassembled();
+    void replyByteByByte();
+    void messageAndNextHeaderInOneWrite();
+    void notificationInPieces();
+    void errorInPieces();
+    void blobInPieces();
+    void emptyBlobCompletesCall();
+    void blobBeyond2GiB();
+    void unexpectedResponseAborts_data();
+    void unexpectedResponseAborts();
+    void unknownTypeAbortsAtHeader();
+    void malformedReplyFailsCall();
+    void malformedNotificationIsDropped();
+    void doneThatTearsDownStopsReading();
+
 private:
+    // What a notification slot gets (the channel deletes it after the emit)
+    struct Notif {
+        int type;
+        int ports;
+    };
+
+    void collectNotifications()
+    {
+        connect(channel_, &PbRpcChannel::notification, this,
+            [this](int type, ::google::protobuf::Message *m) {
+                auto *n = static_cast<OstProto::Notification*>(m);
+                notifs_.push_back({type, n->port_id_list().port_id_size()});
+            }, Qt::DirectConnection);
+    }
+
+    // Writes a piece and lets it arrive in a read of its own
+    void sendPiece(const QByteArray &piece)
+    {
+        peer_->write(piece);
+        peer_->flush();
+        QTest::qWait(100);
+    }
+
+    std::vector<Notif> notifs_;
+
     // Connects the channel to the test server and takes the server side
     void connectChannel()
     {
@@ -164,6 +236,7 @@ void TestPbRpcChannel::init()
     channel_ = new PbRpcChannel("127.0.0.1", server_.serverPort(),
                                 OstProto::Notification::default_instance());
     peer_ = nullptr;
+    notifs_.clear();
 }
 
 void TestPbRpcChannel::cleanup()
@@ -443,6 +516,347 @@ void TestPbRpcChannel::timeoutMidResponseLeavesNoStaleState()
              OstProto::VersionCompatibility::kCompatible);
     QCOMPARE(QByteArray::fromStdString(second.response().notes()), otherNotes);
     QCOMPARE(first.closure.runs, 0);
+}
+
+void TestPbRpcChannel::splitHeaderIsReassembled_data()
+{
+    QTest::addColumn<int>("cut");
+
+    QTest::newRow("1") << 1;
+    QTest::newRow("4") << 4;
+    QTest::newRow("7") << 7;
+    QTest::newRow("8") << 8;
+    QTest::newRow("9") << 9;
+}
+
+void TestPbRpcChannel::splitHeaderIsReassembled()
+{
+    QFETCH(int, cut);
+
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    Call call;
+    call.start(channel_);
+    waitForRequest();
+
+    const QByteArray notes(60, 'n');
+    const QByteArray message = frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                                     compatibleBody(notes));
+    sendPiece(message.left(cut));
+    QCOMPARE(call.closure.runs, 0);
+    sendPiece(message.mid(cut));
+
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(!call.controller.Failed());
+    QCOMPARE(QByteArray::fromStdString(call.response().notes()), notes);
+    QCOMPARE(errors.count(), 0);
+    QCOMPARE(channel_->state(), QAbstractSocket::ConnectedState);
+}
+
+void TestPbRpcChannel::replyByteByByte()
+{
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    Call call;
+    call.start(channel_);
+    waitForRequest();
+
+    const QByteArray notes(20, 'n');
+    const QByteArray message = frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                                     compatibleBody(notes));
+    for (int i = 0; i < message.size(); i++) {
+        peer_->write(message.mid(i, 1));
+        peer_->flush();
+        QTest::qWait(10);
+    }
+
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(!call.controller.Failed());
+    QCOMPARE(QByteArray::fromStdString(call.response().notes()), notes);
+    QCOMPARE(errors.count(), 0);
+}
+
+void TestPbRpcChannel::messageAndNextHeaderInOneWrite()
+{
+    connectChannel();
+    collectNotifications();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    Call call;
+    call.start(channel_);
+    waitForRequest();
+
+    const QByteArray reply = frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                                   compatibleBody());
+    sendPiece(frame(PB_MSG_TYPE_NOTIFY, OstProto::portConfigChanged,
+                    notificationBody(3)) + reply.left(3));
+    QCOMPARE(call.closure.runs, 0);
+    sendPiece(reply.mid(3));
+
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(!call.controller.Failed());
+    QCOMPARE(int(notifs_.size()), 1);
+    QCOMPARE(notifs_[0].type, int(OstProto::portConfigChanged));
+    QCOMPARE(notifs_[0].ports, 3);
+    QCOMPARE(errors.count(), 0);
+}
+
+void TestPbRpcChannel::notificationInPieces()
+{
+    connectChannel();
+    collectNotifications();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    Call call;
+    call.start(channel_);
+    waitForRequest();
+
+    const QByteArray notif = frame(PB_MSG_TYPE_NOTIFY,
+                                   OstProto::portConfigChanged,
+                                   notificationBody(300));
+    const int half = PB_HDR_SIZE + (notif.size() - PB_HDR_SIZE) / 2;
+    sendPiece(notif.left(half));
+    QCOMPARE(int(notifs_.size()), 0);
+
+    sendPiece(notif.mid(half) + frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                                      compatibleBody()));
+
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(!call.controller.Failed());
+    QCOMPARE(int(notifs_.size()), 1);
+    QCOMPARE(notifs_[0].ports, 300);
+    QCOMPARE(errors.count(), 0);
+}
+
+void TestPbRpcChannel::errorInPieces()
+{
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    Call call;
+    call.start(channel_);
+    waitForRequest();
+
+    const QByteArray message = frame(PB_MSG_TYPE_ERROR, checkVersionId(),
+                                     "drone says no");
+    sendPiece(message.left(5));
+    sendPiece(message.mid(5, PB_HDR_SIZE + 4 - 5));
+    QCOMPARE(call.closure.runs, 0);
+    sendPiece(message.mid(PB_HDR_SIZE + 4));
+
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(call.controller.Failed());
+    QCOMPARE(call.controller.ErrorString(), QString("drone says no"));
+    QCOMPARE(errors.count(), 0);
+}
+
+void TestPbRpcChannel::blobInPieces()
+{
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    QBuffer blob;
+    QVERIFY(blob.open(QIODevice::WriteOnly));
+    Call call;
+    call.controller.setBinaryBlob(&blob);
+    call.start(channel_);
+    waitForRequest();
+    peer_->readAll();
+
+    QByteArray data(1000, 0);
+    for (int i = 0; i < data.size(); i++)
+        data[i] = char(i % 251);
+    const QByteArray message = frame(PB_MSG_TYPE_BINBLOB, checkVersionId(),
+                                     data);
+    sendPiece(message.left(6));
+    sendPiece(message.mid(6, 400));
+    QCOMPARE(call.closure.runs, 0);
+    sendPiece(message.mid(406));
+
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(!call.controller.Failed());
+    QCOMPARE(blob.data(), data);
+
+    // Nothing of the blob is left to be read as a header
+    Call next;
+    next.start(channel_);
+    waitForRequest();
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody()));
+    QTRY_COMPARE(next.closure.runs, 1);
+    QVERIFY(!next.controller.Failed());
+    QCOMPARE(call.closure.runs, 1);
+    QCOMPARE(errors.count(), 0);
+}
+
+void TestPbRpcChannel::emptyBlobCompletesCall()
+{
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    QBuffer blob;
+    QVERIFY(blob.open(QIODevice::WriteOnly));
+    Call call;
+    call.controller.setBinaryBlob(&blob);
+    call.start(channel_);
+    waitForRequest();
+
+    peer_->write(frame(PB_MSG_TYPE_BINBLOB, checkVersionId(), QByteArray()));
+
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(!call.controller.Failed());
+    QCOMPARE(blob.data().size(), qsizetype(0));
+    QCOMPARE(errors.count(), 0);
+}
+
+void TestPbRpcChannel::blobBeyond2GiB()
+{
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+    QSignalSpy disconnected(channel_, &PbRpcChannel::disconnected);
+
+    QBuffer blob;
+    QVERIFY(blob.open(QIODevice::WriteOnly));
+    Call call;
+    call.controller.setBinaryBlob(&blob);
+    call.start(channel_);
+    waitForRequest();
+
+    const QByteArray data(100, 'b');
+    peer_->write(frame(PB_MSG_TYPE_BINBLOB, checkVersionId(), data,
+                       qint64(0x80000000LL) + 100));
+
+    QTRY_COMPARE(blob.data().size(), qsizetype(100));
+    QTest::qWait(500);
+    QCOMPARE(blob.data(), data);
+    QCOMPARE(errors.count(), 0);
+    QCOMPARE(disconnected.count(), 0);
+    QCOMPARE(channel_->state(), QAbstractSocket::ConnectedState);
+    QCOMPARE(call.closure.runs, 0);
+}
+
+void TestPbRpcChannel::unexpectedResponseAborts_data()
+{
+    QTest::addColumn<bool>("withCall");
+    QTest::addColumn<bool>("otherMethod");
+
+    QTest::newRow("withoutCall") << false << false;
+    QTest::newRow("otherMethod") << true << true;
+}
+
+void TestPbRpcChannel::unexpectedResponseAborts()
+{
+    QFETCH(bool, withCall);
+    QFETCH(bool, otherMethod);
+
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+    QSignalSpy disconnected(channel_, &PbRpcChannel::disconnected);
+
+    Call call;
+    if (withCall) {
+        call.start(channel_);
+        waitForRequest();
+    }
+
+    const quint16 id = otherMethod ? quint16(checkVersionId() + 1)
+                                   : checkVersionId();
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, id, compatibleBody()));
+
+    QTRY_VERIFY_WITH_TIMEOUT(errors.count() >= 1, 2000);
+    QCOMPARE(errors.at(0).at(0).value<QAbstractSocket::SocketError>(),
+             QAbstractSocket::SslInvalidUserDataError);
+    QTRY_VERIFY_WITH_TIMEOUT(disconnected.count() >= 1, 2000);
+    QCOMPARE(call.closure.runs, 0);
+}
+
+void TestPbRpcChannel::unknownTypeAbortsAtHeader()
+{
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+    QSignalSpy disconnected(channel_, &PbRpcChannel::disconnected);
+
+    // Only a header of an unknown type that declares a body: it must not wait
+    peer_->write(frame(7, checkVersionId(), QByteArray(), 1000));
+
+    QTRY_VERIFY_WITH_TIMEOUT(errors.count() >= 1, 2000);
+    QCOMPARE(errors.at(0).at(0).value<QAbstractSocket::SocketError>(),
+             QAbstractSocket::SslInvalidUserDataError);
+    QTRY_VERIFY_WITH_TIMEOUT(disconnected.count() >= 1, 2000);
+}
+
+void TestPbRpcChannel::malformedReplyFailsCall()
+{
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    Call call;
+    call.start(channel_);
+    waitForRequest();
+    // A valid required field and then garbage: a parser that ignores its
+    // result leaves a reply that looks complete
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody() + garbageBody()));
+
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(call.controller.Failed());
+    QVERIFY(call.controller.ErrorString().contains("Malformed"));
+    QCOMPARE(channel_->state(), QAbstractSocket::ConnectedState);
+
+    Call next;
+    next.start(channel_);
+    peer_->readAll();
+    QTest::qWait(50);
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody()));
+    QTRY_COMPARE(next.closure.runs, 1);
+    QVERIFY(!next.controller.Failed());
+    QCOMPARE(call.closure.runs, 1);
+    QCOMPARE(errors.count(), 0);
+}
+
+void TestPbRpcChannel::malformedNotificationIsDropped()
+{
+    connectChannel();
+    collectNotifications();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    peer_->write(frame(PB_MSG_TYPE_NOTIFY, OstProto::portConfigChanged,
+                       garbageBody())
+                 + frame(PB_MSG_TYPE_NOTIFY, OstProto::portConfigChanged,
+                         notificationBody(2)));
+
+    QTRY_COMPARE(int(notifs_.size()), 1);
+    QTest::qWait(200);
+    QCOMPARE(int(notifs_.size()), 1);
+    QCOMPARE(notifs_[0].ports, 2);
+    QCOMPARE(errors.count(), 0);
+    QCOMPARE(channel_->state(), QAbstractSocket::ConnectedState);
+}
+
+void TestPbRpcChannel::doneThatTearsDownStopsReading()
+{
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+    QSignalSpy disconnected(channel_, &PbRpcChannel::disconnected);
+
+    TearDownClosure tearDown(channel_);
+    Call call;
+    call.start(channel_, &tearDown);
+    waitForRequest();
+
+    // The second reply would be unexpected, but nobody is left to read it
+    const QByteArray reply = frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                                   compatibleBody());
+    peer_->write(reply + reply);
+
+    QTRY_VERIFY_WITH_TIMEOUT(disconnected.count() >= 1, 2000);
+    QTest::qWait(200);
+    QCOMPARE(tearDown.runs, 1);
+    QCOMPARE(errors.count(), 0);
+    QCOMPARE(channel_->state(), QAbstractSocket::UnconnectedState);
 }
 
 QTEST_GUILESS_MAIN(TestPbRpcChannel)

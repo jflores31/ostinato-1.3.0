@@ -71,25 +71,22 @@ class PbRpcChannel : public QObject, public ::google::protobuf::RpcChannel
     QList<RpcCall>        pendingCallList;
 
     const ::google::protobuf::Message   &notifPrototype;
-    ::google::protobuf::Message     *notif;
 
     QString            mServerHost;
     quint16            mServerPort;
     QTcpSocket        *mpSocket;
 
-    ::google::protobuf::io::CopyingInputStreamAdaptor  *inStream;
     ::google::protobuf::io::CopyingOutputStreamAdaptor *outStream;
 
     uchar sendBuffer_[4096];
 
-    // receive RPC related vars
+    // receive RPC related vars: the header of the message being read and,
+    // for a binary blob, how much of its body is already in the device
     bool parsing{false};
-    QByteArray buffer;   // used for response type messages
-    QByteArray errorBuf; // used for error type messages
-    quint32 cumLen{0};
-    quint16 type;
-    quint16 methodId;
-    quint32 len;
+    quint64 cumLen{0};
+    quint16 type{0};
+    quint16 methodId{0};
+    quint32 len{0};
 
     // Call timeout: see setCallTimeout()
     QTimer *callTimer_;
@@ -99,6 +96,10 @@ class PbRpcChannel : public QObject, public ::google::protobuf::RpcChannel
     void resetStreams();
     void resetConnectionState();
     void abortBadData();
+    bool headerAcceptable();
+    bool receiveBlobBody();
+    bool handleBody(const QByteArray &body);
+    void finishCall();
 
 public:
     PbRpcChannel(QString serverName, quint16 port,
