@@ -121,8 +121,13 @@ public:
     QAbstractSocket::SocketState state() const {
         if (compat == kIncompatible)
             return QAbstractSocket::SocketState(-1);
-        return rpcChannel->state(); 
-    }    
+        return rpcChannel->state();
+    }
+    // The state of the socket itself: unlike state(), it is not hidden
+    // behind -1 once drone refused the connection (kIncompatible)
+    QAbstractSocket::SocketState socketState() const {
+        return rpcChannel->state();
+    }
 
     void processVersionCompatibility(PbRpcController *controller);
     void processPortIdList(PbRpcController *controller);

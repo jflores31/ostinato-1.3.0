@@ -170,3 +170,8 @@ target_compile_definitions(tst_pcapfilters PRIVATE WIN32_LEAN_AND_MEAN)
 ost_add_test(tst_portlistfilter
     INCLUDES ${PROJECT_SOURCE_DIR}/server
     LIBS Qt6::Core)
+
+# Connect/Disconnect of a port group from its socket state, current index within dataChanged (client/portviewactions.h)
+ost_add_test(tst_portviewactions
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS Qt6::Network Qt6::Gui)

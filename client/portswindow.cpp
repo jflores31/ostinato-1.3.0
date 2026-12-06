@@ -26,6 +26,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "log.h"
 #include "portconfigdialog.h"
 #include "portgrouplist.h"
+#include "portviewactions.h"
 #include "portwidget.h"
 #include "richtexticon.h"
 #include "rpctokenstore.h"
@@ -413,19 +414,17 @@ void PortsWindow::when_portModel_dataChanged(const QModelIndex& topLeft,
                 proxyPortModel->mapFromSource(topLeft.parent()) : 
                 topLeft.parent());
 
-#if 0 // not sure why the >= <= operators are not overloaded in QModelIndex
-    if ((tvPortList->currentIndex() >= topLeft) &&
-        (tvPortList->currentIndex() <= bottomRight))
-#endif
-    if (((topLeft < tvPortList->currentIndex()) || 
-            (topLeft == tvPortList->currentIndex())) &&
-        (((tvPortList->currentIndex() < bottomRight)) || 
-            (tvPortList->currentIndex() == bottomRight)))
+    // topLeft and bottomRight belong to the source model, the current index
+    // of the view to the proxy
+    const QModelIndex currentIndex = tvPortList->currentIndex();
+    const QModelIndex current = proxyPortModel ?
+        proxyPortModel->mapToSource(currentIndex) : currentIndex;
+
+    if (indexWithinRange(current, topLeft, bottomRight))
     {
-        // Update UI to reflect potential change in exclusive mode,
-        // transmit mode et al
-        when_portView_currentChanged(tvPortList->currentIndex(),
-                tvPortList->currentIndex());
+        // Update the actions to reflect a potential change in connection
+        // state, exclusive mode et al
+        updatePortViewActions(currentIndex);
     }
 }
 
@@ -500,31 +499,12 @@ void PortsWindow::updatePortViewActions(const QModelIndex& currentIndex)
         actionExclusive_Control->setDisabled(true);
         actionPort_Configuration->setDisabled(true);
 
-        switch(plm->portGroup(current).state())
-        {
-            case QAbstractSocket::UnconnectedState:
-            case QAbstractSocket::ClosingState:
-                qDebug("state = unconnected|closing");
-                actionConnect_Port_Group->setEnabled(true);
-                actionDisconnect_Port_Group->setDisabled(true);
-                break;
-
-            case QAbstractSocket::HostLookupState:
-            case QAbstractSocket::ConnectingState:
-            case QAbstractSocket::ConnectedState:
-                qDebug("state = lookup|connecting|connected");
-                actionConnect_Port_Group->setDisabled(true);
-                actionDisconnect_Port_Group->setEnabled(true);
-                break;
-
-
-            case QAbstractSocket::BoundState:
-            case QAbstractSocket::ListeningState:
-            default:
-                // FIXME(LOW): indicate error
-                qDebug("unexpected state");
-                break;
-        }
+        // By the state of the socket, not of the port group: once drone
+        // refused the connection the latter is -1 and Connect must be on
+        const PortGroupConnectActions connectActions =
+            portGroupConnectActions(plm->portGroup(current).socketState());
+        actionConnect_Port_Group->setEnabled(connectActions.connect);
+        actionDisconnect_Port_Group->setEnabled(connectActions.disconnect);
     }
     else if (plm->isPort(current))
     {
