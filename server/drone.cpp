@@ -88,6 +88,16 @@ bool Drone::init()
     connect(service, SIGNAL(notification(int, SharedProtobufMessage)), 
             rpcServer, SIGNAL(notifyClients(int, SharedProtobufMessage)));
 
+    if (appSettings->value(kRpcServerStopTxOnLastDisconnect, false).toBool()) {
+        // Direct connection: both live in the main thread, so no new
+        // connection can come in between the count reaching 0 and the stop
+        connect(rpcServer, &RpcServer::lastClientDisconnected,
+                this, &Drone::onLastClientDisconnected);
+        fprintf(stderr, "Transmit stops when the last client disconnects "
+                "(RpcServer/StopTransmitOnLastDisconnect)\n");
+        fflush(stderr);
+    }
+
     return true;
 }
 
@@ -100,6 +110,19 @@ void Drone::onNewVersion(QString newVersion)
 {
     qWarning("%s", qPrintable(QString("New Ostinato version %1 available. "
                 "Visit http://ostinato.org to download").arg(newVersion)));
+}
+
+void Drone::onLastClientDisconnected()
+{
+    const int n = service->stopTransmitOnAllPorts();
+
+    if (n > 0) {
+        fprintf(stderr, "Last client disconnected: stopped transmit on "
+                "%d port(s)\n", n);
+        fflush(stderr);
+    }
+    else
+        qDebug("Last client disconnected: no port was transmitting");
 }
 
 

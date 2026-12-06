@@ -169,6 +169,10 @@ public:
         ::OstProto::PortNeighborList* response,
         ::google::protobuf::Closure* done);
 
+    //! Stops the transmit of every port that is transmitting; returns how
+    //! many it stopped. Runs in the caller's thread.
+    int stopTransmitOnAllPorts();
+
     friend quint64 getDeviceMacAddress(
             int portId, int streamId, int frameIndex);
     friend quint64 getNeighborMacAddress(

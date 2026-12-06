@@ -83,6 +83,7 @@ Where the file lives (`server/drone_main.cpp:106-118`): if `drone.ini` exists ne
 | Key | Use | Evidence |
 |---|---|---|
 | `Internal/RxStatsFilter` | BPF filter of the statistics receiver, compiled at start | `server/pcaprxstats.cpp:85-87`, :121; key at `server/settings.h:48` |
+| `RpcServer/StopTransmitOnLastDisconnect` | `true` stops the transmission of all ports when the last RPC connection closes; off by default (first piece of SEC-006) | `server/drone.cpp:91-100`, :115-126; `rpc/rpcserver.cpp:85-99`; key at `server/settings.h:38-39` |
 | `RateAccuracy` | TX timing mode | `server/portmanager.cpp:234` |
 | `PortList/Include`, `PortList/Exclude` | which interfaces drone uses | `server/portmanager.cpp:249-251` |
 

@@ -35,6 +35,8 @@ const QString kRateAccuracyDefaultValue("High");
 // RpcServer Section Keys
 //
 const QString kRpcServerAddress("RpcServer/Address");
+const QString kRpcServerStopTxOnLastDisconnect(
+        "RpcServer/StopTransmitOnLastDisconnect");
 
 //
 // PortList Section Keys

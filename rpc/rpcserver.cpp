@@ -81,5 +81,20 @@ void RpcServer::incomingConnection(qintptr socketDescriptor)
             conn, SLOT(sendNotification(int, SharedProtobufMessage)));
     connect(this, SIGNAL(closed()), thread, SLOT(quit()));
 
+    // conn emits closed() from its own thread: this connection is queued
+    connections_++;
+    connect(conn, &RpcConnection::closed, this,
+            &RpcServer::onConnectionClosed);
+
     thread->start();
+}
+
+void RpcServer::onConnectionClosed()
+{
+    Q_ASSERT(connections_ > 0);
+    if (connections_ > 0)
+        connections_--;
+
+    if (connections_ == 0)
+        emit lastClientDisconnected();
 }

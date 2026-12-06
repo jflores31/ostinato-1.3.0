@@ -138,3 +138,7 @@ ost_add_test(tst_netinput
 # RPC client channel: call timeout, message limit, bounded queue (rpc/pbrpcchannel.cpp)
 ost_add_test(tst_pbrpcchannel
     LIBS pbrpc ostproto Qt6::Network)
+
+# RPC server: connection count and lastClientDisconnected() (rpc/rpcserver.cpp)
+ost_add_test(tst_rpcserver
+    LIBS pbrpc ostproto Qt6::Network)

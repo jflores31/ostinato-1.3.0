@@ -513,6 +513,23 @@ void MyService::stopTransmit(::google::protobuf::RpcController* /*controller*/,
     done->Run();
 }
 
+int MyService::stopTransmitOnAllPorts()
+{
+    int stopped = 0;
+
+    for (int i = 0; i < portInfo.size(); i++)
+    {
+        portLock[i]->lockForWrite();
+        if (portInfo[i]->isTransmitOn()) {
+            portInfo[i]->stopTransmit();
+            stopped++;
+        }
+        portLock[i]->unlock();
+    }
+
+    return stopped;
+}
+
 void MyService::startCapture(::google::protobuf::RpcController* /*controller*/,
     const ::OstProto::PortIdList* request,
     ::OstProto::Ack* response,

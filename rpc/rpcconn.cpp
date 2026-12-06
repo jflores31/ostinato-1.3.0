@@ -81,6 +81,10 @@ void RpcConnection::start()
     clientSock = new QTcpSocket;
     if (!clientSock->setSocketDescriptor(socketDescriptor)) {
         qWarning("Unable to initialize TCP socket for incoming connection");
+        // Close like any other connection so that the thread ends and the
+        // server's connection count drops
+        deleteLater();
+        emit closed();
         return;
     }
     qDebug("clientSock Thread = %p", clientSock->thread());

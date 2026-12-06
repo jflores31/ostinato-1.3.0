@@ -36,6 +36,7 @@ public:
 
 private slots:
     void onNewVersion(QString version);
+    void onLastClientDisconnected();
 
 private:
     RpcServer               *rpcServer;
