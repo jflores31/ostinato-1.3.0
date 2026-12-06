@@ -35,7 +35,7 @@ Actors: the local user, a peer on the same network, an author of a file the user
 | Received packets: signature trailer parser | `common/sign.cpp:257-291`, `common/sign.cpp:297-345`; caller `server/pcaprxstats.cpp:146-164` | length checks and an initialized output added in OST-003 (`7d77fde`); no fuzzing yet | Phase 3 (proposed) |
 | `drone.ini` | `server/drone_main.cpp:106-118` | whoever can write the file decides the listen address, the BPF filter (`Internal/RxStatsFilter`) and the interfaces (`PortList/Include`, `PortList/Exclude`); drone does not check the file permissions (R-11 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md)) | Phase 4 or later |
 | Windows exclusive control | `server/winpcapport.cpp:105-148` | runs `bindconfig.exe` from the drone folder | Phase 3 (proposed), [not verified] |
-| Outbound connections of drone | none in `server/` (no `Updater`, no `QNetworkAccessManager`: `git grep -n -E "Updater|QNetworkAccessManager" -- server` finds nothing) | drone makes no outbound connection of its own: the check for a new upstream version (plain HTTP, no timeout, no limit on the reply) was removed in OST-019 **[observed]** | done in OST-019 |
+| Outbound connections of drone | none in `server/` (no `Updater`, no `QNetworkAccessManager`: `git grep -n Updater -- server` and `git grep -n QNetworkAccessManager -- server` find nothing) | drone makes no outbound connection of its own: the check for a new upstream version (plain HTTP, no timeout, no limit on the reply) was removed in OST-019 **[observed]** | done in OST-019 |
 
 ## Controls of Plan section 16.2
 
