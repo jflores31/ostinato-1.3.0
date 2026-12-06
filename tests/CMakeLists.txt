@@ -134,3 +134,7 @@ ost_add_test(tst_portstatsdomain
 ost_add_test(tst_netinput
     INCLUDES ${PROJECT_SOURCE_DIR}/server ${PROJECT_SOURCE_DIR}/common
              ${PROJECT_SOURCE_DIR}/rpc)
+
+# RPC client channel: call timeout, message limit, bounded queue (rpc/pbrpcchannel.cpp)
+ost_add_test(tst_pbrpcchannel
+    LIBS pbrpc ostproto Qt6::Network)

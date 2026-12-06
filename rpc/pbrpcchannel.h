@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QString>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTimer>
 
 #include <google/protobuf/io/zero_copy_stream_impl.h>
 #include <google/protobuf/message.h>
@@ -31,6 +32,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "pbrpccommon.h"
 #include "pbrpccontroller.h"
+
+// Most calls that can wait for the one in flight. The client makes 2 calls
+// per port when it connects to drone (stream and device group id lists), so
+// 1000 fit a drone with 499 ports. It is only a safety net: when drone stops
+// answering, the call timeout drops the connection and the queue with it.
+constexpr int kMaxPendingRpcCalls = 1000;
 
 class PbRpcChannel : public QObject, public ::google::protobuf::RpcChannel
 {
@@ -84,6 +91,15 @@ class PbRpcChannel : public QObject, public ::google::protobuf::RpcChannel
     quint16 methodId;
     quint32 len;
 
+    // Call timeout: see setCallTimeout()
+    QTimer *callTimer_;
+    int callTimeoutMs_{0};
+
+    void restartCallTimer();
+    void resetStreams();
+    void resetConnectionState();
+    void abortBadData();
+
 public:
     PbRpcChannel(QString serverName, quint16 port,
                  const ::google::protobuf::Message &notifProto);
@@ -100,7 +116,13 @@ public:
     quint16 serverPort() const { return mServerPort; } 
 
     QAbstractSocket::SocketState state() const
-        { return mpSocket->state(); }    
+        { return mpSocket->state(); }
+
+    // Longest time a call may go without progress: no byte written to or
+    // read from drone. Then callTimedOut() is emitted and the connection
+    // is aborted. 0 (or less) means no limit, the default.
+    void setCallTimeout(int msecs);
+    int callTimeout() const { return callTimeoutMs_; }
 
     void CallMethod(const ::google::protobuf::MethodDescriptor *method,
         ::google::protobuf::RpcController *controller,
@@ -116,6 +138,10 @@ signals:
 
     void notification(int notifType, ::google::protobuf::Message *notifData);
 
+    // The call to 'methodId' made no progress for callTimeout() ms; the
+    // connection is aborted right after this signal
+    void callTimedOut(int methodId);
+
 private slots:
     void on_mpSocket_connected();
     void on_mpSocket_disconnected();
@@ -123,6 +149,8 @@ private slots:
     void on_mpSocket_error(QAbstractSocket::SocketError socketError);
 
     void on_mpSocket_readyRead();
+    void on_mpSocket_bytesWritten();
+    void on_callTimer_timeout();
 };
 
 #endif

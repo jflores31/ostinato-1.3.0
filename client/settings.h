@@ -76,6 +76,12 @@ const QString kAwkPathDefaultValue("/usr/bin/awk");
 
 const QString kThemeKey("Theme");
 
+// Longest time drone may make no progress on a call (no byte sent or
+// received) before the GUI drops the connection and reconnects; ms,
+// 0 = no limit
+const QString kRpcCallTimeoutKey("RpcClient/CallTimeout");
+const int kRpcCallTimeoutDefaultValue = 30000;
+
 const QString kUserKey("User");
 extern QString kUserDefaultValue;
 

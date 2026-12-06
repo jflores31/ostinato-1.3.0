@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "pbrpcchannel.h"
 #include "pbqtio.h"
+#include "rpcmsglimit.h"
 
 #include <QtGlobal>
 #include <qendian.h>
@@ -60,14 +61,87 @@ PbRpcChannel::PbRpcChannel(QString serverName, quint16 port,
 
     connect(mpSocket, SIGNAL(readyRead()),
         this, SLOT(on_mpSocket_readyRead()));
+    connect(mpSocket, &QAbstractSocket::bytesWritten,
+        this, &PbRpcChannel::on_mpSocket_bytesWritten);
 
+    callTimer_ = new QTimer(this);
+    callTimer_->setSingleShot(true);
+    connect(callTimer_, &QTimer::timeout,
+        this, &PbRpcChannel::on_callTimer_timeout);
 }
 
 PbRpcChannel::~PbRpcChannel()
 {
+    // The socket may emit disconnected() while it is deleted: the slot must
+    // not run on streams that are already gone
+    mpSocket->disconnect(this);
     delete inStream;
     delete outStream;
     delete mpSocket;
+}
+
+void PbRpcChannel::setCallTimeout(int msecs)
+{
+    callTimeoutMs_ = qMax(0, msecs);
+    if (callTimeoutMs_ == 0)
+        callTimer_->stop();
+}
+
+// Progress of the pending call (a byte written or read): the timer runs
+// again from zero
+void PbRpcChannel::restartCallTimer()
+{
+    if (isPending && callTimeoutMs_ > 0)
+        callTimer_->start(callTimeoutMs_);
+}
+
+// There's no way to reset a stream adaptor, so we delete-create
+void PbRpcChannel::resetStreams()
+{
+    delete inStream;
+    inStream = new google::protobuf::io::CopyingInputStreamAdaptor(
+                    new PbQtInputStream(mpSocket));
+    inStream->SetOwnsCopyingStream(true);
+
+    delete outStream;
+    outStream = new google::protobuf::io::CopyingOutputStreamAdaptor(
+                    new PbQtOutputStream(mpSocket));
+    outStream->SetOwnsCopyingStream(true);
+}
+
+// Nothing of a connection (the call in flight, the queue, the bytes of a
+// message half received) may survive into the next one. Safe to call twice.
+void PbRpcChannel::resetConnectionState()
+{
+    callTimer_->stop();
+
+    pendingMethodId = -1;
+    method = NULL;
+    controller = NULL;
+    done = NULL;
+    response = NULL;
+    isPending = false;
+    parsing = false;
+    pendingCallList.clear();
+
+    cumLen = 0;
+    buffer.clear();
+    errorBuf.clear();
+
+    resetStreams();
+}
+
+// Data we cannot make sense of: report it and drop the connection
+void PbRpcChannel::abortBadData()
+{
+    qWarning("aborting %s:%u", qPrintable(mServerHost), mServerPort);
+    // emit a error for user reporting; we are not a SSL socket,
+    // so we overload a SSL error to indicate abort
+    emit error(QAbstractSocket::SslInvalidUserDataError);
+    mpSocket->abort();
+
+    // Normally on_mpSocket_disconnected() has done it already
+    resetConnectionState();
 }
 
 void PbRpcChannel::establish()
@@ -101,9 +175,32 @@ void PbRpcChannel::CallMethod(
     char* msg = (char*) &sendBuffer_[0];
     int     len;
     bool    ret;
-  
+
+    // Nothing can be sent (and no reply will ever come) without a connection;
+    // leaving the call pending would block the channel for good
+    if (mpSocket->state() != QAbstractSocket::ConnectedState)
+    {
+        qWarning("RpcChannel: method %s called while not connected",
+                method->name().c_str());
+        controller->SetFailed("Not connected to drone");
+        done->Run();
+        return;
+    }
+
     if (isPending)
     {
+        if (pendingCallList.size() >= kMaxPendingRpcCalls)
+        {
+            qWarning("RpcChannel: %d calls already waiting for drone; "
+                    "dropping method %s", int(pendingCallList.size()),
+                    method->name().c_str());
+            controller->SetFailed(QString("Call not sent: %1 calls are "
+                    "already waiting for drone")
+                    .arg(pendingCallList.size()).toStdString());
+            done->Run();
+            return;
+        }
+
         RpcCall call;
         qDebug("RpcChannel: queueing rpc since method %d is pending;<----\n "
                 "queued method = %d:%s\n"
@@ -119,8 +216,6 @@ void PbRpcChannel::CallMethod(
 
         pendingCallList.append(call);
 	qDebug("pendingCallList size = %d", pendingCallList.size());
-
-        Q_ASSERT(pendingCallList.size() < 100);
 
         return;
     }
@@ -163,15 +258,23 @@ void PbRpcChannel::CallMethod(
 
     mpSocket->write(msg, PB_HDR_SIZE);
     ret = req->SerializeToZeroCopyStream(outStream);
-    Q_ASSERT(ret == true);
-    Q_UNUSED(ret);
+    if (!ret)
+        qWarning("RpcChannel: failed to write request of method %d",
+                pendingMethodId);
     outStream->Flush();
+
+    // From now on drone has to keep advancing on this call
+    if (callTimeoutMs_ > 0)
+        callTimer_->start(callTimeoutMs_);
 }
 
 void PbRpcChannel::on_mpSocket_readyRead()
 {
     const uchar      *msg;
     int               msgLen;
+
+    // drone is making progress on the call
+    restartCallTimer();
 
 _top:
     //qDebug("%s(entry): bytesAvail = %d", __FUNCTION__, mpSocket->bytesAvailable());
@@ -200,6 +303,39 @@ _top:
         //BUFDUMP(msg, PB_HDR_SIZE);
         //qDebug("type = %hu, method = %hu, len = %u", type, method, len);
 
+        // Whatever drone declares, we never accumulate more than the limit
+        // (a binary blob goes to the device of the controller, not to memory)
+        if ((type == PB_MSG_TYPE_RESPONSE || type == PB_MSG_TYPE_ERROR
+                    || type == PB_MSG_TYPE_NOTIFY)
+                && !rpcMessageLengthAcceptable(len, true))
+        {
+            qWarning("RPC message from %s:%u too large (%u bytes; limit %u "
+                    "bytes)", qPrintable(mServerHost), mServerPort, len,
+                    kMaxRpcMsgLen);
+            abortBadData();
+            goto _exit2;
+        }
+
+        // An error or a binary blob only make sense as the answer to the
+        // call in flight, and a blob needs a device to go to
+        if ((type == PB_MSG_TYPE_ERROR || type == PB_MSG_TYPE_BINBLOB)
+                && (!isPending || pendingMethodId != methodId))
+        {
+            qWarning("unexpected message type %d for method %d (pending = %d)",
+                    type, methodId, isPending ? pendingMethodId : -1);
+            abortBadData();
+            goto _exit2;
+        }
+        if (type == PB_MSG_TYPE_BINBLOB
+                && static_cast<PbRpcController*>(controller)->binaryBlob()
+                    == NULL)
+        {
+            qWarning("binary blob for method %d, which has no device to "
+                    "receive it", methodId);
+            abortBadData();
+            goto _exit2;
+        }
+
         parsing = true;
     }
 
@@ -210,8 +346,8 @@ _top:
             QIODevice *blob;
             int l = 0;
 
+            // The header check made sure of a pending call with a blob
             blob = static_cast<PbRpcController*>(controller)->binaryBlob();
-            Q_ASSERT(blob != NULL);
 
             msgLen = 0;
             while (cumLen < len)
@@ -238,19 +374,6 @@ _top:
                 goto _exit;
 
             cumLen = 0;
-
-            if (!isPending)
-            {
-                qWarning("not waiting for response");
-                goto _error_exit2;
-            }
-
-            if (pendingMethodId != methodId)
-            {
-                qWarning("invalid method id %d (expected = %d)", methodId,
-                    pendingMethodId);
-                goto _error_exit2;
-            }
 
             break;
         }
@@ -353,24 +476,12 @@ _top:
             if (cumLen < len)
                 goto _exit;
 
+            // The header check made sure of a pending call for this method
             static_cast<PbRpcController*>(controller)->SetFailed(
                     QString::fromUtf8(errorBuf, len));
 
             cumLen = 0;
             errorBuf.resize(0);
-
-            if (!isPending)
-            {
-                qWarning("not waiting for response");
-                goto _error_exit2;
-            }
-
-            if (pendingMethodId != methodId)
-            {
-                qWarning("invalid method id %d (expected = %d)", methodId,
-                    pendingMethodId);
-                goto _error_exit2;
-            }
 
             break;
         }
@@ -412,22 +523,13 @@ _top:
 
         default:
             qWarning("%s: unexpected type %d", Q_FUNC_INFO, type);
-            qWarning("aborting %s:%u", qPrintable(mServerHost), mServerPort);
-            // emit a error for user reporting; we are not a SSL socket,
-            // so we overload a SSL error to indicate abort
-            emit error(QAbstractSocket::SslInvalidUserDataError);
-            mpSocket->abort();
-
-            // reset inStream - there's no way to do that currently, so
-            // we delete-create
-            delete inStream;
-            inStream = new google::protobuf::io::CopyingInputStreamAdaptor(
-                            new PbQtInputStream(mpSocket));
-            inStream->SetOwnsCopyingStream(true);
+            abortBadData();
             goto _exit2;
-                
+
     }
 
+    // done may send the next call: the timer of this one is over
+    callTimer_->stop();
     done->Run();
 
     pendingMethodId = -1;
@@ -454,7 +556,6 @@ _top:
 
 _error_exit:
     inStream->Skip(len);
-_error_exit2:
     parsing = false;
     qDebug("client(%s) discarding received msg <----", __FUNCTION__);
     qDebug("method = %d\n---->", methodId);
@@ -490,15 +591,35 @@ void PbRpcChannel::on_mpSocket_disconnected()
 {
     qDebug("In %s", __FUNCTION__);
 
-    pendingMethodId = -1;
-    method = NULL;
-    controller = NULL;
-    response = NULL;
-    isPending = false;
-    parsing = false;
-    pendingCallList.clear();
+    // This can run inside on_mpSocket_readyRead() (abort of bad data, or a
+    // done that calls tearDown()), which uses only the members afterwards
+    resetConnectionState();
 
     emit disconnected();
+}
+
+void PbRpcChannel::on_mpSocket_bytesWritten()
+{
+    // A big request on a slow link keeps advancing
+    restartCallTimer();
+}
+
+void PbRpcChannel::on_callTimer_timeout()
+{
+    if (!isPending)
+        return;
+
+    qWarning("RpcChannel: no progress on method %d:%s from %s:%u in %d ms; "
+            "aborting", pendingMethodId,
+            method ? method->name().c_str() : "?",
+            qPrintable(mServerHost), mServerPort, callTimeoutMs_);
+
+    // Not error(): that one is for bad data and stops the reconnection
+    emit callTimedOut(pendingMethodId);
+    mpSocket->abort();
+
+    // abort() emits no disconnected() if the socket was not connected
+    resetConnectionState();
 }
 
 void PbRpcChannel::on_mpSocket_error(QAbstractSocket::SocketError socketError)

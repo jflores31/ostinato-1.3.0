@@ -189,6 +189,7 @@ private slots:
     void on_rpcChannel_connected();
     void on_rpcChannel_disconnected();
     void on_rpcChannel_error(QAbstractSocket::SocketError socketError);
+    void on_rpcChannel_callTimedOut(int methodId);
 
     void on_rpcChannel_notification(int notifType, 
             ::google::protobuf::Message *notification);

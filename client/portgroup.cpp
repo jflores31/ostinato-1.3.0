@@ -70,6 +70,16 @@ PortGroup::PortGroup(QString serverName, quint16 port)
                                   OstProto::Notification::default_instance());
     serviceStub = new OstProto::OstService::Stub(rpcChannel);
 
+    // A text that is not a non-negative number must not turn the timeout off
+    bool ok = false;
+    int callTimeout = appSettings->value(kRpcCallTimeoutKey,
+                                         kRpcCallTimeoutDefaultValue).toInt(&ok);
+    if (!ok || callTimeout < 0)
+        callTimeout = kRpcCallTimeoutDefaultValue;
+    rpcChannel->setCallTimeout(callTimeout);
+    connect(rpcChannel, &PbRpcChannel::callTimedOut,
+        this, &PortGroup::on_rpcChannel_callTimedOut);
+
     // FIXME(LOW):Can't for my life figure out why this ain't working!
     //QMetaObject::connectSlotsByName(this);
     connect(rpcChannel, SIGNAL(stateChanged(QAbstractSocket::SocketState)),
@@ -272,6 +282,21 @@ void PortGroup::on_rpcChannel_disconnected()
                             .arg(double(reconnectAfter)/1000.0));
         reconnectTimer->start(reconnectAfter);
     }
+}
+
+void PortGroup::on_rpcChannel_callTimedOut(int methodId)
+{
+    const auto *service = OstProto::OstService::descriptor();
+    const QString method = (methodId >= 0 && methodId < service->method_count())
+        ? QString::fromStdString(service->method(methodId)->name())
+        : QString("method %1").arg(methodId);
+
+    // The channel aborts the connection right after this: "PortGroup
+    // disconnected" and the reconnection follow
+    logWarn(id(), QString("No reply from drone to %1 in %2 s: closing the "
+                          "connection")
+                        .arg(method)
+                        .arg(double(rpcChannel->callTimeout()) / 1000.0));
 }
 
 void PortGroup::on_rpcChannel_error(QAbstractSocket::SocketError socketError)
