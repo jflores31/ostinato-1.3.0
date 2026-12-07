@@ -44,6 +44,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 class AbstractProtocolConfigForm;
 class ModelTest;
 class FrameLengthFeedback;
+class RateFeedback;
 
 class StreamConfigDialog : public QDialog, public Ui::StreamConfigDialog
 {
@@ -101,6 +102,8 @@ private:
     // behind them: stored as is unless the user edits the field
     ExactRate       packetRateShown_;
     ExactRate       burstRateShown_;
+    ExactRate       bitRateShown_;
+    RateFeedback    *rateFeedback_;
 
     PacketModel        *mpPacketModel;
     ModelTest        *mpPacketModelTester;
@@ -120,7 +123,7 @@ private:
     void storeProtocolWidgets();
 
 private slots:
-    void on_cmbPktLenMode_currentTextChanged(const QString &mode);
+    void on_cmbPktLenMode_currentIndexChanged(int index);
     void update_NumPacketsAndNumBursts();
 
     void on_twTopLevel_currentChanged(int index);

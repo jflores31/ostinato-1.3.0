@@ -253,13 +253,15 @@ ost_add_test(tst_accessiblenames
 set_target_properties(tst_accessiblenames PROPERTIES AUTOUIC_SEARCH_PATHS ${PROJECT_SOURCE_DIR}/client)
 
 # Frame length feedback of the stream dialog, Delete Streams box, exact rates
-# (client/framelenfeedback.*, deletestreamsbox.h, ratecalc.h)
+# (client/framelenfeedback.*, deletestreamsbox.h, ratecalc.h, ratefeedback.*)
 ost_add_test(tst_streamdialog
     SOURCES
         ${PROJECT_SOURCE_DIR}/client/framelenfeedback.h
         ${PROJECT_SOURCE_DIR}/client/framelenfeedback.cpp
         ${PROJECT_SOURCE_DIR}/client/deletestreamsbox.h
         ${PROJECT_SOURCE_DIR}/client/ratecalc.h
+        ${PROJECT_SOURCE_DIR}/client/ratefeedback.h
+        ${PROJECT_SOURCE_DIR}/client/ratefeedback.cpp
         ${OST_STREAMDIALOG_UI_SOURCES}
     INCLUDES ${PROJECT_SOURCE_DIR}/client ${PROJECT_SOURCE_DIR}/common
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include

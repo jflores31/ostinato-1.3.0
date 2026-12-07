@@ -18,7 +18,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _RATE_CALC_H
 #define _RATE_CALC_H
 
+#include <QCoreApplication>
+#include <QLocale>
 #include <QString>
+
+#include <cmath>
 
 // Rate arithmetic of the stream dialog: the packet (or burst) rate, the bit
 // rate on the line and the rate the dialog shows rounded
@@ -41,6 +45,39 @@ inline double rateForLineBitRate(double bitsPerSec, double frameLenAvg,
     return divisor != 0 ? bitsPerSec / divisor : 0;
 }
 
+struct RateCheck {
+    bool ok = false;
+    double value = 0;   // the rate when ok
+    QString error;      // empty when ok
+};
+
+// The reason shown for a rate that is not valid, with examples in 'locale'
+inline QString rateInputError(const QLocale &locale)
+{
+    return QCoreApplication::translate("StreamConfigDialog",
+            "Rate must be a number greater than 0, such as %1 or %2.")
+            .arg(locale.toString(2.5, 'f', 1),
+                 locale.toString(1500.0, 'f', 0));
+}
+
+// A rate typed in a field: a number in 'locale' (QLocale::toDouble, which only
+// accepts correctly placed group separators; never XLocale), finite and > 0
+inline RateCheck checkRateInput(const QString &text,
+                                const QLocale &locale = QLocale())
+{
+    RateCheck check;
+    bool ok = false;
+    const double value = locale.toDouble(text, &ok);
+
+    if (ok && std::isfinite(value) && value > 0) {
+        check.ok = true;
+        check.value = value;
+    } else {
+        check.error = rateInputError(locale);
+    }
+    return check;
+}
+
 // A rate the dialog shows rounded (4 decimals) with the exact value behind it
 struct ExactRate {
     QString shownText;
@@ -52,6 +89,24 @@ struct ExactRate {
     double toStore(const QString &fieldText, double parsedFieldText) const
     {
         return fieldText == shownText ? value : parsedFieldText;
+    }
+
+    // The check of what the field shows: the exact value if the field still
+    // shows the dialog's text (ok if > 0 and finite), else checkRateInput()
+    RateCheck check(const QString &fieldText,
+                    const QLocale &locale = QLocale()) const
+    {
+        if (fieldText != shownText)
+            return checkRateInput(fieldText, locale);
+
+        RateCheck result;
+        if (std::isfinite(value) && value > 0) {
+            result.ok = true;
+            result.value = value;
+        } else {
+            result.error = rateInputError(locale);
+        }
+        return result;
     }
 };
 

@@ -95,4 +95,32 @@ inline FrameLengthCheck checkFrameLengthInput(int lenMode,
     return check;
 }
 
+struct FrameLengthFieldsEnabled {
+    bool len = false;
+    bool min = false;
+    bool max = false;
+};
+
+// Which frame length fields the mode 'lenMode' (a StreamBase::FrameLengthMode
+// value) uses; none for an unknown mode
+inline FrameLengthFieldsEnabled frameLengthFieldsEnabled(int lenMode)
+{
+    FrameLengthFieldsEnabled e;
+
+    switch (lenMode) {
+    case StreamBase::e_fl_fixed:
+        e.len = true;
+        break;
+    case StreamBase::e_fl_inc:
+    case StreamBase::e_fl_dec:
+    case StreamBase::e_fl_random:
+        e.min = true;
+        e.max = true;
+        break;
+    default:    // e_fl_imix and unknown modes use no field
+        break;
+    }
+    return e;
+}
+
 #endif

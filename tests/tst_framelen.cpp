@@ -57,6 +57,9 @@ private slots:
     void checkFrameLengthInput_data();
     void checkFrameLengthInput();
     void errorTexts();
+
+    void fieldsEnabledPerMode_data();
+    void fieldsEnabledPerMode();
 };
 
 // The proto fields are uint32 but the setters take quint16: set them through
@@ -319,6 +322,40 @@ void TestFrameLen::errorTexts()
             StreamBase::e_fl_fixed, "10", "", "", 64, 16384);
     QVERIFY(range.error.contains("64"));
     QVERIFY(range.error.contains("16384"));
+}
+
+void TestFrameLen::fieldsEnabledPerMode_data()
+{
+    QTest::addColumn<int>("mode");
+    QTest::addColumn<bool>("len");
+    QTest::addColumn<bool>("min");
+    QTest::addColumn<bool>("max");
+
+    QTest::newRow("fixed") << int(StreamBase::e_fl_fixed)
+        << true << false << false;
+    QTest::newRow("increment") << int(StreamBase::e_fl_inc)
+        << false << true << true;
+    QTest::newRow("decrement") << int(StreamBase::e_fl_dec)
+        << false << true << true;
+    QTest::newRow("random") << int(StreamBase::e_fl_random)
+        << false << true << true;
+    QTest::newRow("imix") << int(StreamBase::e_fl_imix)
+        << false << false << false;
+    QTest::newRow("-1") << -1 << false << false << false;
+    QTest::newRow("5") << 5 << false << false << false;
+}
+
+void TestFrameLen::fieldsEnabledPerMode()
+{
+    QFETCH(int, mode);
+    QFETCH(bool, len);
+    QFETCH(bool, min);
+    QFETCH(bool, max);
+
+    const FrameLengthFieldsEnabled e = frameLengthFieldsEnabled(mode);
+    QCOMPARE(e.len, len);
+    QCOMPARE(e.min, min);
+    QCOMPARE(e.max, max);
 }
 
 QTEST_GUILESS_MAIN(TestFrameLen)

@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "deletestreamsbox.h"
 #include "framelenfeedback.h"
 #include "ratecalc.h"
+#include "ratefeedback.h"
 #include "statuscolor.h"
 #include "ui_streamconfigdialog.h"
 
@@ -28,8 +29,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMainWindow>
 #include <QMessageBox>
+#include <QTabWidget>
 #include <QTextDocumentFragment>
 #include <QtTest>
 
@@ -64,6 +67,23 @@ private slots:
     void zeroDivisor();
     void exactRate();
 
+    void checkRate_data();
+    void checkRate();
+    void checkRateGerman();
+    void rateErrorExamples();
+    void exactRateCheck();
+
+    void rateMessageOnFocusOut();
+    void noRateMessageWhileTyping();
+    void rateMessageClearsWhenFixed();
+    void rateMessageMovesToField();
+    void rateMessageClearsWhenDisabled();
+    void ratePopupFocusIgnored();
+    void rateExactTextAccepted();
+    void rateClearHides();
+
+    void streamControlTabName();
+
 private:
     void focusOut(QWidget *w, Qt::FocusReason reason = Qt::TabFocusReason)
     {
@@ -78,6 +98,10 @@ private:
     QDialog *dlg_ = nullptr;
     Ui::StreamConfigDialog ui;
     FrameLengthFeedback *fb_ = nullptr;
+    RateFeedback *rateFb_ = nullptr;
+    ExactRate packetShown_;
+    ExactRate burstShown_;
+    ExactRate bitShown_;
 };
 
 void TestStreamDialog::init()
@@ -88,6 +112,16 @@ void TestStreamDialog::init()
             ui.lePktLenMin, ui.lePktLenMax, ui.lblPktLenError, 64, 16384,
             dlg_);
     ui.cmbPktLenMode->setCurrentIndex(0);
+
+    ui.leBurstsPerSec->setEnabled(true);
+    ui.leBitsPerSec->setEnabled(true);
+    packetShown_ = ExactRate();
+    burstShown_ = ExactRate();
+    bitShown_ = ExactRate();
+    rateFb_ = new RateFeedback(ui.lblRateError, dlg_);
+    rateFb_->addField(ui.lePacketsPerSec, &packetShown_);
+    rateFb_->addField(ui.leBurstsPerSec, &burstShown_);
+    rateFb_->addField(ui.leBitsPerSec, &bitShown_);
 }
 
 void TestStreamDialog::cleanup()
@@ -95,6 +129,7 @@ void TestStreamDialog::cleanup()
     delete dlg_;
     dlg_ = nullptr;
     fb_ = nullptr;
+    rateFb_ = nullptr;
 }
 
 void TestStreamDialog::messageOnFocusOut()
@@ -260,6 +295,197 @@ void TestStreamDialog::exactRate()
     QCOMPARE(r.toStore("7.6201", 7.6201), 7.62013);
     // The user typed something else: what they typed
     QCOMPARE(r.toStore("7.62", 7.62), 7.62);
+}
+
+void TestStreamDialog::checkRate_data()
+{
+    QTest::addColumn<QString>("text");
+    QTest::addColumn<bool>("ok");
+    QTest::addColumn<double>("value");
+
+    QTest::newRow("1") << "1" << true << 1.0;
+    QTest::newRow("2.5") << "2.5" << true << 2.5;
+    QTest::newRow("1,500.5") << "1,500.5" << true << 1500.5;
+    QTest::newRow("padded") << " 7 " << true << 7.0;
+    QTest::newRow("empty") << "" << false << 0.0;
+    QTest::newRow("letters") << "abc" << false << 0.0;
+    QTest::newRow("zero") << "0" << false << 0.0;
+    QTest::newRow("negative") << "-3" << false << 0.0;
+    QTest::newRow("misplaced group") << "1,5" << false << 0.0;
+    QTest::newRow("overflow") << "1e400" << false << 0.0;
+    QTest::newRow("inf") << "inf" << false << 0.0;
+}
+
+void TestStreamDialog::checkRate()
+{
+    QFETCH(QString, text);
+    QFETCH(bool, ok);
+    QFETCH(double, value);
+
+    const QLocale en(QLocale::English, QLocale::UnitedStates);
+    const RateCheck r = checkRateInput(text, en);
+    QCOMPARE(r.ok, ok);
+    QCOMPARE(r.value, value);
+    if (ok)
+        QVERIFY(r.error.isEmpty());
+    else
+        QCOMPARE(r.error, rateInputError(en));
+}
+
+void TestStreamDialog::checkRateGerman()
+{
+    const QLocale de(QLocale::German, QLocale::Germany);
+    const RateCheck r = checkRateInput("1,5", de);
+    QVERIFY(r.ok);
+    QCOMPARE(r.value, 1.5);
+}
+
+void TestStreamDialog::rateErrorExamples()
+{
+    const QString en = rateInputError(QLocale(QLocale::English,
+                                              QLocale::UnitedStates));
+    QVERIFY(en.contains("2.5"));
+    QVERIFY(en.contains("1,500"));
+
+    const QString de = rateInputError(QLocale(QLocale::German,
+                                              QLocale::Germany));
+    QVERIFY(de.contains("2,5"));
+    QVERIFY(de.contains("1.500"));
+}
+
+void TestStreamDialog::exactRateCheck()
+{
+    const QLocale en(QLocale::English, QLocale::UnitedStates);
+
+    ExactRate small;
+    small.shownText = "0.0000";
+    small.value = 7.6e-6;
+    const RateCheck a = small.check("0.0000", en);
+    QVERIFY(a.ok);
+    QCOMPARE(a.value, 7.6e-6);
+
+    ExactRate zero;
+    zero.shownText = "0.0000";
+    zero.value = 0;
+    const RateCheck b = zero.check("0.0000", en);
+    QVERIFY(!b.ok);
+    QCOMPARE(b.error, rateInputError(en));
+
+    const RateCheck c = small.check("12", en);
+    const RateCheck d = checkRateInput("12", en);
+    QCOMPARE(c.ok, d.ok);
+    QCOMPARE(c.value, d.value);
+    QCOMPARE(c.error, d.error);
+
+    const RateCheck e = small.check("abc", en);
+    const RateCheck f = checkRateInput("abc", en);
+    QCOMPARE(e.ok, f.ok);
+    QCOMPARE(e.error, f.error);
+}
+
+void TestStreamDialog::rateMessageOnFocusOut()
+{
+    ui.lePacketsPerSec->setText("abc");
+    QVERIFY(ui.lblRateError->isHidden());
+
+    focusOut(ui.lePacketsPerSec);
+
+    QVERIFY(!ui.lblRateError->isHidden());
+    QCOMPARE(plain(ui.lblRateError->text()), rateInputError(QLocale()));
+    QCOMPARE(ui.lePacketsPerSec->accessibleDescription(),
+             rateInputError(QLocale()));
+    QVERIFY(ui.lblRateError->text().contains(
+            statusColor(StatusColor::Error, ui.lblRateError).name()));
+}
+
+void TestStreamDialog::noRateMessageWhileTyping()
+{
+    ui.lePacketsPerSec->setText("abc");
+    QVERIFY(ui.lblRateError->isHidden());
+    QVERIFY(ui.lePacketsPerSec->accessibleDescription().isEmpty());
+}
+
+void TestStreamDialog::rateMessageClearsWhenFixed()
+{
+    ui.lePacketsPerSec->setText("abc");
+    focusOut(ui.lePacketsPerSec);
+    QVERIFY(!ui.lblRateError->isHidden());
+
+    ui.lePacketsPerSec->setText("5");
+
+    QVERIFY(ui.lblRateError->isHidden());
+    QVERIFY(ui.lePacketsPerSec->accessibleDescription().isEmpty());
+}
+
+void TestStreamDialog::rateMessageMovesToField()
+{
+    ui.lePacketsPerSec->setText("abc");
+    focusOut(ui.lePacketsPerSec);
+    QVERIFY(!ui.lePacketsPerSec->accessibleDescription().isEmpty());
+
+    ui.leBitsPerSec->setText("0");
+    focusOut(ui.leBitsPerSec);
+
+    QVERIFY(!ui.lblRateError->isHidden());
+    QVERIFY(ui.lePacketsPerSec->accessibleDescription().isEmpty());
+    QVERIFY(!ui.leBitsPerSec->accessibleDescription().isEmpty());
+    QVERIFY(ui.leBurstsPerSec->accessibleDescription().isEmpty());
+}
+
+void TestStreamDialog::rateMessageClearsWhenDisabled()
+{
+    ui.leBitsPerSec->setText("abc");
+    focusOut(ui.leBitsPerSec);
+    QVERIFY(!ui.lblRateError->isHidden());
+
+    ui.leBitsPerSec->setEnabled(false);
+
+    QVERIFY(ui.lblRateError->isHidden());
+    QVERIFY(ui.leBitsPerSec->accessibleDescription().isEmpty());
+}
+
+void TestStreamDialog::ratePopupFocusIgnored()
+{
+    ui.lePacketsPerSec->setText("abc");
+
+    focusOut(ui.lePacketsPerSec, Qt::PopupFocusReason);
+
+    QVERIFY(ui.lblRateError->isHidden());
+    QVERIFY(ui.lePacketsPerSec->accessibleDescription().isEmpty());
+}
+
+void TestStreamDialog::rateExactTextAccepted()
+{
+    packetShown_.shownText = "0.0000";
+    packetShown_.value = 7.6e-6;
+    ui.lePacketsPerSec->setText("0.0000");
+
+    focusOut(ui.lePacketsPerSec);
+
+    QVERIFY(ui.lblRateError->isHidden());
+    QVERIFY(ui.lePacketsPerSec->accessibleDescription().isEmpty());
+}
+
+void TestStreamDialog::rateClearHides()
+{
+    ui.lePacketsPerSec->setText("abc");
+    focusOut(ui.lePacketsPerSec);
+    QVERIFY(!ui.lblRateError->isHidden());
+
+    rateFb_->clear();
+
+    QVERIFY(ui.lblRateError->isHidden());
+    QVERIFY(ui.lePacketsPerSec->accessibleDescription().isEmpty());
+    QVERIFY(ui.leBurstsPerSec->accessibleDescription().isEmpty());
+    QVERIFY(ui.leBitsPerSec->accessibleDescription().isEmpty());
+}
+
+void TestStreamDialog::streamControlTabName()
+{
+    QVERIFY(ui.streamControlTab);
+    const int i = ui.twTopLevel->indexOf(ui.streamControlTab);
+    QVERIFY(i >= 0);
+    QCOMPARE(ui.twTopLevel->tabText(i), QString("Stream Control"));
 }
 
 int main(int argc, char *argv[])
