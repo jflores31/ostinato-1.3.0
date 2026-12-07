@@ -35,6 +35,7 @@ qt_add_executable(ostinato WIN32
     logswindow.cpp
     fieldedit.cpp
     findreplace.cpp
+    framelenfeedback.cpp
     main.cpp
     mainwindow.cpp
     mandatoryfieldsgroup.cpp

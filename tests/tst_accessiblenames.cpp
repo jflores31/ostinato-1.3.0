@@ -24,6 +24,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "macconfig.h"
 #include "preflightbox.h"
 #include "ui_portconfigdialog.h"
+#include "ui_portwidget.h"
 #include "ui_streamconfigdialog.h"
 
 #include <QAccessible>
@@ -65,6 +66,8 @@ private slots:
     void applyHintAccessibleText_data();
     void applyHintAccessibleText();
     void preflightBox();
+    void portWidgetNames();
+    void packetDumpName();
 };
 
 void TestAccessibleNames::macConfigNames()
@@ -208,6 +211,27 @@ void TestAccessibleNames::preflightBox()
     QCOMPARE(box.buttons().size(), 2);
     QVERIFY(!box.button(QMessageBox::Yes));
     QVERIFY(!box.button(QMessageBox::No));
+}
+
+void TestAccessibleNames::portWidgetNames()
+{
+    QWidget w;
+    Ui::PortWidget ui;
+    ui.setupUi(&w);
+
+    QCOMPARE(accessibleName(ui.averagePacketsPerSec), QString("Frame Rate"));
+    QCOMPARE(accessibleName(ui.averageBitsPerSec), QString("Bit Rate"));
+}
+
+void TestAccessibleNames::packetDumpName()
+{
+    QDialog dlg;
+    Ui::StreamConfigDialog ui;
+    ui.setupUi(&dlg);
+
+    QCOMPARE(ui.vwPacketDump->accessibleName(), QString("Packet hex dump"));
+    QVERIFY(ui.vwPacketDump->accessibleDescription()
+            .contains("hexadecimal"));
 }
 
 int main(int argc, char *argv[])

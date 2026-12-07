@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "port.h"
 #include "stream.h"
 #include "packetmodel.h"
+#include "ratecalc.h"
 
 #include <QFileDialog>
 #include <QProgressDialog>
@@ -42,6 +43,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 class AbstractProtocolConfigForm;
 class ModelTest;
+class FrameLengthFeedback;
 
 class StreamConfigDialog : public QDialog, public Ui::StreamConfigDialog
 {
@@ -92,6 +94,13 @@ private:
     QHash<AbstractProtocol*, AbstractProtocolConfigForm*> _protocolWidgets;
 
     bool            isUpdateInProgress;
+
+    FrameLengthFeedback *frameLenFeedback_;
+
+    // Rates the dialog shows rounded to 4 decimals, with the exact value
+    // behind them: stored as is unless the user edits the field
+    ExactRate       packetRateShown_;
+    ExactRate       burstRateShown_;
 
     PacketModel        *mpPacketModel;
     ModelTest        *mpPacketModelTester;

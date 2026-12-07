@@ -174,6 +174,16 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
             </property>
            </widget>
           </item>
+          <item row="2" column="0" colspan="3">
+           <widget class="QLabel" name="lblPktLenError">
+            <property name="text">
+             <string/>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>
@@ -1283,7 +1293,14 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
            <bool>true</bool>
           </property>
          </widget>
-         <widget class="DumpView" name="vwPacketDump" native="true"/>
+         <widget class="DumpView" name="vwPacketDump" native="true">
+          <property name="accessibleName">
+           <string>Packet hex dump</string>
+          </property>
+          <property name="accessibleDescription">
+           <string>Bytes of the packet in hexadecimal and ASCII. The tree above lists the same fields.</string>
+          </property>
+         </widget>
         </widget>
        </item>
       </layout>

@@ -22,6 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "streamconfigdialog.h"
 #include "framelencheck.h"
+#include "framelenfeedback.h"
 #include "preflightbox.h"
 #include "stream.h"
 #include "abstractprotocol.h"
@@ -45,8 +46,6 @@ extern ProtocolWidgetFactory *OstProtocolWidgetFactory;
 QRect StreamConfigDialog::lastGeometry;
 int StreamConfigDialog::lastTopLevelTabIndex = 0;
 int StreamConfigDialog::lastProtocolDataIndex = 0;
-
-static const uint kEthFrameOverHead = 20;
 
 StreamConfigDialog::StreamConfigDialog(
         QList<Stream*> &streamList,
@@ -324,6 +323,9 @@ void StreamConfigDialog::setupUiExtra()
     lePktLen->setValidator(new QIntValidator(MIN_PKT_LEN, MAX_PKT_LEN, this));
     lePktLenMin->setValidator(new QIntValidator(MIN_PKT_LEN, MAX_PKT_LEN,this));
     lePktLenMax->setValidator(new QIntValidator(MIN_PKT_LEN, MAX_PKT_LEN,this));
+    frameLenFeedback_ = new FrameLengthFeedback(cmbPktLenMode, lePktLen,
+            lePktLenMin, lePktLenMax, lblPktLenError, MIN_PKT_LEN,
+            MAX_PKT_LEN, this);
 
     lePacketsPerBurst->setValidator(new QIntValidator(1, 0x7FFFFFFF,this));
 
@@ -1001,6 +1003,8 @@ void StreamConfigDialog::LoadCurrentStream()
     QString    str;
 
     qDebug("loading mpStream %p", mpStream);
+    // Another stream: the message of the previous one does not apply
+    frameLenFeedback_->clear();
     variableFieldsWidget->setStream(mpStream);
 
     QDialog::setWindowTitle(QString("%1 [%2]").arg(_windowTitle)
@@ -1075,10 +1079,16 @@ void StreamConfigDialog::LoadCurrentStream()
         leNumPackets->setText(QString().setNum(mpStream->numPackets()));
         leNumBursts->setText(QString().setNum(mpStream->numBursts()));
         lePacketsPerBurst->setText(QString().setNum(mpStream->burstSize()));
-        lePacketsPerSec->setText(
-                QString("%L1").arg(mpStream->packetRate(), 0, 'f', 4));
-        leBurstsPerSec->setText(
-                QString("%L1").arg(mpStream->burstRate(), 0, 'f', 4));
+        // The exact rates are set before the text: setText() runs the
+        // textChanged() handlers, which read them
+        packetRateShown_.shownText =
+                QString("%L1").arg(mpStream->packetRate(), 0, 'f', 4);
+        packetRateShown_.value = mpStream->packetRate();
+        lePacketsPerSec->setText(packetRateShown_.shownText);
+        burstRateShown_.shownText =
+                QString("%L1").arg(mpStream->burstRate(), 0, 'f', 4);
+        burstRateShown_.value = mpStream->burstRate();
+        leBurstsPerSec->setText(burstRateShown_.shownText);
         // TODO(MED): Change this when we support goto to specific stream
         leStreamId->setText(QString("0"));
 
@@ -1135,10 +1145,12 @@ void StreamConfigDialog::StoreCurrentStream()
         pStream->setNumPackets(leNumPackets->text().toULong(&isOk));
         pStream->setNumBursts(leNumBursts->text().toULong(&isOk));
         pStream->setBurstSize(lePacketsPerBurst->text().toULong(&isOk));
-        pStream->setPacketRate(
-                XLocale().toDouble(lePacketsPerSec->text(), &isOk));
-        pStream->setBurstRate(
-                XLocale().toDouble(leBurstsPerSec->text(), &isOk));
+        pStream->setPacketRate(packetRateShown_.toStore(
+                lePacketsPerSec->text(),
+                XLocale().toDouble(lePacketsPerSec->text(), &isOk)));
+        pStream->setBurstRate(burstRateShown_.toStore(
+                leBurstsPerSec->text(),
+                XLocale().toDouble(leBurstsPerSec->text(), &isOk)));
     }
 }
 
@@ -1179,8 +1191,9 @@ void StreamConfigDialog::on_lePacketsPerSec_textChanged(const QString &text)
 
     if (rbSendPackets->isChecked())
     {
-        double pktsPerSec = XLocale().toDouble(text, &isOk);
-        double bitsPerSec = pktsPerSec * double((frameLen+kEthFrameOverHead)*8);
+        double pktsPerSec = packetRateShown_.toStore(
+                text, XLocale().toDouble(text, &isOk));
+        double bitsPerSec = lineBitRate(pktsPerSec, frameLen);
 
         if (rbPacketsPerSec->isChecked())
             leBitsPerSec->setText(QString("%L1").arg(bitsPerSec, 0, 'f', 0));
@@ -1200,9 +1213,9 @@ void StreamConfigDialog::on_leBurstsPerSec_textChanged(const QString &text)
 
     if (rbSendBursts->isChecked())
     {
-        double burstsPerSec = XLocale().toDouble(text, &isOk);
-        double bitsPerSec = burstsPerSec *
-                double(burstSize * (frameLen + kEthFrameOverHead) * 8);
+        double burstsPerSec = burstRateShown_.toStore(
+                text, XLocale().toDouble(text, &isOk));
+        double bitsPerSec = lineBitRate(burstsPerSec, frameLen, burstSize);
         if (rbBurstsPerSec->isChecked())
             leBitsPerSec->setText(QString("%L1").arg(bitsPerSec, 0, 'f', 0));
         leGapIbg->setText(QString("%L1").arg(1/double(burstsPerSec), 0, 'f',9));
@@ -1220,15 +1233,23 @@ void StreamConfigDialog::on_leBitsPerSec_textEdited(const QString &text)
 
     if (rbSendPackets->isChecked())
     {
-        double pktsPerSec = XLocale().toDouble(text, &isOk)/
-                double((frameLen+kEthFrameOverHead)*8);
-        lePacketsPerSec->setText(QString("%L1").arg(pktsPerSec, 0, 'f', 4));
+        // The exact rate goes in first: setText() runs the textChanged()
+        // handler, which reads it
+        double pktsPerSec = rateForLineBitRate(
+                XLocale().toDouble(text, &isOk), frameLen);
+        packetRateShown_.shownText =
+                QString("%L1").arg(pktsPerSec, 0, 'f', 4);
+        packetRateShown_.value = pktsPerSec;
+        lePacketsPerSec->setText(packetRateShown_.shownText);
     }
     else if (rbSendBursts->isChecked())
     {
-        double burstsPerSec = XLocale().toDouble(text, &isOk)/
-                double(burstSize * (frameLen + kEthFrameOverHead) * 8);
-        leBurstsPerSec->setText(QString("%L1").arg(burstsPerSec, 0, 'f', 4));
+        double burstsPerSec = rateForLineBitRate(
+                XLocale().toDouble(text, &isOk), frameLen, burstSize);
+        burstRateShown_.shownText =
+                QString("%L1").arg(burstsPerSec, 0, 'f', 4);
+        burstRateShown_.value = burstsPerSec;
+        leBurstsPerSec->setText(burstRateShown_.shownText);
     }
 }
 

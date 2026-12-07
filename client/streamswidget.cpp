@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QRegularExpression>
 
 #include "clipboardhelper.h"
+#include "deletestreamsbox.h"
 #include "findreplace.h"
 #include "portgrouplist.h"
 #include "streamconfigdialog.h"
@@ -300,8 +301,15 @@ void StreamsWidget::on_actionDelete_Stream_triggered()
 
     if (tvStreamList->selectionModel()->hasSelection())
     {
-        qDebug("SelectedIndexes %lld",
-            qlonglong(tvStreamList->selectionModel()->selectedRows().size()));
+        const int count = tvStreamList->selectionModel()->selectedRows().size();
+        qDebug("SelectedIndexes %d", count);
+
+        QMessageBox box(this);
+        const DeleteStreamsButtons b = setupDeleteStreamsBox(box, count);
+        box.exec();
+        if (box.clickedButton() != b.del)
+            return;
+
         while(tvStreamList->selectionModel()->selectedRows().size())
         {
             index = tvStreamList->selectionModel()->selectedRows().at(0);
