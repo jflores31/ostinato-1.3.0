@@ -212,3 +212,36 @@ ost_add_test(tst_portcapture
     INCLUDES ${PROJECT_SOURCE_DIR}/client
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
+
+# Accessible names of the frame length, rate and MAC inputs, Port
+# Configuration in English, Apply hint text, preflight box
+# (client/applyhinttext.h, preflightbox.h)
+ost_add_test(tst_accessiblenames
+    SOURCES
+        ${PROJECT_SOURCE_DIR}/client/applyhinttext.h
+        ${PROJECT_SOURCE_DIR}/client/preflightbox.h
+        ${PROJECT_SOURCE_DIR}/client/portconfigdialog.ui
+        ${PROJECT_SOURCE_DIR}/client/streamconfigdialog.ui
+        ${PROJECT_SOURCE_DIR}/client/dumpview.h
+        ${PROJECT_SOURCE_DIR}/client/dumpview.cpp
+        ${PROJECT_SOURCE_DIR}/client/variablefieldswidget.h
+        ${PROJECT_SOURCE_DIR}/client/variablefieldswidget.cpp
+        ${PROJECT_SOURCE_DIR}/client/variablefieldswidget.ui
+        ${PROJECT_SOURCE_DIR}/client/findreplace.h
+        ${PROJECT_SOURCE_DIR}/client/findreplace.cpp
+        ${PROJECT_SOURCE_DIR}/client/findreplace.ui
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.h
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.cpp
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.h
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.cpp
+        ${PROJECT_SOURCE_DIR}/client/stream.h
+        ${PROJECT_SOURCE_DIR}/client/stream.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.h
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.ui
+        ${PROJECT_SOURCE_DIR}/client/port.h
+        ${PROJECT_SOURCE_DIR}/client/port.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/client ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
+set_target_properties(tst_accessiblenames PROPERTIES AUTOUIC_SEARCH_PATHS ${PROJECT_SOURCE_DIR}/client)

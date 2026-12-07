@@ -22,6 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "streamconfigdialog.h"
 #include "framelencheck.h"
+#include "preflightbox.h"
 #include "stream.h"
 #include "abstractprotocol.h"
 #include "abstractprotocolconfig.h"
@@ -1272,15 +1273,10 @@ bool StreamConfigDialog::isCurrentStreamValid()
 
     if (log.size())
     {
-        if (QMessageBox::warning(this, "Preflight Check",
-                    tr("<p>We found possible problems with this stream -</p>")
-                    + "<ul>"
-                    + log.replaceInStrings(QRegularExpression("(.*)"), "<li>\\1</li>")
-                        .join("\n")
-                    + "</ul>"
-                    + tr("<p>Ignore?</p>"),
-                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) 
-                == QMessageBox::No)
+        QMessageBox box(this);
+        auto b = setupPreflightBox(box, log);
+        box.exec();
+        if (box.clickedButton() != b.continueAnyway)
             return false;
     }
 

@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portswindow.h"
 #include <QRegularExpression>
 
+#include "applyhinttext.h"
 #include "applymsg.h"
 #include "deviceswidget.h"
 #include "fileformat.pb.h"
@@ -393,7 +394,7 @@ void PortsWindow::when_portView_currentChanged(const QModelIndex& currentIndex,
                 updateApplyHint(plm->port(current).portGroupId(),
                                 plm->port(current).id(), true);
             else if (plm->port(current).numStreams())
-                setApplyHint("Click {transmit} to transmit packets");
+                setApplyHint(tr("Click {transmit} to transmit packets"));
             else
                 setApplyHint(QString());
         }
@@ -444,14 +445,14 @@ void PortsWindow::updateApplyHint(int /*portGroupId*/, int /*portId*/,
         bool configChanged)
 {
     if (configChanged)
-        setApplyHint("Configuration has changed - "
-                     "<font color='{error}'><b>click Apply</b></font> "
-                     "to activate the changes");
+        setApplyHint(tr("Configuration has changed - "
+                        "<font color='{error}'><b>click Apply</b></font> "
+                        "to activate the changes"));
     else if (plm->getStreamModel()->rowCount() > 0)
-        setApplyHint("Configuration activated - click {transmit} "
-                     "to transmit packets");
+        setApplyHint(tr("Configuration activated - click {transmit} "
+                        "to transmit packets"));
     else
-        setApplyHint("Configuration activated");
+        setApplyHint(tr("Configuration activated"));
 }
 
 // The hint embeds the transmit icon and the error colour, which depend on
@@ -475,6 +476,8 @@ void PortsWindow::renderApplyHint()
                               applyHint->devicePixelRatioF()));
     html.replace("{error}", statusColor(StatusColor::Error, applyHint).name());
     applyHint->setText(html);
+    // The icon is an <img> without alt text: name the hint in words
+    applyHint->setAccessibleName(applyHintAccessibleText(applyHintText_));
 }
 
 void PortsWindow::updatePortViewActions(const QModelIndex& currentIndex)
