@@ -29,6 +29,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QDebug>
 #include <QRandomGenerator>
 
+#include <limits>
+
+// The proto length fields are uint32, the accessors return quint16: saturate
+// instead of keeping the low 16 bits
+static quint16 saturateToQuint16(quint32 value)
+{
+    return quint16(qMin<quint32>(value, std::numeric_limits<quint16>::max()));
+}
+
 extern ProtocolManager *OstProtocolManager;
 extern quint64 getDeviceMacAddress(int portId, int streamId, int frameIndex);
 extern quint64 getNeighborMacAddress(int portId, int streamId, int frameIndex);
@@ -223,7 +232,7 @@ quint16    StreamBase::frameLen(int streamIndex) const
     switch(lenMode())
     {
         case e_fl_fixed:
-            pktLen = mCore->frame_len();
+            pktLen = saturateToQuint16(mCore->frame_len());
             break;
         case e_fl_inc:
         case e_fl_dec:
@@ -280,7 +289,7 @@ bool StreamBase::setFrameLen(quint16 frameLen)
 
 quint16    StreamBase::frameLenMin() const
 {
-    return mCore->frame_len_min();
+    return saturateToQuint16(mCore->frame_len_min());
 }
 
 bool StreamBase::setFrameLenMin(quint16 frameLenMin)
@@ -291,7 +300,7 @@ bool StreamBase::setFrameLenMin(quint16 frameLenMin)
 
 quint16    StreamBase::frameLenMax() const
 {
-    return mCore->frame_len_max();
+    return saturateToQuint16(mCore->frame_len_max());
 }
 
 bool StreamBase::setFrameLenMax(quint16 frameLenMax)
@@ -675,7 +684,7 @@ int StreamBase::protocolFieldReplace(quint32 protocolNumber,
         return findReplace<UInt128>(protocolNumber, fieldIndex,
                 findValue, findMask, replaceValue, replaceMask);
 
-    qWarning("Unknown find/replace type %d", findValue.type());
+    qWarning("Unknown find/replace field size %d bits", fieldBitSize);
     return 0;
 }
 

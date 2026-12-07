@@ -45,10 +45,32 @@ private slots:
     void validRangeCount();
     void countIsAtLeastOne();
 
+    void lengthAboveQuint16Saturates_data();
+    void lengthAboveQuint16Saturates();
+    void rangeAboveQuint16StaysInRange_data();
+    void rangeAboveQuint16StaysInRange();
+    void frameValueOfLongFrameFillsBuffer_data();
+    void frameValueOfLongFrameFillsBuffer();
+    void frameLenAvgAboveQuint16();
+    void unknownFindReplaceSizeWarns();
+
     void checkFrameLengthInput_data();
     void checkFrameLengthInput();
     void errorTexts();
 };
+
+// The proto fields are uint32 but the setters take quint16: set them through
+// the proto
+static void setLengths(StreamBase &stream, OstProto::StreamCore::FrameLengthMode mode,
+        quint32 len, quint32 min, quint32 max)
+{
+    OstProto::Stream proto;
+    proto.mutable_core()->set_len_mode(mode);
+    proto.mutable_core()->set_frame_len(len);
+    proto.mutable_core()->set_frame_len_min(min);
+    proto.mutable_core()->set_frame_len_max(max);
+    stream.protoDataCopyFrom(proto);
+}
 
 void TestFrameLen::initTestCase()
 {
@@ -139,6 +161,97 @@ void TestFrameLen::countIsAtLeastOne()
     stream.setSendUnit(StreamBase::e_su_packets);
     stream.setNumPackets(0);
     QCOMPARE(stream.frameSizeVariableCount(), 1);
+}
+
+void TestFrameLen::lengthAboveQuint16Saturates_data()
+{
+    QTest::addColumn<quint32>("len");
+    QTest::addColumn<quint32>("min");
+    QTest::addColumn<quint32>("max");
+    QTest::addColumn<quint16>("expLen");
+    QTest::addColumn<quint16>("expMin");
+    QTest::addColumn<quint16>("expMax");
+
+    QTest::newRow("fixed 70000")
+        << 70000u << 0u << 0u << quint16(65535) << quint16(0) << quint16(0);
+    QTest::newRow("fixed 65536")
+        << 65536u << 0u << 0u << quint16(65535) << quint16(0) << quint16(0);
+    QTest::newRow("fixed 65535")
+        << 65535u << 0u << 0u << quint16(65535) << quint16(0) << quint16(0);
+    QTest::newRow("fixed 16384")
+        << 16384u << 0u << 0u << quint16(16384) << quint16(0) << quint16(0);
+    QTest::newRow("min and max above")
+        << 64u << 65536u << 70000u
+        << quint16(64) << quint16(65535) << quint16(65535);
+}
+
+void TestFrameLen::lengthAboveQuint16Saturates()
+{
+    QFETCH(quint32, len);
+    QFETCH(quint32, min);
+    QFETCH(quint32, max);
+    QFETCH(quint16, expLen);
+    QFETCH(quint16, expMin);
+    QFETCH(quint16, expMax);
+
+    StreamBase stream;
+    setLengths(stream, OstProto::StreamCore::e_fl_fixed, len, min, max);
+    QCOMPARE(stream.frameLen(0), expLen);
+    QCOMPARE(stream.frameLenMin(), expMin);
+    QCOMPARE(stream.frameLenMax(), expMax);
+}
+
+void TestFrameLen::rangeAboveQuint16StaysInRange_data()
+{
+    minOneAboveMaxDoesNotDivide_data();
+}
+
+void TestFrameLen::rangeAboveQuint16StaysInRange()
+{
+    QFETCH(int, mode);
+    StreamBase stream;
+    setLengths(stream, OstProto::StreamCore::FrameLengthMode(mode),
+            0, 65530, 70000);
+    for (int i = 0; i < 20; i++) {
+        QVERIFY2(stream.frameLen(i) >= 65530,
+                qPrintable(QString::number(stream.frameLen(i))));
+        QVERIFY2(stream.frameLen(i) <= 65535,
+                qPrintable(QString::number(stream.frameLen(i))));
+    }
+}
+
+void TestFrameLen::frameValueOfLongFrameFillsBuffer_data()
+{
+    QTest::addColumn<quint32>("len");
+    QTest::newRow("70000") << 70000u;
+    QTest::newRow("20000") << 20000u;
+    QTest::newRow("65536") << 65536u;
+}
+
+void TestFrameLen::frameValueOfLongFrameFillsBuffer()
+{
+    QFETCH(quint32, len);
+    StreamBase stream;
+    setLengths(stream, OstProto::StreamCore::e_fl_fixed, len, 0, 0);
+    QByteArray buf(16384, 0);
+    QCOMPARE(stream.frameValue(reinterpret_cast<uchar *>(buf.data()),
+                     buf.size(), 0), 16384);
+}
+
+void TestFrameLen::frameLenAvgAboveQuint16()
+{
+    StreamBase stream;
+    setLengths(stream, OstProto::StreamCore::e_fl_random, 0, 70000, 80000);
+    QCOMPARE(stream.frameLenAvg(), quint16(65535));
+}
+
+void TestFrameLen::unknownFindReplaceSizeWarns()
+{
+    StreamBase stream;
+    QTest::ignoreMessage(QtWarningMsg,
+            "Unknown find/replace field size 96 bits");
+    QCOMPARE(stream.protocolFieldReplace(0, 0, 96, QVariant(), QVariant(),
+                     QVariant(), QVariant()), 0);
 }
 
 void TestFrameLen::checkFrameLengthInput_data()
