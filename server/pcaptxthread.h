@@ -45,6 +45,10 @@ public:
     void setPacketListLoopMode(bool loop, quint64 secDelay, quint64 nsecDelay);
     bool setPacketListTtagMarkers(QList<uint> markers, uint repeatInterval);
 
+    void setPacketListMemoryLimit(quint64 bytes);
+    quint64 packetListMemoryLimit() const;
+    bool packetListMemoryLimitReached() const;
+
     void setHandle(pcap_t *handle);
 
     void setStats(StatsTuple *stats);
@@ -72,6 +76,15 @@ private:
     void updateTxStreamStats();
     void updateSendQueueUsable();
 
+    // Reserves in packetListMemory_ the buffer for 'packets' more packets
+    // (packetSequenceBufferSize(packets, 2*sizeof(pcap_pkthdr) +
+    // AbstractPort::kMaxPktSize)), creates the sequence, appends it to
+    // packetSequenceList_ and makes it currentPacketSequence_. If the limit
+    // does not allow it or the sequence is not valid (allocation failed), it
+    // deletes the sequence, gives the memory back, sets currentPacketSequence_
+    // to NULL and returns false.
+    bool appendPacketSequence(quint64 packets);
+
     // Intermediate state variables used while building the packet list
     PacketSequence *currentPacketSequence_;
     int repeatSequenceStart_;
@@ -79,6 +92,7 @@ private:
     quint64 packetCount_;
 
     QList<PacketSequence*> packetSequenceList_;
+    PacketListMemory packetListMemory_;
     quint64 packetListSize_; // count of pkts in packet List including repeats
 
     int returnToQIdx_;

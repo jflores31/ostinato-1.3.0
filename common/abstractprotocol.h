@@ -183,6 +183,10 @@ public:
     virtual bool hasErrors(QStringList *errors = nullptr) const;
 
     static quint64 lcm(quint64 u, quint64 v);
+    // LCM of two variation counts, for an int count: 0 or less counts as 1,
+    // and a result above INT_MAX (or one that does not fit in 64 bits) gives
+    // INT_MAX
+    static int lcmCount(qint64 u, qint64 v);
     static quint64 gcd(quint64 u, quint64 v);
 
 private:

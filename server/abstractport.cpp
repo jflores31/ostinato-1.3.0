@@ -241,6 +241,17 @@ int AbstractPort::updatePacketList()
     return 0;
 }
 
+int AbstractPort::packetListAppendFailed()
+{
+    // Read before clearPacketList(), which resets it
+    const bool limitReached = packetListMemoryLimitReached();
+
+    clearPacketList(); // don't leave it half baked/inconsitent
+
+    return limitReached ? int(FrameValueAttrib::MemoryLimitError)
+                        : int(FrameValueAttrib::OutOfMemoryError);
+}
+
 int AbstractPort::updatePacketListSequential()
 {
     double duration = 0;  // in nanosec
@@ -390,8 +401,8 @@ int AbstractPort::updatePacketListSequential()
                         i, qulonglong(j), sec, nsec);
 
                 if (!appendToPacketList(sec, nsec, pktBuf_, len)) {
-                    clearPacketList(); // don't leave it half baked/inconsitent
-                    packetListAttrib.errorFlags |= FrameValueAttrib::OutOfMemoryError;
+                    packetListAttrib.errorFlags |= FrameValueAttrib::ErrorFlag(
+                            packetListAppendFailed());
                     goto _out_of_memory;
                 }
 
@@ -621,7 +632,7 @@ int AbstractPort::updatePacketListInterleaved()
         ibg2.append(_ibg2);
 
         nb1.append(_nb1);
-        nb2.append(_nb1);
+        nb2.append(_nb2);
 
         burstSize.append(_burstSize);
 
@@ -643,7 +654,7 @@ int AbstractPort::updatePacketListInterleaved()
         ipg2.append(_ipg2);
 
         np1.append(_np1);
-        np2.append(_np1);
+        np2.append(_np2);
 
         schedSec.append(0);
         schedNsec.append(0);
@@ -816,8 +827,8 @@ int AbstractPort::updatePacketListInterleaved()
 
                 qDebug("q(%d) TS = %llu.%09llu", i, sec, nsec);
                 if (!appendToPacketList(sec, nsec, buf, len)) {
-                    clearPacketList(); // don't leave it half baked/inconsitent
-                    packetListAttrib.errorFlags |= FrameValueAttrib::OutOfMemoryError;
+                    packetListAttrib.errorFlags |= FrameValueAttrib::ErrorFlag(
+                            packetListAppendFailed());
                     goto _out_of_memory;
                 }
 

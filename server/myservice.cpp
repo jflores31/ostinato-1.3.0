@@ -1258,6 +1258,12 @@ QString MyService::frameValueErrorNotes(int portId, int error)
     QString pfx = QString("Port %1: ").arg(portId);
     auto errorFlags = static_cast<FrameValueAttrib::ErrorFlags>(error);
 
+    if (errorFlags & FrameValueAttrib::MemoryLimitError)
+        return pfx + QString("Error building packet buffers - more than %1 MiB "
+                             "needed, the packet list memory limit "
+                             "(PacketList/MaxMemory in drone.ini)\n")
+                         .arg(portInfo[portId]->packetListMemoryLimit() >> 20);
+
     if (errorFlags & FrameValueAttrib::OutOfMemoryError)
         return pfx + "Error building packet buffers - out of buffer memory\n";
 

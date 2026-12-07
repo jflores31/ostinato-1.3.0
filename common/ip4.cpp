@@ -836,10 +836,10 @@ int Ip4Protocol::protocolFrameVariableCount() const
     int count = AbstractProtocol::protocolFrameVariableCount();
 
     if (data.src_ip_mode() != OstProto::Ip4::e_im_fixed)
-        count = AbstractProtocol::lcm(count, data.src_ip_count());
+        count = AbstractProtocol::lcmCount(count, data.src_ip_count());
 
     if (data.dst_ip_mode() != OstProto::Ip4::e_im_fixed)
-        count = AbstractProtocol::lcm(count, data.dst_ip_count());
+        count = AbstractProtocol::lcmCount(count, data.dst_ip_count());
 
     return count;
 }

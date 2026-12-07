@@ -119,6 +119,21 @@ bool PcapTransmitter::setPacketListTtagMarkers(
     return txThread_.setPacketListTtagMarkers(markers, repeatInterval);
 }
 
+void PcapTransmitter::setPacketListMemoryLimit(quint64 bytes)
+{
+    txThread_.setPacketListMemoryLimit(bytes);
+}
+
+quint64 PcapTransmitter::packetListMemoryLimit() const
+{
+    return txThread_.packetListMemoryLimit();
+}
+
+bool PcapTransmitter::packetListMemoryLimitReached() const
+{
+    return txThread_.packetListMemoryLimitReached();
+}
+
 void PcapTransmitter::useExternalStats(AbstractPort::PortStats *stats)
 {
     txStats_.useExternalStats(stats);

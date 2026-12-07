@@ -68,6 +68,15 @@ public:
     {
         return transmitter_->setPacketListTtagMarkers(markers, repeatInterval);
     }
+    virtual void setPacketListMemoryLimit(quint64 bytes) {
+        transmitter_->setPacketListMemoryLimit(bytes);
+    }
+    virtual quint64 packetListMemoryLimit() const {
+        return transmitter_->packetListMemoryLimit();
+    }
+    virtual bool packetListMemoryLimitReached() const {
+        return transmitter_->packetListMemoryLimitReached();
+    }
 
     virtual void startTransmit() { 
         Q_ASSERT(!isDirty());

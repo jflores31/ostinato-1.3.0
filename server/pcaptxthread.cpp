@@ -96,12 +96,29 @@ bool PcapTxThread::setStreamStatsTracking(bool enable)
     return true;
 }
 
+void PcapTxThread::setPacketListMemoryLimit(quint64 bytes)
+{
+    packetListMemory_.setLimit(bytes);
+}
+
+quint64 PcapTxThread::packetListMemoryLimit() const
+{
+    return packetListMemory_.limit();
+}
+
+bool PcapTxThread::packetListMemoryLimitReached() const
+{
+    return packetListMemory_.limitReached();
+}
+
 void PcapTxThread::clearPacketList()
 {
     Q_ASSERT(!isRunning());
     // \todo lock for packetSequenceList
     while(packetSequenceList_.size())
         delete packetSequenceList_.takeFirst();
+
+    packetListMemory_.clear();
 
     currentPacketSequence_ = NULL;
     repeatSequenceStart_ = -1;
@@ -114,19 +131,45 @@ void PcapTxThread::clearPacketList()
     setPacketListLoopMode(false, 0, 0);
 }
 
+bool PcapTxThread::appendPacketSequence(quint64 packets)
+{
+    // Every packet takes its pcap header, and the header the queue adds
+    const quint64 bufferSize = packetSequenceBufferSize(packets,
+            2*sizeof(pcap_pkthdr) + AbstractPort::kMaxPktSize);
+
+    if (!packetListMemory_.reserve(bufferSize)) {
+        currentPacketSequence_ = NULL;
+        return false;
+    }
+
+    PacketSequence *seq = new PacketSequence(trackStreamStats_, bufferSize);
+    if (!seq->isValid()) {
+        delete seq;
+        packetListMemory_.release(bufferSize);
+        currentPacketSequence_ = NULL;
+        return false;
+    }
+
+    packetSequenceList_.append(seq);
+    currentPacketSequence_ = seq;
+    return true;
+}
+
 void PcapTxThread::loopNextPacketSet(qint64 size, qint64 repeats,
         long repeatDelaySec, long repeatDelayNsec)
 {
-    currentPacketSequence_ = new PacketSequence(trackStreamStats_);
+    repeatSequenceStart_ = packetSequenceList_.size();
+    repeatSize_ = 0;
+    packetCount_ = 0;
+
+    if (!appendPacketSequence(size > 0 ? quint64(size) : 0))
+        return;
+
     currentPacketSequence_->repeatCount_ = repeats;
     currentPacketSequence_->usecDelay_ =
             usecFromSecNsec(repeatDelaySec, repeatDelayNsec);
 
-    repeatSequenceStart_ = packetSequenceList_.size();
     repeatSize_ = size;
-    packetCount_ = 0;
-
-    packetSequenceList_.append(currentPacketSequence_);
 }
 
 bool PcapTxThread::appendToPacketList(long sec, long nsec,
@@ -139,8 +182,10 @@ bool PcapTxThread::appendToPacketList(long sec, long nsec,
     pktHdr.ts.tv_sec = sec;
     pktHdr.ts.tv_usec = nsec/1000;
 
-    // loopNextPacketSet should have created a seq
-    Q_ASSERT(currentPacketSequence_ != NULL);
+    // loopNextPacketSet should have created a seq; it did not if the packet
+    // list memory limit or the allocation did not allow it
+    if (currentPacketSequence_ == NULL)
+        return false;
 
     // If not enough space, update usecDelay and alloc a new seq
     if (!currentPacketSequence_->hasFreeSpace(2*sizeof(pcap_pkthdr)+length))
@@ -149,9 +194,10 @@ bool PcapTxThread::appendToPacketList(long sec, long nsec,
         timersub(&pktHdr.ts, &currentPacketSequence_->lastPacket_->ts, &diff);
         currentPacketSequence_->usecDelay_ = usecFromTimeval(diff);
 
-        //! \todo (LOW): calculate sendqueue size
-        currentPacketSequence_ = new PacketSequence(trackStreamStats_);
-        packetSequenceList_.append(currentPacketSequence_);
+        // Room for the packets of the set that are still to come
+        if (!appendPacketSequence(repeatSize_ > packetCount_ ?
+                                  repeatSize_ - packetCount_ : 0))
+            return false;
 
         // Validate that the pkt will fit inside the new currentSendQueue_
         Q_ASSERT(currentPacketSequence_->hasFreeSpace(

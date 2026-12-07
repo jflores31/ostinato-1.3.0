@@ -593,8 +593,8 @@ int TcpProtocol::protocolFrameVariableCount() const
     int count = AbstractProtocol::protocolFrameVariableCount();
 
     if (!data.is_override_cksum())
-        count = AbstractProtocol::lcm(count,
-                                      protocolFramePayloadVariableCount());
+        count = AbstractProtocol::lcmCount(count,
+                                           protocolFramePayloadVariableCount());
     return count;
 }
 

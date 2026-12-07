@@ -165,6 +165,12 @@ ost_add_test(tst_packetlistcount
     INCLUDES ${PROJECT_SOURCE_DIR}/server
     LIBS Qt6::Core)
 
+# Memory limit of the packet list of a port: sequence buffer, reservations, PacketList/MaxMemory (server/packetlistmemory.h)
+ost_add_test(tst_packetlistmemory
+    SOURCES ${PROJECT_SOURCE_DIR}/server/packetlistmemory.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+
 # Link type dependent filters of drone, compiled with libpcap (server/pcapfilters.h)
 ost_add_test(tst_pcapfilters
     INCLUDES ${PROJECT_SOURCE_DIR}/server
@@ -197,7 +203,7 @@ ost_add_test(tst_framelen
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS ostproto ostversion)
 
-# Average rate with 0 packets per burst, frameCount() in 64 bits, variable counts above 2^31 packets (common/streambase.cpp)
+# Average rate with 0 packets per burst, frameCount() in 64 bits, variable counts above 2^31 packets and saturated protocol counts (common/streambase.cpp, abstractprotocol.cpp)
 ost_add_test(tst_streamcount
     SOURCES linkstubs.cpp
     LIBS ostproto ostversion)

@@ -354,7 +354,7 @@ int MacProtocol::protocolFrameVariableCount() const
     switch (data.dst_mac_mode()) {
         case OstProto::Mac::e_mm_inc:
         case OstProto::Mac::e_mm_dec:
-            count = AbstractProtocol::lcm(count, data.dst_mac_count());
+            count = AbstractProtocol::lcmCount(count, data.dst_mac_count());
             break;
         default:
             break;
@@ -363,7 +363,7 @@ int MacProtocol::protocolFrameVariableCount() const
     switch (data.src_mac_mode()) {
         case OstProto::Mac::e_mm_inc:
         case OstProto::Mac::e_mm_dec:
-            count = AbstractProtocol::lcm(count, data.src_mac_count());
+            count = AbstractProtocol::lcmCount(count, data.src_mac_count());
             break;
         default:
             break;

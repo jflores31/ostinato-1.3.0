@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "bsdport.h"
 #include "interfaceinfo.h"
 #include "linuxport.h"
+#include "packetlistmemory.h"
 #include "pcapport.h"
 #include "portlistfilter.h"
 #include "settings.h"
@@ -65,6 +66,20 @@ PortManager::PortManager()
 #endif
 
     txRateAccuracy = rateAccuracy();
+
+    // Packet list memory limit, the same for each port
+    bool limitSettingValid = true;
+    const quint64 packetListLimit = packetListMemoryLimit(
+            appSettings->value(kPacketListMaxMemoryKey),
+            physicalMemoryBytes(), &limitSettingValid);
+    if (!limitSettingValid)
+        qWarning("PacketList/MaxMemory is not a whole number of MiB; "
+                 "using the default");
+    if (packetListLimit)
+        qDebug("Packet list memory limit per port: %llu MiB",
+               qulonglong(packetListLimit >> 20));
+    else
+        qDebug("Packet list memory limit per port: none");
 
     pcap_if_t *deviceList = GetPortList();
 
@@ -125,6 +140,7 @@ PortManager::PortManager()
 
         if (!port->setRateAccuracy(txRateAccuracy))
             qWarning("failed to set rateAccuracy (%d)", txRateAccuracy);
+        port->setPacketListMemoryLimit(packetListLimit);
 
         portList_.append(port);
     }

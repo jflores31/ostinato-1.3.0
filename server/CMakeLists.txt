@@ -42,6 +42,7 @@ qt_add_executable(drone
     pcaptransmitter.cpp
     pcaprxstats.cpp
     pcaptxstats.cpp
+    packetlistmemory.cpp
     pcaptxthread.cpp
     pcaptxttagstats.cpp
     bsdhostdevice.cpp

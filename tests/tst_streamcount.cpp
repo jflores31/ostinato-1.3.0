@@ -18,13 +18,17 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // Packet counts and rates of a stream (common/streambase.cpp): the average
 // rate with 0 packets per burst, frameCount() in 64 bits, and the variable
 // counts above 2^31 packets.
+#include "abstractprotocol.h"
+#include "ip4.pb.h"
 #include "payload.pb.h"
 #include "protocolmanager.h"
 #include "streambase.h"
 
 #include <QtTest>
 
+#include <climits>
 #include <cmath>
+#include <memory>
 
 extern ProtocolManager *OstProtocolManager;
 
@@ -45,6 +49,12 @@ private slots:
     void randomPayloadVariableCount_data();
     void randomPayloadVariableCount();
     void frameVariableCountSaturates();
+
+    void lcmCount_data();
+    void lcmCount();
+    void appendVariableFieldUncached();
+    void variableFieldCountSaturates();
+    void ip4CountSaturates();
 };
 
 // Makes the payload of the stream (the default one) use the Random pattern
@@ -196,6 +206,104 @@ void TestStreamCount::frameVariableCountSaturates()
 
     // lcm(2147483647, 2) is 4294967294
     QCOMPARE(stream.frameVariableCount(), 2147483647);
+}
+
+void TestStreamCount::lcmCount_data()
+{
+    QTest::addColumn<qint64>("u");
+    QTest::addColumn<qint64>("v");
+    QTest::addColumn<int>("expected");
+
+    QTest::newRow("0, 0") << qint64(0) << qint64(0) << 1;
+    QTest::newRow("-1, 5") << qint64(-1) << qint64(5) << 5;
+    QTest::newRow("0, 5") << qint64(0) << qint64(5) << 5;
+    QTest::newRow("4, 6") << qint64(4) << qint64(6) << 12;
+    QTest::newRow("INT_MAX, 1") << qint64(2147483647) << qint64(1)
+                                << 2147483647;
+    QTest::newRow("65536, 65537") << qint64(65536) << qint64(65537) << INT_MAX;
+    QTest::newRow("INT_MAX, 2") << qint64(2147483647) << qint64(2) << INT_MAX;
+    QTest::newRow("2^32-1, 2^32-1") << qint64(4294967295LL)
+                                    << qint64(4294967295LL) << INT_MAX;
+    QTest::newRow("LLONG_MAX, 3") << qint64(LLONG_MAX) << qint64(3) << INT_MAX;
+    QTest::newRow("LLONG_MAX, LLONG_MAX")
+        << qint64(LLONG_MAX) << qint64(LLONG_MAX) << INT_MAX;
+}
+
+void TestStreamCount::lcmCount()
+{
+    QFETCH(qint64, u);
+    QFETCH(qint64, v);
+    QFETCH(int, expected);
+
+    QCOMPARE(AbstractProtocol::lcmCount(u, v), expected);
+}
+
+void TestStreamCount::appendVariableFieldUncached()
+{
+    StreamBase stream;
+    std::unique_ptr<AbstractProtocol> proto(OstProtocolManager->createProtocol(
+        OstProto::Protocol::kEth2FieldNumber, &stream));
+    QVERIFY(proto);
+
+    OstProto::VariableField vf;
+    vf.set_count(3);
+    proto->appendVariableField(vf);
+
+    // The cache was not calculated yet: appending must not combine its "not
+    // calculated" value with the new count
+    QCOMPARE(proto->protocolFrameVariableCount(), 3);
+}
+
+void TestStreamCount::variableFieldCountSaturates()
+{
+    StreamBase stream;
+    // Eth2 does not reimplement protocolFrameVariableCount(): the count comes
+    // from the base class
+    std::unique_ptr<AbstractProtocol> proto(OstProtocolManager->createProtocol(
+        OstProto::Protocol::kEth2FieldNumber, &stream));
+    QVERIFY(proto);
+
+    QCOMPARE(proto->protocolFrameVariableCount(), 1);   // now cached
+
+    OstProto::VariableField vf;
+    vf.set_count(65536);
+    proto->appendVariableField(vf);
+    vf.set_count(65537);
+    proto->appendVariableField(vf);
+
+    // lcm(65536, 65537) is 4295032832
+    QCOMPARE(proto->protocolFrameVariableCount(), INT_MAX);
+
+    // removeVariableField() recalculates the count from the fields left
+    vf.set_count(3);
+    proto->appendVariableField(vf);
+    proto->removeVariableField(2);
+    QCOMPARE(proto->protocolFrameVariableCount(), INT_MAX);
+}
+
+void TestStreamCount::ip4CountSaturates()
+{
+    StreamBase stream;
+    OstProto::Stream proto;
+    stream.protoDataCopyInto(proto);
+
+    OstProto::Protocol *p = proto.add_protocol();
+    p->mutable_protocol_id()->set_id(OstProto::Protocol::kIp4FieldNumber);
+    OstProto::Ip4 *ip4 = p->MutableExtension(OstProto::ip4);
+    ip4->set_src_ip_mode(OstProto::Ip4::e_im_inc_host);
+    ip4->set_src_ip_count(65536);
+    ip4->set_dst_ip_mode(OstProto::Ip4::e_im_inc_host);
+    ip4->set_dst_ip_count(65537);
+    stream.protoDataCopyFrom(proto);
+
+    std::unique_ptr<AbstractProtocol> ip4Proto(OstProtocolManager->createProtocol(
+        OstProto::Protocol::kIp4FieldNumber, &stream));
+    QVERIFY(ip4Proto);
+    ip4Proto->protoDataCopyFrom(*p);
+
+    // lcm(65536, 65537) is 4295032832
+    QCOMPARE(ip4Proto->protocolFrameVariableCount(), INT_MAX);
+    QCOMPARE(stream.frameVariableCount(), INT_MAX);
 }
 
 QTEST_GUILESS_MAIN(TestStreamCount)

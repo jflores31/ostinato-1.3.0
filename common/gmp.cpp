@@ -750,7 +750,7 @@ int GmpProtocol::protocolFrameVariableCount() const
     if (fieldData(kGroupMode, FieldValue).toUInt() 
             != uint(OstProto::Gmp::kFixed))
     {
-        count = AbstractProtocol::lcm(count,
+        count = AbstractProtocol::lcmCount(count,
                 fieldData(kGroupCount, FieldValue).toUInt());
     }
 

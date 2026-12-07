@@ -759,10 +759,10 @@ int Ip6Protocol::protocolFrameVariableCount() const
     int count = AbstractProtocol::protocolFrameVariableCount();
 
     if (data.src_addr_mode() != OstProto::Ip6::kFixed)
-        count = AbstractProtocol::lcm(count, data.src_addr_count());
+        count = AbstractProtocol::lcmCount(count, data.src_addr_count());
 
     if (data.dst_addr_mode() != OstProto::Ip6::kFixed)
-        count = AbstractProtocol::lcm(count, data.dst_addr_count());
+        count = AbstractProtocol::lcmCount(count, data.dst_addr_count());
 
     return count;
 }

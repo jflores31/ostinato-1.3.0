@@ -243,7 +243,7 @@ int PayloadProtocol::protocolFrameVariableCount() const
         return int(qMin(mpStream->frameCount(),
                         quint64(std::numeric_limits<int>::max())));
 
-    count = AbstractProtocol::lcm(count, mpStream->frameSizeVariableCount());
+    count = AbstractProtocol::lcmCount(count, mpStream->frameSizeVariableCount());
 
     return count;
 }

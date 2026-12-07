@@ -529,7 +529,7 @@ int StreamBase::frameSizeVariableCount() const
 int StreamBase::frameVariableCount() const
 {
     ProtocolListIterator    *iter;
-    quint64 frameCount = 1;
+    int frameCount = 1;
 
     iter = createProtocolListIterator();
     while (iter->hasNext())
@@ -544,13 +544,12 @@ int StreamBase::frameVariableCount() const
         if (count <= 0)
             count = 1;
 
-        frameCount = AbstractProtocol::lcm(frameCount, count);
+        frameCount = AbstractProtocol::lcmCount(frameCount, count);
     }
     delete iter;
 
     // Saturated: a count above INT_MAX would come out truncated or negative
-    return int(qMin(AbstractProtocol::lcm(frameCount, frameSizeVariableCount()),
-                    quint64(std::numeric_limits<int>::max())));
+    return AbstractProtocol::lcmCount(frameCount, frameSizeVariableCount());
 }
 
 // frameProtocolLength() returns the sum of all the individual protocol sizes

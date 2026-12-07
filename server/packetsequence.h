@@ -22,16 +22,23 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "../common/packet.h"
 #include "../common/sign.h"
+#include "packetlistmemory.h"
 #include "pcapextra.h"
 #include "timestamp.h"
 #include "streamstats.h"
 
+#include <algorithm>
+
 class PacketSequence
 {
 public:
-    PacketSequence(bool trackGuidStats) {
+    // Reserves 'bufferSize' bytes (at most kMaxPacketSequenceBuffer); check
+    // isValid(): the reserve can fail
+    PacketSequence(bool trackGuidStats,
+                   quint64 bufferSize = kMaxPacketSequenceBuffer) {
         trackGuidStats_ = trackGuidStats;
-        sendQueue_ = pcap_sendqueue_alloc(1*1024*1024);
+        sendQueue_ = pcap_sendqueue_alloc(
+                u_int((std::min)(bufferSize, kMaxPacketSequenceBuffer)));
         lastPacket_ = NULL;
         packets_ = 0;
         bytes_ = 0;
@@ -42,9 +49,15 @@ public:
         ttagL4CksumOffset_ = 0;
     }
     ~PacketSequence() {
-        pcap_sendqueue_destroy(sendQueue_);
+        if (sendQueue_)
+            pcap_sendqueue_destroy(sendQueue_);
+    }
+    bool isValid() const {
+        return sendQueue_ != NULL;
     }
     bool hasFreeSpace(int size) {
+        if (!sendQueue_)
+            return false;
         if ((sendQueue_->len + size) <= sendQueue_->maxlen)
             return true;
         else

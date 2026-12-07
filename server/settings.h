@@ -46,6 +46,11 @@ const QString kPortListIncludeKey("PortList/Include");
 const QString kPortListExcludeKey("PortList/Exclude");
 
 //
+// PacketList Section Keys
+//
+const QString kPacketListMaxMemoryKey("PacketList/MaxMemory");
+
+//
 // Internal Section Keys
 //
 const QString kInternalRxStatsFilterKey("Internal/RxStatsFilter");
