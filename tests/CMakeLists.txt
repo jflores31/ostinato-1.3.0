@@ -160,6 +160,11 @@ ost_add_test(tst_tokenprompt
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS Qt6::Widgets)
 
+# Packet counts of a stream sent in bursts in 64 bits, T-Tag marker positions (server/packetlistcount.h)
+ost_add_test(tst_packetlistcount
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+
 # Link type dependent filters of drone, compiled with libpcap (server/pcapfilters.h)
 ost_add_test(tst_pcapfilters
     INCLUDES ${PROJECT_SOURCE_DIR}/server
@@ -252,16 +257,20 @@ ost_add_test(tst_accessiblenames
     LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
 set_target_properties(tst_accessiblenames PROPERTIES AUTOUIC_SEARCH_PATHS ${PROJECT_SOURCE_DIR}/client)
 
-# Frame length feedback of the stream dialog, Delete Streams box, exact rates
-# (client/framelenfeedback.*, deletestreamsbox.h, ratecalc.h, ratefeedback.*)
+# Frame length feedback of the stream dialog, Delete Streams box, exact rates,
+# packet and burst counts, port rates
+# (client/framelenfeedback.*, deletestreamsbox.h, ratecalc.h, countcheck.h,
+# portratecheck.h, fieldfeedback.*)
 ost_add_test(tst_streamdialog
     SOURCES
         ${PROJECT_SOURCE_DIR}/client/framelenfeedback.h
         ${PROJECT_SOURCE_DIR}/client/framelenfeedback.cpp
         ${PROJECT_SOURCE_DIR}/client/deletestreamsbox.h
         ${PROJECT_SOURCE_DIR}/client/ratecalc.h
-        ${PROJECT_SOURCE_DIR}/client/ratefeedback.h
-        ${PROJECT_SOURCE_DIR}/client/ratefeedback.cpp
+        ${PROJECT_SOURCE_DIR}/client/countcheck.h
+        ${PROJECT_SOURCE_DIR}/client/portratecheck.h
+        ${PROJECT_SOURCE_DIR}/client/fieldfeedback.h
+        ${PROJECT_SOURCE_DIR}/client/fieldfeedback.cpp
         ${OST_STREAMDIALOG_UI_SOURCES}
     INCLUDES ${PROJECT_SOURCE_DIR}/client ${PROJECT_SOURCE_DIR}/common
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include

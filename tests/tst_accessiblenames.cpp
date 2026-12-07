@@ -67,6 +67,7 @@ private slots:
     void applyHintAccessibleText();
     void preflightBox();
     void portWidgetNames();
+    void portWidgetRateMessage();
     void packetDumpName();
 };
 
@@ -221,6 +222,24 @@ void TestAccessibleNames::portWidgetNames()
 
     QCOMPARE(accessibleName(ui.averagePacketsPerSec), QString("Frame Rate"));
     QCOMPARE(accessibleName(ui.averageBitsPerSec), QString("Bit Rate"));
+}
+
+void TestAccessibleNames::portWidgetRateMessage()
+{
+    QWidget w;
+    Ui::PortWidget ui;
+    ui.setupUi(&w);
+
+    QVERIFY(ui.lblPortRateError);
+    QVERIFY(ui.lblPortRateError->wordWrap());
+    QVERIFY(ui.lblPortRateError->text().isEmpty());
+    // Below the row of controls
+    QCOMPARE(ui.verticalLayout->count(), 2);
+    QCOMPARE(ui.verticalLayout->itemAt(1)->widget(),
+             static_cast<QWidget*>(ui.lblPortRateError));
+
+    // Load has no 0 %: the port would send at full speed
+    QVERIFY(qFuzzyCompare(ui.averageLoadPercent->minimum(), 0.0001));
 }
 
 void TestAccessibleNames::packetDumpName()

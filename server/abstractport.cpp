@@ -26,6 +26,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "devicemanager.h"
 #include "interfaceinfo.h"
 #include "packetbuffer.h"
+#include "packetlistcount.h"
 
 #include <QString>
 #include <QIODevice>
@@ -245,9 +246,10 @@ int AbstractPort::updatePacketListSequential()
     quint64 duration = 0;  // in nanosec
     quint64 totalPkts = 0;
     QList<uint> ttagMarkers;
+    bool ttagMarkersCapWarned = false;
     uint ttagRepeatInterval;
     FrameValueAttrib packetListAttrib;
-    long    sec = 0; 
+    long    sec = 0;
     long    nsec = 0;
 
     qDebug("In %s", __FUNCTION__);
@@ -262,8 +264,8 @@ int AbstractPort::updatePacketListSequential()
         if (streamList_[i]->isEnabled())
         {
             int len = 0;
-            ulong n, x, y;
-            ulong burstSize;
+            quint64 n, x, y;
+            quint64 burstSize;
             double ibg = 0;
             quint64 ibg1 = 0, ibg2 = 0;
             quint64 nb1 = 0, nb2 = 0;
@@ -283,16 +285,25 @@ int AbstractPort::updatePacketListSequential()
             {
             case StreamBase::e_su_bursts:
                 burstSize = streamList_[i]->burstSize();
-                x = AbstractProtocol::lcm(frameVariableCount, burstSize);
-                n = ulong(burstSize * streamList_[i]->numBursts()) / x;
-                y = ulong(burstSize * streamList_[i]->numBursts()) % x;
-                if (streamList_[i]->burstRate() > 0)
                 {
-                    ibg = 1e9/double(streamList_[i]->burstRate());
-                    ibg1 = quint64(ceil(ibg));
-                    ibg2 = quint64(floor(ibg));
-                    nb1  = quint64((ibg - double(ibg2)) * double(x));
-                    nb2  = x - nb1;
+                    const quint64 setSize = AbstractProtocol::lcm(
+                            frameVariableCount, burstSize);
+                    // In 64 bits: the product overflows 32 bits (ulong on
+                    // Windows)
+                    const PacketSetSplit split = burstPacketSplit(setSize,
+                            streamList_[i]->burstSize(),
+                            streamList_[i]->numBursts());
+                    n = split.n;
+                    x = split.x;
+                    y = split.y;
+                    if (streamList_[i]->burstRate() > 0)
+                    {
+                        ibg = 1e9/double(streamList_[i]->burstRate());
+                        ibg1 = quint64(ceil(ibg));
+                        ibg2 = quint64(floor(ibg));
+                        nb1  = quint64((ibg - double(ibg2)) * double(setSize));
+                        nb2  = setSize - nb1;
+                    }
                 }
                 loopDelay = ibg2;
                 break;
@@ -323,8 +334,9 @@ int AbstractPort::updatePacketListSequential()
             }
 
             qDebug("\nframeVariableCount = %lu", frameVariableCount);
-            qDebug("n = %lu, x = %lu, y = %lu, burstSize = %lu",
-                    n, x, y, burstSize);
+            qDebug("n = %llu, x = %llu, y = %llu, burstSize = %llu",
+                    qulonglong(n), qulonglong(x), qulonglong(y),
+                    qulonglong(burstSize));
 
             qDebug("ibg  = %g", ibg);
             qDebug("ibg1 = %llu", ibg1);
@@ -342,21 +354,23 @@ int AbstractPort::updatePacketListSequential()
 
             if (n >= 1) {
                 loopNextPacketSet(x, n, 0, loopDelay);
-                qDebug("PacketSet: n = %lu, x = %lu, delay = %llu ns",
-                        n, x, loopDelay);
+                qDebug("PacketSet: n = %llu, x = %llu, delay = %llu ns",
+                        qulonglong(n), qulonglong(x), loopDelay);
             }
             else if (n == 0)
                 x = 0;
 
             quint64 pktCount = n*x + y;
-            for (uint j = 0; j < (x+y); j++)
+            for (quint64 j = 0; j < (x+y); j++)
             {
                 
                 if (j == 0 || frameVariableCount > 1)
                 {
                     FrameValueAttrib attrib;
+                    // The list is built in memory: it fails for lack of
+                    // memory long before 2^31 packets
                     len = streamList_[i]->frameValue(
-                            pktBuf_, sizeof(pktBuf_), j, &attrib);
+                            pktBuf_, sizeof(pktBuf_), int(j), &attrib);
                     packetListAttrib += attrib;
                 }
                 if (len <= 0)
@@ -365,12 +379,12 @@ int AbstractPort::updatePacketListSequential()
                 // Create a packet set for 'y' with repeat = 1
                 if (j == x) {
                     loopNextPacketSet(y, 1, 0, loopDelay);
-                    qDebug("PacketSet: n = 1, y = %lu, delay = %llu",
-                            y, loopDelay);
+                    qDebug("PacketSet: n = 1, y = %llu, delay = %llu",
+                            qulonglong(y), loopDelay);
                 }
 
-                qDebug("q(%d, %d) sec = %lu nsec = %lu",
-                        i, j, sec, nsec);
+                qDebug("q(%d, %llu) sec = %lu nsec = %lu",
+                        i, qulonglong(j), sec, nsec);
 
                 if (!appendToPacketList(sec, nsec, pktBuf_, len)) {
                     clearPacketList(); // don't leave it half baked/inconsitent
@@ -416,9 +430,14 @@ int AbstractPort::updatePacketListSequential()
 
             // Add a Ttag marker after every kTtagTimeInterval_ worth of pkts
             if (hasTtag) {
-                uint ttagPktInterval = kTtagTimeInterval_*1e9/loopDelay;
-                for (uint k = 0; k < pktCount; k += ttagPktInterval)
-                    ttagMarkers.append(totalPkts + k);
+                if (!appendTtagMarkers(&ttagMarkers, totalPkts, pktCount,
+                                       kTtagTimeInterval_*1e9/loopDelay)
+                        && !ttagMarkersCapWarned) {
+                    qWarning("T-Tag markers limited to %lld; the rest of the "
+                             "stream has no T-Tag",
+                             qlonglong(kMaxTtagMarkers));
+                    ttagMarkersCapWarned = true;
+                }
             }
             totalPkts += pktCount;
             duration += pktCount*loopDelay; // in nanosecs

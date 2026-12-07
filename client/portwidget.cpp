@@ -19,7 +19,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "portwidget.h"
 
+#include "fieldfeedback.h"
 #include "portgrouplist.h"
+#include "portratecheck.h"
 #include "xqlocale.h"
 
 #include <cfloat>
@@ -28,6 +30,8 @@ PortWidget::PortWidget(QWidget *parent)
     : QWidget(parent)
 {
     setupUi(this);
+
+    rateFeedback_ = new FieldFeedback(lblPortRateError, this);
 }
 
 void PortWidget::setPortGroupList(PortGroupList *portGroups)
@@ -53,6 +57,9 @@ void PortWidget::setCurrentPortIndex(const QModelIndex &currentIndex,
 {
     if (!plm)
         return;
+
+    // Another port: the message about the last rate typed does not apply
+    rateFeedback_->clear();
 
     qDebug("In %s", Q_FUNC_INFO);
 
@@ -117,6 +124,12 @@ void PortWidget::on_averageLoadPercent_editingFinished()
 {
     Q_ASSERT(plm->isPort(currentPortIndex_));
 
+    // The spin box emits editingFinished() on every focus loss and Enter, even
+    // when the user did not change it
+    if (averageLoadPercent->value() == shownLoadPercent_)
+        return;
+
+    rateFeedback_->clear();
     plm->port(currentPortIndex_).setAverageLoadRate(
             averageLoadPercent->value()/100);
 }
@@ -125,27 +138,38 @@ void PortWidget::on_averagePacketsPerSec_editingFinished()
 {
     Q_ASSERT(plm->isPort(currentPortIndex_));
 
-    bool isOk;
-    double pps = XLocale().toPacketsPerSecond(averagePacketsPerSec->text(),
-                                              &isOk);
+    // Return emits editingFinished() even when the text did not change
+    if (averagePacketsPerSec->text() == shownPacketRateText_)
+        return;
 
-    if (isOk)
-        plm->port(currentPortIndex_).setAveragePacketRate(pps);
-    else
+    const RateCheck r = checkPortRateInput(averagePacketsPerSec->text(),
+                                           PortRateKind::Frame);
+    if (r.ok) {
+        rateFeedback_->clear();
+        plm->port(currentPortIndex_).setAveragePacketRate(r.value);
+    } else {
+        // Back to the current rate, and say why it was not applied
         updatePortRates();
+        rateFeedback_->showError(averagePacketsPerSec, r.error);
+    }
 }
 
 void PortWidget::on_averageBitsPerSec_editingFinished()
 {
     Q_ASSERT(plm->isPort(currentPortIndex_));
 
-    bool isOk;
-    double bps = XLocale().toBitsPerSecond(averageBitsPerSec->text(), &isOk);
+    if (averageBitsPerSec->text() == shownBitRateText_)
+        return;
 
-    if (isOk)
-        plm->port(currentPortIndex_).setAverageBitRate(bps);
-    else
+    const RateCheck r = checkPortRateInput(averageBitsPerSec->text(),
+                                           PortRateKind::Bit);
+    if (r.ok) {
+        rateFeedback_->clear();
+        plm->port(currentPortIndex_).setAverageBitRate(r.value);
+    } else {
         updatePortRates();
+        rateFeedback_->showError(averageBitsPerSec, r.error);
+    }
 }
 
 void PortWidget::updatePortRates()
@@ -166,14 +190,18 @@ void PortWidget::updatePortRates()
     // high resolution for input e.g. if user enters 1,488,095.2381
     // it should NOT be shown as 1.4881 Mpps
 
-    averagePacketsPerSec->setText(QString("%L1 pps")
-            .arg(plm->port(currentPortIndex_).averagePacketRate(), 0, 'f', 4));
+    shownPacketRateText_ = QString("%L1 pps")
+            .arg(plm->port(currentPortIndex_).averagePacketRate(), 0, 'f', 4);
+    averagePacketsPerSec->setText(shownPacketRateText_);
 
-    averageBitsPerSec->setText(XLocale().toBitRateString(
-                plm->port(currentPortIndex_).averageBitRate()));
+    shownBitRateText_ = XLocale().toBitRateString(
+                plm->port(currentPortIndex_).averageBitRate());
+    averageBitsPerSec->setText(shownBitRateText_);
 
     averageLoadPercent->setValue(
             plm->port(currentPortIndex_).averageLoadRate()*100);
+    // Read back: the spin box rounded it and kept it within its limits
+    shownLoadPercent_ = averageLoadPercent->value();
 }
 
 void PortWidget::updatePortActions()

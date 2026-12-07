@@ -22,10 +22,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "streamconfigdialog.h"
 #include "framelencheck.h"
+#include "countcheck.h"
+#include "fieldfeedback.h"
 #include "framelenfeedback.h"
 #include "preflightbox.h"
 #include "ratecalc.h"
-#include "ratefeedback.h"
 #include "stream.h"
 #include "abstractprotocol.h"
 #include "abstractprotocolconfig.h"
@@ -328,12 +329,30 @@ void StreamConfigDialog::setupUiExtra()
             lePktLenMin, lePktLenMax, lblPktLenError, MIN_PKT_LEN,
             MAX_PKT_LEN, this);
 
-    rateFeedback_ = new RateFeedback(lblRateError, this);
-    rateFeedback_->addField(lePacketsPerSec, &packetRateShown_);
-    rateFeedback_->addField(leBurstsPerSec, &burstRateShown_);
-    rateFeedback_->addField(leBitsPerSec, &bitRateShown_);
+    // The rate checks read the members, which outlive the feedback object
+    rateFeedback_ = new FieldFeedback(lblRateError, this);
+    rateFeedback_->addField(lePacketsPerSec, [this](const QString &t) {
+        return packetRateShown_.check(t).error;
+    });
+    rateFeedback_->addField(leBurstsPerSec, [this](const QString &t) {
+        return burstRateShown_.check(t).error;
+    });
+    rateFeedback_->addField(leBitsPerSec, [this](const QString &t) {
+        return bitRateShown_.check(t).error;
+    });
 
-    lePacketsPerBurst->setValidator(new QIntValidator(1, 0x7FFFFFFF,this));
+    // No validator on the numbers: the message below the group says why a
+    // value is not valid
+    countFeedback_ = new FieldFeedback(lblCountError, this);
+    countFeedback_->addField(leNumPackets, [](const QString &t) {
+        return checkCountInput(t, CountField::Packets).error;
+    });
+    countFeedback_->addField(leNumBursts, [](const QString &t) {
+        return checkCountInput(t, CountField::Bursts).error;
+    });
+    countFeedback_->addField(lePacketsPerBurst, [](const QString &t) {
+        return checkCountInput(t, CountField::PacketsPerBurst).error;
+    });
 
     /*
     ** Setup Connections
@@ -986,6 +1005,7 @@ void StreamConfigDialog::LoadCurrentStream()
     // Another stream: the message of the previous one does not apply
     frameLenFeedback_->clear();
     rateFeedback_->clear();
+    countFeedback_->clear();
     variableFieldsWidget->setStream(mpStream);
 
     QDialog::setWindowTitle(QString("%1 [%2]").arg(_windowTitle)
@@ -1123,9 +1143,20 @@ void StreamConfigDialog::StoreCurrentStream()
         if (rbActionGotoStream->isChecked())
             pStream->setNextWhat(Stream::e_nw_goto_id);
 
-        pStream->setNumPackets(leNumPackets->text().toULong(&isOk));
-        pStream->setNumBursts(leNumBursts->text().toULong(&isOk));
-        pStream->setBurstSize(lePacketsPerBurst->text().toULong(&isOk));
+        // A number that is not valid keeps the stream's value: only a field
+        // that is disabled can still hold one here, OK refuses the others
+        const CountCheck numPackets = checkCountInput(leNumPackets->text(),
+                CountField::Packets);
+        if (numPackets.ok)
+            pStream->setNumPackets(numPackets.value);
+        const CountCheck numBursts = checkCountInput(leNumBursts->text(),
+                CountField::Bursts);
+        if (numBursts.ok)
+            pStream->setNumBursts(numBursts.value);
+        const CountCheck burstSize = checkCountInput(lePacketsPerBurst->text(),
+                CountField::PacketsPerBurst);
+        if (burstSize.ok)
+            pStream->setBurstSize(burstSize.value);
         // An invalid rate stores 0; isCurrentStreamValid() refuses it
         pStream->setPacketRate(
                 packetRateShown_.check(lePacketsPerSec->text()).value);
@@ -1202,9 +1233,10 @@ void StreamConfigDialog::on_lePacketsPerSec_textChanged(const QString &text)
 
 void StreamConfigDialog::on_leBurstsPerSec_textChanged(const QString &text)
 {
-    bool isOk;
     Stream *pStream = mpStream;
-    uint burstSize = lePacketsPerBurst->text().toULong(&isOk);
+    // 0 when it is not valid
+    const quint32 burstSize = checkCountInput(lePacketsPerBurst->text(),
+            CountField::PacketsPerBurst).value;
     uint frameLen = pStream->frameLenAvg();
 
     qDebug("start of %s(%s)", __FUNCTION__, qPrintable(text));
@@ -1243,9 +1275,10 @@ void StreamConfigDialog::on_leBurstsPerSec_textChanged(const QString &text)
 
 void StreamConfigDialog::on_leBitsPerSec_textEdited(const QString &text)
 {
-    bool isOk;
     Stream *pStream = mpStream;
-    uint burstSize = lePacketsPerBurst->text().toULong(&isOk);
+    // 0 when it is not valid
+    const quint32 burstSize = checkCountInput(lePacketsPerBurst->text(),
+            CountField::PacketsPerBurst).value;
     uint frameLen = pStream->frameLenAvg();
     const RateCheck b = bitRateShown_.check(text);
 
@@ -1305,6 +1338,36 @@ bool StreamConfigDialog::isCurrentStreamValid()
         field->setFocus();
         field->selectAll();
         return false;
+    }
+
+    // The numbers the user can edit: the enabled ones, in the order of the
+    // dialog
+    {
+        struct NumberField {
+            QLineEdit *field;
+            CountField kind;
+        };
+        const NumberField numbers[] = {
+            {leNumPackets, CountField::Packets},
+            {leNumBursts, CountField::Bursts},
+            {lePacketsPerBurst, CountField::PacketsPerBurst},
+        };
+        for (const NumberField &n : numbers)
+        {
+            if (!n.field->isEnabled())
+                continue;
+
+            const CountCheck countCheck = checkCountInput(n.field->text(),
+                                                          n.kind);
+            if (countCheck.ok)
+                continue;
+
+            QMessageBox::warning(this, tr("Invalid Number"), countCheck.error);
+            twTopLevel->setCurrentWidget(streamControlTab);
+            n.field->setFocus();
+            n.field->selectAll();
+            return false;
+        }
     }
 
     // The rate of the send unit in use; the Bits/Sec field is the one at fault

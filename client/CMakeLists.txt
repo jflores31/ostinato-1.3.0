@@ -34,6 +34,7 @@ qt_add_executable(ostinato WIN32
     logsmodel.cpp
     logswindow.cpp
     fieldedit.cpp
+    fieldfeedback.cpp
     findreplace.cpp
     framelenfeedback.cpp
     main.cpp
@@ -42,7 +43,6 @@ qt_add_executable(ostinato WIN32
     ndpstatusmodel.cpp
     packetmodel.cpp
     params.cpp
-    ratefeedback.cpp
     port.cpp
     portconfigdialog.cpp
     portgroup.cpp

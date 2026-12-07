@@ -44,7 +44,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 class AbstractProtocolConfigForm;
 class ModelTest;
 class FrameLengthFeedback;
-class RateFeedback;
+class FieldFeedback;
 
 class StreamConfigDialog : public QDialog, public Ui::StreamConfigDialog
 {
@@ -103,7 +103,8 @@ private:
     ExactRate       packetRateShown_;
     ExactRate       burstRateShown_;
     ExactRate       bitRateShown_;
-    RateFeedback    *rateFeedback_;
+    FieldFeedback   *rateFeedback_;
+    FieldFeedback   *countFeedback_;
 
     PacketModel        *mpPacketModel;
     ModelTest        *mpPacketModelTester;

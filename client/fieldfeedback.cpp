@@ -15,9 +15,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
-#include "ratefeedback.h"
+#include "fieldfeedback.h"
 
-#include "ratecalc.h"
 #include "statuscolor.h"
 
 #include <QEvent>
@@ -25,29 +24,48 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QLabel>
 #include <QLineEdit>
 
-RateFeedback::RateFeedback(QLabel *message, QObject *parent)
+FieldFeedback::FieldFeedback(QLabel *message, QObject *parent)
     : QObject(parent), message_(message)
 {
     message_->hide();
 }
 
-void RateFeedback::addField(QLineEdit *field, const ExactRate *shown)
+void FieldFeedback::addField(QLineEdit *field, Check check)
 {
-    fields_.append({field, shown});
+    fields_.append({field, std::move(check)});
     field->installEventFilter(this);
     connect(field, &QLineEdit::textChanged, this,
             [this, field]() { recheckIfOwner(field); });
 }
 
-void RateFeedback::clear()
+void FieldFeedback::showError(QLineEdit *field, const QString &error)
 {
+    // The previous owner may be a field that is not watched
+    if (owner_ && owner_ != field)
+        owner_->setAccessibleDescription(QString());
+
+    owner_ = field;
+    message_->setText(QString("<font color=\"%1\">%2</font>")
+            .arg(statusColor(StatusColor::Error, message_).name(),
+                 error.toHtmlEscaped()));
+    message_->show();
+
+    for (const Watched &other : std::as_const(fields_))
+        other.field->setAccessibleDescription(QString());
+    field->setAccessibleDescription(error);
+}
+
+void FieldFeedback::clear()
+{
+    if (owner_)
+        owner_->setAccessibleDescription(QString());
     owner_ = nullptr;
     message_->hide();
     for (const Watched &w : std::as_const(fields_))
         w.field->setAccessibleDescription(QString());
 }
 
-bool RateFeedback::eventFilter(QObject *watched, QEvent *event)
+bool FieldFeedback::eventFilter(QObject *watched, QEvent *event)
 {
     for (const Watched &w : std::as_const(fields_)) {
         if (w.field != watched)
@@ -56,7 +74,7 @@ bool RateFeedback::eventFilter(QObject *watched, QEvent *event)
         if (event->type() == QEvent::FocusOut && w.field->isEnabled()
                 && static_cast<QFocusEvent*>(event)->reason()
                         != Qt::PopupFocusReason)
-            check(w);
+            checkField(w);
         else if (event->type() == QEvent::EnabledChange
                 && !w.field->isEnabled() && owner_ == w.field)
             clear();
@@ -65,35 +83,27 @@ bool RateFeedback::eventFilter(QObject *watched, QEvent *event)
     return QObject::eventFilter(watched, event);
 }
 
-void RateFeedback::recheckIfOwner(QLineEdit *field)
+void FieldFeedback::recheckIfOwner(QLineEdit *field)
 {
     if (owner_ != field || message_->isHidden())
         return;
     for (const Watched &w : std::as_const(fields_)) {
         if (w.field == field) {
-            check(w);
+            checkField(w);
             return;
         }
     }
 }
 
-void RateFeedback::check(const Watched &w)
+void FieldFeedback::checkField(const Watched &w)
 {
-    const RateCheck result = w.shown->check(w.field->text());
+    const QString error = w.check(w.field->text());
 
-    if (result.ok) {
+    if (error.isEmpty()) {
         if (owner_ == w.field)
             clear();
         return;
     }
 
-    owner_ = w.field;
-    message_->setText(QString("<font color=\"%1\">%2</font>")
-            .arg(statusColor(StatusColor::Error, message_).name(),
-                 result.error.toHtmlEscaped()));
-    message_->show();
-
-    for (const Watched &other : std::as_const(fields_))
-        other.field->setAccessibleDescription(
-                other.field == w.field ? result.error : QString());
+    showError(w.field, error);
 }
