@@ -197,6 +197,11 @@ ost_add_test(tst_framelen
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS ostproto ostversion)
 
+# Average rate with 0 packets per burst, frameCount() in 64 bits, variable counts above 2^31 packets (common/streambase.cpp)
+ost_add_test(tst_streamcount
+    SOURCES linkstubs.cpp
+    LIBS ostproto ostversion)
+
 # Capture file of a client Port: replaced by the next one, removed with the port (client/port.cpp)
 ost_add_test(tst_portcapture
     SOURCES

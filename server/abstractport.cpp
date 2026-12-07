@@ -243,7 +243,7 @@ int AbstractPort::updatePacketList()
 
 int AbstractPort::updatePacketListSequential()
 {
-    quint64 duration = 0;  // in nanosec
+    double duration = 0;  // in nanosec
     quint64 totalPkts = 0;
     QList<uint> ttagMarkers;
     bool ttagMarkersCapWarned = false;
@@ -274,6 +274,7 @@ int AbstractPort::updatePacketListSequential()
             quint64 npx1 = 0, npx2 = 0;
             quint64 npy1 = 0, npy2 = 0;
             quint64 loopDelay;
+            quint64 loopGroupSize;  // packets sent every loopDelay
             ulong frameVariableCount = streamList_[i]->frameVariableCount();
             bool hasTtag = streamList_[i]->hasProtocol(
                                 OstProto::Protocol::kSignFieldNumber);
@@ -306,6 +307,7 @@ int AbstractPort::updatePacketListSequential()
                     }
                 }
                 loopDelay = ibg2;
+                loopGroupSize = burstSize;
                 break;
             case StreamBase::e_su_packets:
                 x = frameVariableCount;
@@ -326,6 +328,7 @@ int AbstractPort::updatePacketListSequential()
                     npy2  = y - npy1;
                 }
                 loopDelay = ipg2;
+                loopGroupSize = 1;
                 break;
             default:
                 qWarning("Unhandled stream control unit %d",
@@ -426,12 +429,16 @@ int AbstractPort::updatePacketListSequential()
                                         /(8*(streamList_[i]->frameLenAvg()
                                                 + Packet::kEthOverhead));
                 loopDelay = 1e9/maxPktRate; // in nanosec
+                loopGroupSize = 1;  // now the time of one packet
             }
 
             // Add a Ttag marker after every kTtagTimeInterval_ worth of pkts
+            // (of bursts, at the first packet of a burst)
             if (hasTtag) {
                 if (!appendTtagMarkers(&ttagMarkers, totalPkts, pktCount,
-                                       kTtagTimeInterval_*1e9/loopDelay)
+                                       ttagMarkerInterval(
+                                           kTtagTimeInterval_*1e9, loopDelay,
+                                           loopGroupSize))
                         && !ttagMarkersCapWarned) {
                     qWarning("T-Tag markers limited to %lld; the rest of the "
                              "stream has no T-Tag",
@@ -440,7 +447,7 @@ int AbstractPort::updatePacketListSequential()
                 }
             }
             totalPkts += pktCount;
-            duration += pktCount*loopDelay; // in nanosecs
+            duration += streamDurationNs(pktCount, loopDelay, loopGroupSize);
 
             switch(streamList_[i]->nextWhat())
             {
@@ -481,8 +488,7 @@ int AbstractPort::updatePacketListSequential()
 _stop_no_more_pkts:
     // See comments in updatePacketListInterleaved() for calc explanation
     ttagRepeatInterval = ttagMarkers.isEmpty() ? 0 :
-             qMax(uint(kTtagTimeInterval_*1e9/(duration)), 1U)
-                * totalPkts;
+             ttagRepeatPasses(kTtagTimeInterval_*1e9, duration) * totalPkts;
     if (!setPacketListTtagMarkers(ttagMarkers, ttagRepeatInterval)) {
         clearPacketList(); // don't leave it half baked/inconsitent
         packetListAttrib.errorFlags |= FrameValueAttrib::OutOfMemoryError;
@@ -855,8 +861,8 @@ int AbstractPort::updatePacketListInterleaved()
     //      e.g. if pktListDuration is 7sec and TtagTimerInterval is 5s, we
     //      skip repeat markers every pktList iteration
     ttagRepeatInterval = ttagMarkers.isEmpty() ? 0 :
-                 qMax(uint(kTtagTimeInterval_*1e9/(durSec*1e9+durNsec)), 1U)
-                     * totalPkts;
+                 ttagRepeatPasses(kTtagTimeInterval_*1e9,
+                                  durSec*1e9 + durNsec) * totalPkts;
     if (!setPacketListTtagMarkers(ttagMarkers, ttagRepeatInterval)) {
         clearPacketList(); // don't leave it half baked/inconsitent
         packetListAttrib.errorFlags |= FrameValueAttrib::OutOfMemoryError;

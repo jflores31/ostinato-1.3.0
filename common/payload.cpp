@@ -20,6 +20,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "payload.h"
 #include "streambase.h"
 
+#include <limits>
+
 PayloadProtocol::PayloadProtocol(StreamBase *stream, AbstractProtocol *parent)
     : AbstractProtocol(stream, parent)
 {
@@ -238,7 +240,8 @@ int PayloadProtocol::protocolFrameVariableCount() const
     int count = AbstractProtocol::protocolFrameVariableCount();
 
     if (data.pattern_mode() == OstProto::Payload::e_dp_random)
-        return mpStream->frameCount();
+        return int(qMin(mpStream->frameCount(),
+                        quint64(std::numeric_limits<int>::max())));
 
     count = AbstractProtocol::lcm(count, mpStream->frameSizeVariableCount());
 

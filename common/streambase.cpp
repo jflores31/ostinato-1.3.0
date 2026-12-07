@@ -441,6 +441,9 @@ bool StreamBase::setAveragePacketRate(double packetsPerSec)
     switch (sendUnit())
     {
     case e_su_bursts:
+        // With 0 packets per burst no burst rate gives that packet rate
+        if (burstSize() == 0)
+            return false;
         setBurstRate(packetsPerSec/double(burstSize()));
         break;
     case e_su_packets:
@@ -509,7 +512,7 @@ int StreamBase::frameSizeVariableCount() const
         {
             // A minimum above the maximum counts as one length
             const int range = qMax(frameLenMax() - frameLenMin() + 1, 1);
-            count = qMin(range, frameCount());
+            count = int(qMin(quint64(range), frameCount()));
             break;
         }
         case e_fl_imix:
@@ -545,7 +548,9 @@ int StreamBase::frameVariableCount() const
     }
     delete iter;
 
-    return AbstractProtocol::lcm(frameCount, frameSizeVariableCount());
+    // Saturated: a count above INT_MAX would come out truncated or negative
+    return int(qMin(AbstractProtocol::lcm(frameCount, frameSizeVariableCount()),
+                    quint64(std::numeric_limits<int>::max())));
 }
 
 // frameProtocolLength() returns the sum of all the individual protocol sizes
@@ -566,14 +571,14 @@ int StreamBase::frameProtocolLength(int frameIndex) const
     return len;
 }
 
-int StreamBase::frameCount() const
+quint64 StreamBase::frameCount() const
 {
-    int count = 0;
+    quint64 count = 0;
 
     switch (sendUnit())
     {
     case e_su_packets: count = numPackets(); break;
-    case e_su_bursts: count =  numBursts() * burstSize(); break;
+    case e_su_bursts: count = quint64(numBursts()) * burstSize(); break;
     default: Q_ASSERT(false); // unreachable
     }
 
@@ -777,7 +782,8 @@ bool StreamBase::preflightCheck(QStringList &result) const
     delete iter;
 
     if (isFrameVariable()) {
-        if (frameVariableCount() > frameCount())
+        // frameVariableCount() is always at least 1
+        if (quint64(frameVariableCount()) > frameCount())
         {
             if (frameCount() == 1)
             {
