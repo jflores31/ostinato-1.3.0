@@ -55,6 +55,8 @@ private slots:
     void interleavedSkippedKeepsSchedule();
     void interleavedStop();
     void interleavedZeroMinGap();
+    void interleavedDueAcrossSecond();
+    void interleavedRatesOverTenSeconds();
 };
 
 namespace {
@@ -414,6 +416,67 @@ void TestPacketListCount::interleavedZeroMinGap()
 
     QVERIFY(done);
     QCOMPARE(times, (QList<quint64>{0, 1, 2}));
+}
+
+// A burst scheduled past a second boundary is due once the step reaches it,
+// even if the step's nanoseconds are lower than the scheduled ones
+void TestPacketListCount::interleavedDueAcrossSecond()
+{
+    QList<Visit> visits;
+
+    const bool done = forEachInterleavedPacket({perPacket(700'000'000)},
+            500'000'000, 3, 0,
+            [&](int i, quint64 index, quint64 sec, quint64 nsec,
+                quint64 bSec, quint64 bNsec) {
+                visits.append({i, index, sec, nsec, bSec, bNsec});
+                return InterleavedVisit::Added;
+            });
+
+    QVERIFY(done);
+    const quint64 index[] = {0, 1, 2, 3};
+    const quint64 sec[] = {0, 1, 1, 2};
+    const quint64 nsec[] = {0, 0, 500'000'000, 500'000'000};
+    const quint64 bSec[] = {0, 0, 1, 2};
+    const quint64 bNsec[] = {0, 700'000'000, 400'000'000, 100'000'000};
+    QCOMPARE(visits.size(), 4);
+    for (int k = 0; k < 4; k++) {
+        QCOMPARE(visits.at(k).index, index[k]);
+        QCOMPARE(visits.at(k).sec, sec[k]);
+        QCOMPARE(visits.at(k).nsec, nsec[k]);
+        QCOMPARE(visits.at(k).burstSec, bSec[k]);
+        QCOMPARE(visits.at(k).burstNsec, bNsec[k]);
+    }
+}
+
+// 10 and 3 packets/s for 10 s: 100 and 30 packets (not 100 and 3)
+void TestPacketListCount::interleavedRatesOverTenSeconds()
+{
+    QList<Visit> fast, slow;
+
+    const bool done = forEachInterleavedPacket(
+            {perPacket(100'000'000), perPacket(333'333'333)},
+            100'000'000, 10, 0,
+            [&](int i, quint64 index, quint64 sec, quint64 nsec,
+                quint64 bSec, quint64 bNsec) {
+                (i == 0 ? fast : slow).append(
+                        {i, index, sec, nsec, bSec, bNsec});
+                return InterleavedVisit::Added;
+            });
+
+    QVERIFY(done);
+    QCOMPARE(fast.size(), 100);
+    QCOMPARE(slow.size(), 30);
+
+    const quint64 sec[] = {0, 0, 0, 1, 1};
+    const quint64 nsec[] = {0, 400'000'000, 700'000'000, 0, 400'000'000};
+    for (int k = 0; k < 5; k++) {
+        QCOMPARE(slow.at(k).sec, sec[k]);
+        QCOMPARE(slow.at(k).nsec, nsec[k]);
+    }
+    QCOMPARE(slow.last().sec, quint64(9));
+    QCOMPARE(slow.last().nsec, quint64(700'000'000));
+    QCOMPARE(slow.at(3).burstSec, quint64(0));
+    QCOMPARE(slow.at(3).burstNsec, quint64(999'999'999));
 }
 
 QTEST_APPLESS_MAIN(TestPacketListCount)

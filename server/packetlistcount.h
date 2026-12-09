@@ -147,8 +147,9 @@ enum class InterleavedVisit { Added, Skipped, Stop };
 
 // Walks the schedule of the interleaved list from time 0, in steps of
 // 'minGap' ns (0 counts as 1), while the time is below durSec.durNsec. At
-// each step every stream whose next burst is due sends it: for each of its
-// packets it calls
+// each step every stream whose next burst is due sends it (a stream sends its
+// burst at the first step whose time is equal to or later than the scheduled
+// time): for each of its packets it calls
 //   visit(int stream, quint64 index, quint64 sec, quint64 nsec,
 //         quint64 burstSec, quint64 burstNsec)
 // 'index' counts every packet of the stream, skipped ones too; sec.nsec is
@@ -175,8 +176,10 @@ bool forEachInterleavedPacket(const QList<InterleavedStream> &streams,
         for (int i = 0; i < n; i++) {
             const InterleavedStream &s = streams.at(i);
 
-            // If a burst is not scheduled yet, look at the next stream
-            if ((schedSec.at(i) > sec) || (schedNsec.at(i) > nsec))
+            // If a burst is not scheduled yet (its time is later than the
+            // step's, seconds first), look at the next stream
+            if ((schedSec.at(i) > sec)
+                    || ((schedSec.at(i) == sec) && (schedNsec.at(i) > nsec)))
                 continue;
 
             const quint64 burstSec = schedSec.at(i);
