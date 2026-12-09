@@ -22,7 +22,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "ip4.pb.h"
 #include "payload.pb.h"
 #include "protocolmanager.h"
+#include "protocollistiterator.h"
 #include "streambase.h"
+#include "udp.pb.h"
 
 #include <QtTest>
 
@@ -55,6 +57,10 @@ private slots:
     void appendVariableFieldUncached();
     void variableFieldCountSaturates();
     void ip4CountSaturates();
+
+    void payloadVariableCountOfUdp();
+    void payloadVariableCountFixed();
+    void streamCountUnchanged();
 };
 
 // Makes the payload of the stream (the default one) use the Random pattern
@@ -304,6 +310,101 @@ void TestStreamCount::ip4CountSaturates()
     // lcm(65536, 65537) is 4295032832
     QCOMPARE(ip4Proto->protocolFrameVariableCount(), INT_MAX);
     QCOMPARE(stream.frameVariableCount(), INT_MAX);
+}
+
+enum class PayloadPattern { Random, Fixed };
+enum class UdpFields { Computed, SetByHand };
+
+// Makes 'stream' a Mac/Eth2/IPv4/UDP/Payload stream of 7 packets, with the
+// payload pattern given. With UdpFields::SetByHand the UDP length and checksum
+// are fixed values.
+static void makeUdpStream(StreamBase &stream, PayloadPattern pattern,
+                          UdpFields udpFields)
+{
+    const bool fixedUdp = udpFields == UdpFields::SetByHand;
+    const bool randomPayload = pattern == PayloadPattern::Random;
+
+    OstProto::Stream proto;
+    stream.protoDataCopyInto(proto);
+    proto.clear_protocol();
+
+    const int ids[] = {OstProto::Protocol::kMacFieldNumber,
+                       OstProto::Protocol::kEth2FieldNumber,
+                       OstProto::Protocol::kIp4FieldNumber,
+                       OstProto::Protocol::kUdpFieldNumber,
+                       OstProto::Protocol::kPayloadFieldNumber};
+    for (int id : ids) {
+        OstProto::Protocol *p = proto.add_protocol();
+        p->mutable_protocol_id()->set_id(id);
+        if (id == OstProto::Protocol::kUdpFieldNumber) {
+            OstProto::Udp *udp = p->MutableExtension(OstProto::udp);
+            udp->set_is_override_totlen(fixedUdp);
+            udp->set_is_override_cksum(fixedUdp);
+        } else if (id == OstProto::Protocol::kPayloadFieldNumber) {
+            p->MutableExtension(OstProto::payload)->set_pattern_mode(
+                randomPayload ? OstProto::Payload::e_dp_random
+                              : OstProto::Payload::e_dp_fixed_word);
+        }
+    }
+    stream.protoDataCopyFrom(proto);
+    stream.setSendUnit(StreamBase::e_su_packets);
+    stream.setNumPackets(7);
+}
+
+// The UDP protocol of the stream (owned by the stream)
+static AbstractProtocol *udpOf(const StreamBase &stream)
+{
+    ProtocolListIterator *iter = stream.createProtocolListIterator();
+    AbstractProtocol *udp = nullptr;
+
+    while (iter->hasNext()) {
+        AbstractProtocol *p = iter->next();
+        if (p->protocolNumber() == OstProto::Protocol::kUdpFieldNumber)
+            udp = p;
+    }
+    delete iter;
+    return udp;
+}
+
+void TestStreamCount::payloadVariableCountOfUdp()
+{
+    {
+        StreamBase stream;
+        makeUdpStream(stream, PayloadPattern::Random, UdpFields::Computed);
+        AbstractProtocol *udp = udpOf(stream);
+        QVERIFY(udp);
+
+        QCOMPARE(udp->protocolFramePayloadVariableCount(), 7);
+        QCOMPARE(udp->protocolFrameVariableCount(), 7);
+    }
+    {
+        // Length and checksum set by hand: nothing depends on the payload
+        StreamBase stream;
+        makeUdpStream(stream, PayloadPattern::Random, UdpFields::SetByHand);
+        AbstractProtocol *udp = udpOf(stream);
+        QVERIFY(udp);
+
+        QCOMPARE(udp->protocolFrameVariableCount(), 1);
+    }
+}
+
+void TestStreamCount::payloadVariableCountFixed()
+{
+    StreamBase stream;
+    makeUdpStream(stream, PayloadPattern::Fixed, UdpFields::Computed);
+    stream.setLenMode(StreamBase::e_fl_fixed);
+    AbstractProtocol *udp = udpOf(stream);
+    QVERIFY(udp);
+
+    QCOMPARE(udp->protocolFramePayloadVariableCount(), 1);
+}
+
+void TestStreamCount::streamCountUnchanged()
+{
+    StreamBase stream;
+    makeUdpStream(stream, PayloadPattern::Random, UdpFields::Computed);
+
+    QCOMPARE(stream.frameVariableCount(), 7);
 }
 
 QTEST_GUILESS_MAIN(TestStreamCount)

@@ -64,8 +64,8 @@ NativeFileFormat::NativeFileFormat()
     // TODO: convert Q_ASSERT to something that will run in RELEASE mode also
     Q_ASSERT(magic.IsInitialized());
     Q_ASSERT(cksum.IsInitialized());
-    Q_ASSERT(magic.ByteSize() == kFileMagicSize);
-    Q_ASSERT(cksum.ByteSize() == kFileChecksumSize);
+    Q_ASSERT(int(magic.ByteSizeLong()) == kFileMagicSize);
+    Q_ASSERT(int(cksum.ByteSizeLong()) == kFileChecksumSize);
 }
 
 bool NativeFileFormat::open(
@@ -175,8 +175,8 @@ bool NativeFileFormat::open(
 
     Q_ASSERT(meta.data().format_version_major() == kFileFormatVersionMajor);
 
-    // ByteSize() does not include the Tag/Key, so we add 2 for that
-    contentOffset = kFileMetaDataOffset + meta.data().ByteSize() + 2;
+    // ByteSizeLong() does not include the Tag/Key, so we add 2 for that
+    contentOffset = kFileMetaDataOffset + int(meta.data().ByteSizeLong()) + 2;
     contentSize = size - contentOffset - kFileChecksumSize;
     qDebug("%s: content offset/size = %d/%d", __FUNCTION__,
             contentOffset, contentSize);
@@ -288,13 +288,13 @@ bool NativeFileFormat::save(
 
     Q_ASSERT(content.IsInitialized());
 
-    metaSize = meta.ByteSize();
-    contentSize = content.ByteSize();
+    metaSize = int(meta.ByteSizeLong());
+    contentSize = int(content.ByteSizeLong());
     contentOffset = kFileMetaDataOffset + metaSize;
     cksumOffset = contentOffset + contentSize;
 
-    Q_ASSERT(magic.ByteSize() == kFileMagicSize);
-    Q_ASSERT(cksum.ByteSize() == kFileChecksumSize);
+    Q_ASSERT(int(magic.ByteSizeLong()) == kFileMagicSize);
+    Q_ASSERT(int(cksum.ByteSizeLong()) == kFileChecksumSize);
     buf.resize(kFileMagicSize + metaSize + contentSize + kFileChecksumSize);
 
     // Serialize everything
@@ -334,7 +334,7 @@ bool NativeFileFormat::save(
         goto _cksum_serialize_fail;
     }
 
-    qDebug("Writing %d bytes", buf.size());
+    qDebug("Writing %lld bytes", qlonglong(buf.size()));
     //qDebug("%s", qPrintable(QString(buf.toHex())));
 
     // TODO: emit status("Writing to disk...");

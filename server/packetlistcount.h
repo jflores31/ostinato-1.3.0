@@ -134,4 +134,78 @@ inline uint ttagRepeatPasses(double intervalNs, double durationNs)
     return uint(passes);
 }
 
+// One stream of the interleaved packet list. Gaps in ns: after packet k
+// (counting from 0) the gap is ipg1 if k + 1 < np1, else ipg2; after burst b
+// it is ibg1 if b + 1 < nb1, else ibg2 (what AbstractPort computes today)
+struct InterleavedStream {
+    quint64 burstSize = 1;
+    quint64 ipg1 = 0, ipg2 = 0, np1 = 0;
+    quint64 ibg1 = 0, ibg2 = 0, nb1 = 0;
+};
+
+enum class InterleavedVisit { Added, Skipped, Stop };
+
+// Walks the schedule of the interleaved list from time 0, in steps of
+// 'minGap' ns (0 counts as 1), while the time is below durSec.durNsec. At
+// each step every stream whose next burst is due sends it: for each of its
+// packets it calls
+//   visit(int stream, quint64 index, quint64 sec, quint64 nsec,
+//         quint64 burstSec, quint64 burstNsec)
+// 'index' counts every packet of the stream, skipped ones too; sec.nsec is
+// the time of the step and burstSec.burstNsec the scheduled time of the
+// burst. The stream's schedule and index advance whatever 'visit' returns,
+// so a skipped packet does not stall the stream. Returns false as soon as
+// 'visit' returns Stop.
+template <class Visit>
+bool forEachInterleavedPacket(const QList<InterleavedStream> &streams,
+                              quint64 minGap, quint64 durSec, quint64 durNsec,
+                              Visit visit)
+{
+    constexpr quint64 kNsPerSec = 1000000000;
+    const int n = int(streams.size());
+    QList<quint64> schedSec(n, 0), schedNsec(n, 0);
+    QList<quint64> pktCount(n, 0), burstCount(n, 0);
+    quint64 sec = 0;
+    quint64 nsec = 0;
+
+    if (minGap == 0)
+        minGap = 1;
+
+    do {
+        for (int i = 0; i < n; i++) {
+            const InterleavedStream &s = streams.at(i);
+
+            // If a burst is not scheduled yet, look at the next stream
+            if ((schedSec.at(i) > sec) || (schedNsec.at(i) > nsec))
+                continue;
+
+            const quint64 burstSec = schedSec.at(i);
+            const quint64 burstNsec = schedNsec.at(i);
+
+            for (quint64 j = 0; j < s.burstSize; j++) {
+                const InterleavedVisit r = visit(i, pktCount.at(i), sec, nsec,
+                                                 burstSec, burstNsec);
+                if (r == InterleavedVisit::Stop)
+                    return false;
+
+                pktCount[i]++;
+                schedNsec[i] += (pktCount.at(i) < s.np1) ? s.ipg1 : s.ipg2;
+                schedSec[i] += schedNsec.at(i) / kNsPerSec;
+                schedNsec[i] %= kNsPerSec;
+            }
+
+            burstCount[i]++;
+            schedNsec[i] += (burstCount.at(i) < s.nb1) ? s.ibg1 : s.ibg2;
+            schedSec[i] += schedNsec.at(i) / kNsPerSec;
+            schedNsec[i] %= kNsPerSec;
+        }
+
+        nsec += minGap;
+        sec += nsec / kNsPerSec;
+        nsec %= kNsPerSec;
+    } while ((sec < durSec) || ((sec == durSec) && (nsec < durNsec)));
+
+    return true;
+}
+
 #endif

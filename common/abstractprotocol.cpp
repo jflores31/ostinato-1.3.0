@@ -631,9 +631,9 @@ QByteArray AbstractProtocol::protocolFrameValue(int streamIndex, bool forCksum,
             }
             else
                 field = fieldData(i, FieldFrameValue, streamIndex).toByteArray();
-            qDebug("<<< (%d, %db) %s >>>", proto.size(), lastbitpos,
+            qDebug("<<< (%lld, %db) %s >>>", qlonglong(proto.size()), lastbitpos,
                     qPrintable(QString(proto.toHex())));
-            qDebug("  < %d: (%db/%dB) %s >", i, bits, field.size(),
+            qDebug("  < %d: (%db/%lldB) %s >", i, bits, qlonglong(field.size()),
                     qPrintable(QString(field.toHex())));
 
             if (bits == (uint) field.size() * 8)
@@ -812,11 +812,12 @@ bool AbstractProtocol::isProtocolFramePayloadSizeVariable() const
 }
 
 /*!
-  Returns true if the payload size for a protocol varies at run-time,
-  false otherwise
+  Returns the number of distinct values taken by what follows this protocol:
+  the protocols after it and, in a combo protocol, the payload of its parent.
+  1 if none of them varies.
 
-  This is useful for subclasses which have fields dependent on payload size 
-  (e.g. UDP has a checksum field that varies if the payload varies)
+  This is useful for subclasses which have fields dependent on the payload
+  (e.g. UDP and TCP have a checksum, 802.3 has a length)
 */
 int AbstractProtocol::protocolFramePayloadVariableCount() const
 {
@@ -835,7 +836,7 @@ int AbstractProtocol::protocolFramePayloadVariableCount() const
         count = lcmCount(count,
                          parent->protocolFramePayloadVariableCount());
 
-    return false;
+    return count;
 }
 
 /*!
@@ -1161,8 +1162,8 @@ bool varyCounter(QString protocolName, QByteArray &buf, int frameIndex,
 
     if ((varField.offset() + sizeof(T)) > uint(buf.size()))
     {
-        qWarning("%s varField ofs %d beyond protocol frame %d - skipping", 
-                qPrintable(protocolName), varField.offset(), buf.size());
+        qWarning("%s varField ofs %d beyond protocol frame %lld - skipping",
+                qPrintable(protocolName), varField.offset(), qlonglong(buf.size()));
         return false;
     }
 

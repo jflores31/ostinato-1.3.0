@@ -49,7 +49,33 @@ private slots:
     void streamDurationNoOverflow();
     void ttagRepeatPasses_data();
     void ttagRepeatPasses();
+
+    void interleavedSchedule();
+    void interleavedGapSplit();
+    void interleavedSkippedKeepsSchedule();
+    void interleavedStop();
+    void interleavedZeroMinGap();
 };
+
+namespace {
+
+// One visit of forEachInterleavedPacket(): (stream, index, sec.nsec) and the
+// scheduled time of the burst
+struct Visit {
+    int stream;
+    quint64 index;
+    quint64 sec, nsec;
+    quint64 burstSec, burstNsec;
+};
+
+InterleavedStream perPacket(quint64 ipg)
+{
+    InterleavedStream s;
+    s.ipg1 = s.ipg2 = ipg;
+    return s;
+}
+
+} // namespace
 
 void TestPacketListCount::burstSplit_data()
 {
@@ -258,6 +284,136 @@ void TestPacketListCount::ttagRepeatPasses()
     QFETCH(uint, expected);
 
     QCOMPARE(::ttagRepeatPasses(intervalNs, durationNs), expected);
+}
+
+// Two streams sent per packet every 300 and 500 ns, stepping 100 ns for 1000 ns
+void TestPacketListCount::interleavedSchedule()
+{
+    const QList<InterleavedStream> streams = {perPacket(300), perPacket(500)};
+    QList<Visit> visits;
+
+    const bool done = forEachInterleavedPacket(streams, 100, 0, 1000,
+            [&](int i, quint64 index, quint64 sec, quint64 nsec,
+                quint64 bSec, quint64 bNsec) {
+                visits.append({i, index, sec, nsec, bSec, bNsec});
+                return InterleavedVisit::Added;
+            });
+
+    QVERIFY(done);
+    const int stream[] = {0, 1, 0, 1, 0, 0};
+    const quint64 index[] = {0, 0, 1, 1, 2, 3};
+    const quint64 nsec[] = {0, 0, 300, 500, 600, 900};
+    QCOMPARE(visits.size(), 6);
+    for (int k = 0; k < 6; k++) {
+        QCOMPARE(visits.at(k).stream, stream[k]);
+        QCOMPARE(visits.at(k).index, index[k]);
+        QCOMPARE(visits.at(k).sec, quint64(0));
+        QCOMPARE(visits.at(k).nsec, nsec[k]);
+        QCOMPARE(visits.at(k).burstSec, quint64(0));
+        QCOMPARE(visits.at(k).burstNsec, nsec[k]);
+    }
+}
+
+void TestPacketListCount::interleavedGapSplit()
+{
+    {
+        // Per packet: the gap after packet 0 is ipg1 (1 < np1), then ipg2
+        InterleavedStream s;
+        s.ipg1 = 400;
+        s.ipg2 = 300;
+        s.np1 = 2;
+        QList<quint64> times;
+
+        forEachInterleavedPacket({s}, 100, 0, 1200,
+                [&](int, quint64, quint64, quint64 nsec, quint64, quint64) {
+                    times.append(nsec);
+                    return InterleavedVisit::Added;
+                });
+
+        QCOMPARE(times, (QList<quint64>{0, 400, 700, 1000}));
+    }
+    {
+        // Bursts of 2: the gap after burst 0 is ibg1 (1 < nb1), then ibg2
+        InterleavedStream s;
+        s.burstSize = 2;
+        s.ibg1 = 500;
+        s.ibg2 = 400;
+        s.nb1 = 2;
+        QList<quint64> index, times, burstTimes;
+
+        forEachInterleavedPacket({s}, 100, 0, 1400,
+                [&](int, quint64 i, quint64, quint64 nsec, quint64,
+                    quint64 bNsec) {
+                    index.append(i);
+                    times.append(nsec);
+                    burstTimes.append(bNsec);
+                    return InterleavedVisit::Added;
+                });
+
+        QCOMPARE(index, (QList<quint64>{0, 1, 2, 3, 4, 5, 6, 7}));
+        QCOMPARE(times, (QList<quint64>{0, 0, 500, 500, 900, 900, 1300, 1300}));
+        QCOMPARE(burstTimes, times);
+    }
+}
+
+// A skipped packet does not stall its stream: same visits, same times
+void TestPacketListCount::interleavedSkippedKeepsSchedule()
+{
+    const QList<InterleavedStream> streams = {perPacket(300), perPacket(500)};
+    QList<Visit> visits;
+    int added = 0;
+
+    const bool done = forEachInterleavedPacket(streams, 100, 0, 1000,
+            [&](int i, quint64 index, quint64 sec, quint64 nsec,
+                quint64 bSec, quint64 bNsec) {
+                visits.append({i, index, sec, nsec, bSec, bNsec});
+                if (i == 0 && index == 1)
+                    return InterleavedVisit::Skipped;
+                added++;
+                return InterleavedVisit::Added;
+            });
+
+    QVERIFY(done);
+    const int stream[] = {0, 1, 0, 1, 0, 0};
+    const quint64 index[] = {0, 0, 1, 1, 2, 3};
+    const quint64 nsec[] = {0, 0, 300, 500, 600, 900};
+    QCOMPARE(visits.size(), 6);
+    for (int k = 0; k < 6; k++) {
+        QCOMPARE(visits.at(k).stream, stream[k]);
+        QCOMPARE(visits.at(k).index, index[k]);
+        QCOMPARE(visits.at(k).nsec, nsec[k]);
+    }
+    QCOMPARE(added, 5);
+}
+
+void TestPacketListCount::interleavedStop()
+{
+    const QList<InterleavedStream> streams = {perPacket(300), perPacket(500)};
+    int visits = 0;
+
+    const bool done = forEachInterleavedPacket(streams, 100, 0, 1000,
+            [&](int, quint64, quint64, quint64, quint64, quint64) {
+                visits++;
+                return visits == 3 ? InterleavedVisit::Stop
+                                   : InterleavedVisit::Added;
+            });
+
+    QVERIFY(!done);
+    QCOMPARE(visits, 3);
+}
+
+void TestPacketListCount::interleavedZeroMinGap()
+{
+    QList<quint64> times;
+
+    const bool done = forEachInterleavedPacket({perPacket(1)}, 0, 0, 3,
+            [&](int, quint64, quint64, quint64 nsec, quint64, quint64) {
+                times.append(nsec);
+                return InterleavedVisit::Added;
+            });
+
+    QVERIFY(done);
+    QCOMPARE(times, (QList<quint64>{0, 1, 2}));
 }
 
 QTEST_APPLESS_MAIN(TestPacketListCount)

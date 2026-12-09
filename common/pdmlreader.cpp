@@ -268,8 +268,8 @@ void PdmlReader::readPacket()
         proto->mutable_protocol_id()->set_id(
                 OstProto::Protocol::kHexDumpFieldNumber);
 
-        qDebug("adding trailing %d bytes starting from %d",
-               pktBuf_.size() - expPos_, expPos_); 
+        qDebug("adding trailing %lld bytes starting from %d",
+               qlonglong(pktBuf_.size() - expPos_), expPos_);
         hexDump->set_content(pktBuf_.constData() + expPos_, 
                 pktBuf_.size() - expPos_);
         hexDump->set_pad_until_end(false);

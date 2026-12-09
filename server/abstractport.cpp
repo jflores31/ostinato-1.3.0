@@ -520,15 +520,8 @@ int AbstractPort::updatePacketListInterleaved()
     quint64 minGap = ULLONG_MAX;
     quint64 duration = quint64(1e3); // 1000ns (1us)
 
-    // TODO: convert the below to a QVector of struct aggregating all list vars
     QList<int> streamId;
-    QList<quint64> ibg1, ibg2;
-    QList<quint64> nb1, nb2;
-    QList<quint64> ipg1, ipg2;
-    QList<quint64> np1, np2;
-    QList<ulong> schedSec, schedNsec;
-    QList<ulong> pktCount, burstCount;
-    QList<ulong> burstSize;
+    QList<InterleavedStream> sched;
     QList<bool> isVariable;
     QList<bool> hasTtag;
     QList<QByteArray> pktBuf;
@@ -570,10 +563,10 @@ int AbstractPort::updatePacketListInterleaved()
         quint64 _burstSize = 0;
         double ibg = 0;
         quint64 _ibg1 = 0, _ibg2 = 0;
-        quint64 _nb1 = 0, _nb2 = 0;
+        quint64 _nb1 = 0;
         double ipg = 0;
         quint64 _ipg1 = 0, _ipg2 = 0;
-        quint64 _np1 = 0, _np2 = 0;
+        quint64 _np1 = 0;
 
 
         switch (streamList_[i]->sendUnit())
@@ -587,7 +580,6 @@ int AbstractPort::updatePacketListInterleaved()
                 _ibg1 = quint64(ceil(ibg));
                 _ibg2 = quint64(floor(ibg));
                 _nb1 = quint64((ibg - double(_ibg2)) * double(numBursts));
-                _nb2 = quint64(numBursts) - _nb1;
             }
             break;
         case StreamBase::e_su_packets:
@@ -599,7 +591,6 @@ int AbstractPort::updatePacketListInterleaved()
                 _ipg1 = llrint(ceil(ipg));
                 _ipg2 = quint64(floor(ipg));
                 _np1 = quint64((ipg - double(_ipg2)) * double(numPackets));
-                _np2 = quint64(numPackets) - _np1;
             }
             break;
         default:
@@ -612,14 +603,12 @@ int AbstractPort::updatePacketListInterleaved()
         qDebug("ibg  = %g", ibg);
         qDebug("ibg1 = %llu", _ibg1);
         qDebug("nb1  = %llu", _nb1);
-        qDebug("ibg2 = %llu", _ibg2);
-        qDebug("nb2  = %llu\n", _nb2);
+        qDebug("ibg2 = %llu\n", _ibg2);
 
         qDebug("ipg  = %g", ipg);
         qDebug("ipg1 = %llu", _ipg1);
         qDebug("np1  = %llu", _np1);
-        qDebug("ipg2 = %llu", _ipg2);
-        qDebug("np2  = %llu\n", _np2);
+        qDebug("ipg2 = %llu\n", _ipg2);
 
 
         if (_ibg2 && (_ibg2 < minGap))
@@ -627,14 +616,6 @@ int AbstractPort::updatePacketListInterleaved()
 
         if (_ibg1 && (_ibg1 > duration))
             duration = _ibg1;
-
-        ibg1.append(_ibg1);
-        ibg2.append(_ibg2);
-
-        nb1.append(_nb1);
-        nb2.append(_nb2);
-
-        burstSize.append(_burstSize);
 
         if (_ipg2 && (_ipg2 < minGap))
             minGap = _ipg2;
@@ -650,17 +631,15 @@ int AbstractPort::updatePacketListInterleaved()
                 duration = _ipg2;
         }
 
-        ipg1.append(_ipg1);
-        ipg2.append(_ipg2);
-
-        np1.append(_np1);
-        np2.append(_np2);
-
-        schedSec.append(0);
-        schedNsec.append(0);
-
-        pktCount.append(0);
-        burstCount.append(0);
+        InterleavedStream st;
+        st.burstSize = _burstSize;
+        st.ipg1 = _ipg1;
+        st.ipg2 = _ipg2;
+        st.np1 = _np1;
+        st.ibg1 = _ibg1;
+        st.ibg2 = _ibg2;
+        st.nb1 = _nb1;
+        sched.append(st);
 
         if (streamList_[i]->isFrameVariable())
         {
@@ -703,117 +682,85 @@ int AbstractPort::updatePacketListInterleaved()
         qDebug("increase duration to %llu for better accuracy", duration);
     }
 
-    uchar* buf;
-    int len;
     const quint64 durSec = duration/ulong(1e9);
     const quint64 durNsec = duration % ulong(1e9);
-    quint64 sec = 0; 
-    quint64 nsec = 0;
     quint64 lastPktTxSec = 0;
     quint64 lastPktTxNsec = 0;
 
     // Count total packets we are going to add, so that we can create
-    // an explicit packet set first
+    // an explicit packet set first. A packet with no data is skipped, but its
+    // stream keeps its place in the schedule (as in the sequential list)
     // TODO: Find less expensive way to do this counting
     quint64 totalPkts = 0;
-    QVector<ulong> ttagSchedSec(numStreams, 0);
-    QVector<ulong> ttagSchedNsec(numStreams, 0);
+    QList<quint64> ttagSchedSec(numStreams, 0);
+    QList<quint64> ttagSchedNsec(numStreams, 0);
+    QList<bool> ttagDue(numStreams, false);
     QList<uint> ttagMarkers;
-    uint ttagRepeatInterval;
 
-    do
-    {
-        for (int i = 0; i < numStreams; i++)
-        {
-            // If a packet is not scheduled yet, look at the next stream
-            if ((schedSec.at(i) > sec) || (schedNsec.at(i) > nsec))
-                continue;
+    forEachInterleavedPacket(sched, minGap, durSec, durNsec,
+        [&](int i, quint64 index, quint64 sec, quint64 nsec,
+            quint64 burstSec, quint64 burstNsec) {
+            // Ttag marker every TtagTimeInterval for each stream, on the
+            // first packet added of a burst that starts after the last
+            // marker's interval
+            if (index % sched.at(i).burstSize == 0) {
+                ttagDue[i] = hasTtag.at(i)
+                    && ((burstSec > ttagSchedSec.at(i))
+                            || ((burstSec == ttagSchedSec.at(i))
+                                && (burstNsec >= ttagSchedNsec.at(i))));
+            }
 
-            // Ttag marker every TtagTimeInterval for each stream
-            if (hasTtag.at(i)
-                    && ((schedSec.at(i) > ttagSchedSec.at(i))
-                            || ((schedSec.at(i) == ttagSchedSec.at(i))
-                                && (schedNsec.at(i) >= ttagSchedNsec.at(i))))) {
+            // Same length test as frameValue() makes
+            const bool isEmpty = isVariable.at(i) ?
+                    streamList_[streamId.at(i)]->frameLen(int(index)) <= kFcsSize
+                    : pktLen.at(i) == 0;
+            if (isEmpty)
+                return InterleavedVisit::Skipped;
+
+            if (ttagDue.at(i)) {
                 ttagMarkers.append(totalPkts);
-                ttagSchedSec[i] = schedSec.at(i) + kTtagTimeInterval_;
-                ttagSchedNsec[i] = schedNsec.at(i);
+                ttagSchedSec[i] = burstSec + kTtagTimeInterval_;
+                ttagSchedNsec[i] = burstNsec;
+                ttagDue[i] = false;
             }
 
-            for (uint j = 0; j < burstSize[i]; j++)
-            {
-                pktCount[i]++;
-                schedNsec[i] += (pktCount.at(i) < np1.at(i)) ?
-                    ipg1.at(i) : ipg2.at(i);
-                while (schedNsec.at(i) >= 1e9)
-                {
-                    schedSec[i]++;
-                    schedNsec[i] -= long(1e9);
-                }
-                lastPktTxSec = sec;
-                lastPktTxNsec = nsec;
-                totalPkts++;
-            }
+            lastPktTxSec = sec;
+            lastPktTxNsec = nsec;
+            totalPkts++;
+            return InterleavedVisit::Added;
+        });
 
-            burstCount[i]++;
-            schedNsec[i] += (burstCount.at(i) < nb1.at(i)) ?
-                    ibg1.at(i) : ibg2.at(i);
-            while (schedNsec.at(i) >= 1e9)
-            {
-                schedSec[i]++;
-                schedNsec[i] -= long(1e9);
-            }
+    // Nothing to send: leave the packet list empty
+    if (totalPkts > 0) {
+        qint64 delaySec = durSec - lastPktTxSec;
+        qint64 delayNsec = durNsec - lastPktTxNsec;
+        while (delayNsec < 0)
+        {
+            delayNsec += long(1e9);
+            delaySec--;
         }
 
-        nsec += minGap;
-        while (nsec >= 1e9)
-        {
-            sec++;
-            nsec -= long(1e9);
-        }
-    } while ((sec < durSec) || ((sec == durSec) && (nsec < durNsec)));
+        // XXX: For interleaved mode, we ALWAYS have a single packet set with
+        // one repeat
+        loopNextPacketSet(totalPkts, 1, delaySec, delayNsec);
+        qDebug("Interleaved single PacketSet of size %llu, duration %llu.%09llu "
+               "repeat 1 and delay %lld.%09lld",
+                totalPkts, durSec, durNsec, delaySec, delayNsec);
 
-    qint64 delaySec = durSec - lastPktTxSec;
-    qint64 delayNsec = durNsec - lastPktTxNsec;
-    while (delayNsec < 0)
-    {
-        delayNsec += long(1e9);
-        delaySec--;
-    }
+        // Now build the packet list
+        const bool built = forEachInterleavedPacket(sched, minGap, durSec,
+            durNsec,
+            [&](int i, quint64 index, quint64 sec, quint64 nsec, quint64,
+                quint64) {
+                uchar* buf;
+                int len;
 
-    // XXX: For interleaved mode, we ALWAYS have a single packet set with
-    // one repeat
-    loopNextPacketSet(totalPkts, 1, delaySec, delayNsec);
-    qDebug("Interleaved single PacketSet of size %lld, duration %llu.%09llu "
-           "repeat 1 and delay %lld.%09lld",
-            totalPkts, durSec, durNsec, delaySec, delayNsec);
-
-    // Reset working sched/counts before building the packet list
-    sec = nsec = 0;
-    for (int i = 0; i < numStreams; i++)
-    {
-        schedSec[i] = 0;
-        schedNsec[i] = 0;
-        pktCount[i] = 0;
-        burstCount[i] = 0;
-    }
-
-    // Now build the packet list
-    do
-    {
-        for (int i = 0; i < numStreams; i++)
-        {
-            // If a packet is not scheduled yet, look at the next stream
-            if ((schedSec.at(i) > sec) || (schedNsec.at(i) > nsec))
-                continue;
-
-            for (uint j = 0; j < burstSize[i]; j++)
-            {
                 if (isVariable.at(i))
                 {
                     FrameValueAttrib attrib;
                     buf = pktBuf_;
-                    len = streamList_[streamId.at(i)]->frameValue(pktBuf_, sizeof(pktBuf_),
-                            pktCount[i], &attrib);
+                    len = streamList_[streamId.at(i)]->frameValue(pktBuf_,
+                            sizeof(pktBuf_), int(index), &attrib);
                     packetListAttrib += attrib;
                 }
                 else
@@ -823,60 +770,38 @@ int AbstractPort::updatePacketListInterleaved()
                 }
 
                 if (len <= 0)
-                    continue;
+                    return InterleavedVisit::Skipped;
 
                 qDebug("q(%d) TS = %llu.%09llu", i, sec, nsec);
                 if (!appendToPacketList(sec, nsec, buf, len)) {
                     packetListAttrib.errorFlags |= FrameValueAttrib::ErrorFlag(
                             packetListAppendFailed());
-                    goto _out_of_memory;
+                    return InterleavedVisit::Stop;
                 }
 
-                pktCount[i]++;
-                schedNsec[i] += (pktCount.at(i) < np1.at(i)) ? 
-                    ipg1.at(i) : ipg2.at(i);
-                while (schedNsec.at(i) >= 1e9)
-                {
-                    schedSec[i]++;
-                    schedNsec[i] -= long(1e9);
-                }
-            }
+                return InterleavedVisit::Added;
+            });
+        if (!built)
+            goto _out_of_memory;
 
-            burstCount[i]++;
-            schedNsec[i] += (burstCount.at(i) < nb1.at(i)) ? 
-                    ibg1.at(i) : ibg2.at(i);
-            while (schedNsec.at(i) >= 1e9)
-            {
-                schedSec[i]++;
-                schedNsec[i] -= long(1e9);
-            }
-        } 
+        // XXX: The single packet has the delay, so no list loop delay required
+        // XXX: Both seq/interleaved mode no longer use list loop delay!
+        setPacketListLoopMode(true, 0, 0);
 
-        nsec += minGap;
-        while (nsec >= 1e9)
-        {
-            sec++;
-            nsec -= long(1e9);
+        // XXX: TTag repeat interval calculation:
+        // CASE 1. pktListDuration < kTtagTimeInterval:
+        //      e.g. if pktListDuration is 1sec and TtagTimerInterval is 5s, we
+        //      skip 5 times total packets before we repeat the markers
+        // CASE 2. pktListDuration > kTtagTimeInterval:
+        //      e.g. if pktListDuration is 7sec and TtagTimerInterval is 5s, we
+        //      skip repeat markers every pktList iteration
+        const uint ttagRepeatInterval = ttagMarkers.isEmpty() ? 0 :
+                     ttagRepeatPasses(kTtagTimeInterval_*1e9,
+                                      durSec*1e9 + durNsec) * totalPkts;
+        if (!setPacketListTtagMarkers(ttagMarkers, ttagRepeatInterval)) {
+            clearPacketList(); // don't leave it half baked/inconsitent
+            packetListAttrib.errorFlags |= FrameValueAttrib::OutOfMemoryError;
         }
-    } while ((sec < durSec) || ((sec == durSec) && (nsec < durNsec)));
-
-    // XXX: The single packet has the delay, so no list loop delay required
-    // XXX: Both seq/interleaved mode no longer use list loop delay!
-    setPacketListLoopMode(true, 0, 0);
-
-    // XXX: TTag repeat interval calculation:
-    // CASE 1. pktListDuration < kTtagTimeInterval:
-    //      e.g. if pktListDuration is 1sec and TtagTimerInterval is 5s, we
-    //      skip 5 times total packets before we repeat the markers
-    // CASE 2. pktListDuration > kTtagTimeInterval:
-    //      e.g. if pktListDuration is 7sec and TtagTimerInterval is 5s, we
-    //      skip repeat markers every pktList iteration
-    ttagRepeatInterval = ttagMarkers.isEmpty() ? 0 :
-                 ttagRepeatPasses(kTtagTimeInterval_*1e9,
-                                  durSec*1e9 + durNsec) * totalPkts;
-    if (!setPacketListTtagMarkers(ttagMarkers, ttagRepeatInterval)) {
-        clearPacketList(); // don't leave it half baked/inconsitent
-        packetListAttrib.errorFlags |= FrameValueAttrib::OutOfMemoryError;
     }
 
 _out_of_memory:

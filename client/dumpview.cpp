@@ -179,7 +179,7 @@ void DumpView::populateDump(QByteArray &dump, int &selOfs, int &selSize,
 
     Q_ASSERT(!parent.isValid());
 
-    qDebug("!!!! %d $$$$", dump.size());
+    qDebug("!!!! %lld $$$$", qlonglong(dump.size()));
 
     for(int i = 0; i < model()->rowCount(parent); i++)
     {
@@ -188,7 +188,8 @@ void DumpView::populateDump(QByteArray &dump, int &selOfs, int &selSize,
         Q_ASSERT(index.isValid());
 
         // Assumption: protocol data is in bytes (not bits)
-        qDebug("%d: %d bytes", i, model()->data(index, Qt::UserRole).toByteArray().size());
+        qDebug("%d: %lld bytes", i,
+               qlonglong(model()->data(index, Qt::UserRole).toByteArray().size()));
         dump.append(model()->data(index, Qt::UserRole).toByteArray());
 
     }

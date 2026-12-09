@@ -236,7 +236,7 @@ QMimeData* DeviceGroupModel::mimeData(const QModelIndexList &indexes) const
     }
 
     QByteArray data;
-    data.resize(dgList.ByteSize());
+    data.resize(qsizetype(dgList.ByteSizeLong()));
     dgList.SerializeWithCachedSizesToArray((uint8*)data.data());
     //qDebug("copy %s", dgList.DebugString().c_str());
     //TODO: copy DebugString as text/plain?
