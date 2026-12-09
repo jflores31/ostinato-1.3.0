@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // and whether the current index of the view lies within a dataChanged() range.
 #include "portviewactions.h"
 
+#include <QGuiApplication>
 #include <QSortFilterProxyModel>
 #include <QStandardItemModel>
 #include <QtTest>
@@ -110,5 +111,14 @@ void TestPortViewActions::indexWithinRange()
     QVERIFY(::indexWithinRange(proxy.mapToSource(proxyRow1), row0, row2));
 }
 
-QTEST_MAIN(TestPortViewActions)
+int main(int argc, char *argv[])
+{
+    // Only item models are used; no display needed
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM"))
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    QGuiApplication app(argc, argv);
+    TestPortViewActions test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "tst_portviewactions.moc"

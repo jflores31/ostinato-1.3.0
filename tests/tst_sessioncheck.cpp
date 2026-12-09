@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "fileformat.pb.h"
 
+#include <QApplication>
 #include <QtTest>
 
 class TestSessionCheck : public QObject
@@ -93,5 +94,14 @@ void TestSessionCheck::errorQuotesNoFileText()
     QVERIFY2(!error.contains('<'), qPrintable(error));
 }
 
-QTEST_MAIN(TestSessionCheck)
+int main(int argc, char *argv[])
+{
+    // Nothing is shown; no display needed
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM"))
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    QApplication app(argc, argv);
+    TestSessionCheck test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "tst_sessioncheck.moc"

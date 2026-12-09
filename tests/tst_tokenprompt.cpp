@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "tokendialog.h"
 #include "tokenpromptqueue.h"
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QLabel>
@@ -291,5 +292,14 @@ private slots:
     }
 };
 
-QTEST_MAIN(TestTokenPrompt)
+int main(int argc, char *argv[])
+{
+    // Widgets are created without showing them; no display needed
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM"))
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    QApplication app(argc, argv);
+    TestTokenPrompt test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "tst_tokenprompt.moc"
