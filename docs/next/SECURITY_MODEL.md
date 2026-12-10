@@ -1,0 +1,105 @@
+# Security model
+
+Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04.
+
+Evidence tags: **[observed]** checked in this repository with a `path:line`; **[documented]** from the Plan Maestro (sections 16.2, 18) or Qt; **[not verified]**. Phase assignments marked "proposed" are proposals of OST-010.
+
+## Summary
+
+drone is a network agent that crafts and sends arbitrary packets and is controlled over a TCP port with **no authentication and no encryption**. Anyone who can reach that port can control the ports of the machine. The only protection today is where drone listens. **[observed]** see the sections below.
+
+## Assets and actors
+
+| Asset | Why it matters |
+|---|---|
+| The drone host and its network interfaces | arbitrary frames can be sent and captured |
+| Session and stream files (`.ossn`, `.ostm`) | loaded from disk by the GUI and by drone (through RPC) |
+| Capture files (PCAP) | imported by the GUI |
+| User scripts | JavaScript that runs inside the GUI and drone |
+
+Actors: the local user, a peer on the same network, an author of a file the user opens.
+
+## Attack surface
+
+| Surface | Where | What is there now | Phase |
+|---|---|---|---|
+| RPC listener on TCP 7878 | `server/rpclisten.h:28-50`, `server/drone.cpp:55-73`, `:112`, `rpc/rpcserver.cpp:45` | no TLS; address from `-a` or `RpcServer/Address`, default all interfaces only for a drone started by hand; an invalid address makes the start fail. Optional token: with `RpcServer/Token` in `drone.ini` (at least 16 characters; `server/drone.cpp:75-131`) only the clients that send it in `checkVersion` get past the version check (`server/versioncheck.h:42-78`, applied at `server/versioncheck.h:91-107`, compared in constant time at `rpc/rpctoken.h:51-64`); the others get `auth_failed` and the connection is closed (`rpc/rpcconn.cpp:206-229`). The token travels in clear text and no log shows it (`rpc/rpctoken.h:138-156`). Without the key nothing is checked. Since OST-021 the drone started by the GUI also gets a random token in the environment variable `OSTINATO_DRONE_TOKEN` (`rpc/rpctoken.h:81-104`: variable, generator, take; drone takes it and removes it from its environment in `main()` before anything can start a child process, `server/drone_main.cpp:99`), and accepts it and the one in `RpcServer/Token` (any of them, in constant time: `rpc/rpctoken.h:66-79`, `server/versioncheck.h:42-78`). Off with `LocalDrone/AutomaticToken=false` in the GUI settings | token: done in OST-018; automatic token of the GUI's drone: done in OST-021; TLS and the rest: Phase 4 (AUT-007, SEC-001 to SEC-006) |
+| RPC message size | `rpc/rpcmsglimit.h:31-46`, `rpc/rpcconn.cpp:318-333` | server limit 64 MiB, 64 KiB before `checkVersion`; only `checkVersion` is accepted before the version check (`rpc/rpcconn.cpp:357-363`) | done in OST-005b (`4dec910`) |
+| RPC client reading | `rpc/pbrpcchannel.cpp:268-318` (header checks: type, length, unexpected messages), `:467-537` (reading loop), `:82-95` and `:569-585` (call timeout), `:185-197` (queue limit), `:175-183` (call while not connected), `client/portgroup.cpp:77-85` | a response, error or notification that declares more than 64 MiB is rejected when its header arrives, and so is a response, error or binary blob nobody is waiting for (or for another method) and a message of an unknown type, which cut the connection; a binary blob has no limit because it goes to a file, not to memory; a call that makes no progress (no byte sent or received) for `RpcClient/CallTimeout` ms (30 s) drops the connection and the GUI reconnects; at most 1000 calls wait in the queue; a call made while not connected fails at once. The client reads straight from the socket (`:467-537`): a header split across reads, and a body that arrives in pieces, are put together before they are used, so the stream cannot desynchronize; a body that is not valid protobuf fails the call (response) or is dropped with a warning (notification) | done in OST-016 and OST-016b |
+| Local drone started by the GUI | `client/mainwindow.cpp:80-120` | `localServer_->start(serverApp, {"-a", "127.0.0.1"})`: it listens only on loopback, whatever `drone.ini` says; since OST-021 it also gets a random token in its environment (`OSTINATO_DRONE_TOKEN`, `client/mainwindow.cpp:105-116`), which the GUI keeps in memory for `127.0.0.1:7878` (`RpcTokenMemory`, `client/rpctokenstore.h`) and sends itself; off with `LocalDrone/AutomaticToken=false` | done in OST-015; automatic token: done in OST-021 |
+| Packet list memory | `server/packetlistmemory.h:67` (`reserve()`), `server/pcaptxthread.cpp:134` (`appendPacketSequence()`), `server/portmanager.cpp:72` | drone builds the packet list of each port in memory from the streams of its RPC clients; a stream with a Random payload or many variable values can ask for billions of packets. Since OST-032 each port reserves at most `PacketList/MaxMemory` MiB (half of the physical memory by default; 0 for no limit): drone stops building, empties the list and answers with an error instead of exhausting the memory of the PC; a failed allocation gives the same kind of error instead of ending drone | done in OST-032 |
+| Native files | `common/nativefileformat.cpp:94` | `buf.resize(file.size())` without a cap | Phase 2 (proposed) |
+| PCAP import | `common/pcapfileformat.cpp` | checks added in OST-002 (`6be5dab`); see F-01 to F-06 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) | Phase 2 |
+| External processes | `common/pcapfileformat.cpp:120-153` (gzip), :194-212 (TShark), :355 and :416 (awk), :451 (diff) | started with `QProcess` without a shell and without a timeout; the program paths come from `common/ostprotolib.cpp` | Phase 2 |
+| User scripts | `common/userscript.cpp:37` | `QJSEngine` with no time or memory limit; drone also runs scripts that arrive in RPC streams (`common/protocolmanager.cpp:142-143`) | S2 (SEC-004) |
+| Emulated devices parsing | `server/emulparse.h` (ARP :87, ICMP echo :118, NDP :147, VLAN tags :44), used at `server/devicemanager.cpp:236-275`, :366-381 and `server/emuldevice.cpp:206` | bounds checks added in OST-005b (`4dec910`) | done |
+| Received packets: signature trailer parser | `common/sign.cpp:257-291`, `common/sign.cpp:297-345`; caller `server/pcaprxstats.cpp:127-147` | length checks and an initialized output added in OST-003 (`7d77fde`); no fuzzing yet | Phase 3 (proposed) |
+| `drone.ini` | `server/drone_main.cpp:106-118` | whoever can write the file decides the listen address, the BPF filter (`Internal/RxStatsFilter`) and the interfaces (`PortList/Include`, `PortList/Exclude`); drone does not check the file permissions (R-11 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md)) | Phase 4 or later |
+| Captures and drone's own RPC | `server/pcapport.cpp:444-458`, `server/pcapfilters.h:86-89`, port from `server/params.h:31` | every capture of drone applies `not (tcp port <RPC port>)` before it dumps (7878 by default, `-p` changes it), so a capture, on the loopback adapter above all, no longer holds the RPC between the GUI and drone, the token in clear text included; if the filter cannot be compiled or applied, drone warns and captures everything as before; the traffic of any other program on that TCP port is left out too (A4, OST-020) | done in OST-020 |
+| Windows exclusive control | `server/winpcapport.cpp:105-148` | runs `bindconfig.exe` from the drone folder | Phase 3 (proposed), [not verified] |
+| Outbound connections of drone | none in `server/` (no `Updater`, no `QNetworkAccessManager`: `git grep -n Updater -- server` and `git grep -n QNetworkAccessManager -- server` find nothing) | drone makes no outbound connection of its own: the check for a new upstream version (plain HTTP, no timeout, no limit on the reply) was removed in OST-019 **[observed]** | done in OST-019 |
+
+## Controls of Plan section 16.2
+
+IDs and names are those of the Plan Maestro section 27 **[documented]**; "today" is what the code does now.
+
+| Control | Plan ID | Today | Arrives |
+|---|---|---|---|
+| Permissions and roles (viewer, operator, admin) | AUT-007 RBAC/TLS | only the optional token (OST-018): a client that sends it can do everything, one that does not gets nothing past `checkVersion`; no roles **[observed]** `server/myservice.cpp:795-807`, `rpc/rpcconn.cpp:357-363` | roles: Phase 4 |
+| TLS | AUT-007 RBAC/TLS | none: the RPC is plain TCP **[observed]** `rpc/pbrpcchannel.cpp:44` (a `QTcpSocket`, no TLS); the token of OST-018 is sent in clear text | Phase 4 |
+| Rate limit | SEC-001 Rate guard | none | Phase 4 |
+| Allowlist of interfaces | no ID in the Plan list (SEC-002 is a target allowlist) | partial: `PortList/Include` and `PortList/Exclude` **[observed]** `server/portmanager.cpp:244-262` (called at :84), `server/portlistfilter.h:36-72`; on Windows a pattern matches the name `\Device\NPF_{...}` or the description (the connection name), elsewhere the name; no allowlist of destinations | Phase 4 |
+| Audit log | SEC-005 Audit trail | none | Phase 4 |
+| Parser limits | -- | yes: PCAP import (OST-002, `6be5dab`), signature parser (OST-003, `7d77fde`), RPC and device packet bounds (OST-005b, `4dec910`) | done; more in Phase 2 and S3 |
+| Script sandbox | SEC-004 Script sandbox | none: `QJSEngine` without limits (F-15) | S2 |
+
+## How drone chooses its address
+
+`Drone::init` takes the address from `-a` if it is given, otherwise from `RpcServer/Address` (`server/drone.cpp:57-58`, key at `server/settings.h:37`); `rpcListenAddress` decides (`server/rpclisten.h:28-50`). **[observed]**
+
+- The `-a` value wins over `drone.ini`, and an invalid `-a` does not fall back to the file (`server/rpclisten.h:31`).
+- If the chosen text is empty, drone listens on `QHostAddress::Any` (all interfaces): this is what a drone started by hand does, without `-a` and without the key (`server/rpclisten.h:33-36`).
+- `localhost`, in any case, is `127.0.0.1` (`QHostAddress::LocalHost`); no name is resolved (`server/rpclisten.h:38-42`).
+- Anything else is parsed by `QHostAddress::setAddress`, which reads IPv4 and IPv6 literals only (`server/rpclisten.h:44-48`). **[documented]** Qt. Any other text, a host name included, is invalid.
+- An invalid address makes drone write `Invalid listen address <text> given by -a` (or `RpcServer/Address`) on stderr, with `fprintf` because without `-d` Qt messages are dropped, and exit with code 1; it never listens on Any (`server/drone.cpp:65-72`). **[observed]** Tested for the parts in `tests/tst_droneparams.cpp` (`listenAddress`).
+- A valid address that is not one of the machine makes `listen` fail and drone exit with 1; the reason is only logged with `-d` (`rpc/rpcserver.cpp:47-49`). **[observed]**
+
+Command-line options are `-a <address>`, `-d`, `-h`, `-p <port-number>` and `-v` (`server/params.cpp:48-53`; usage text at `:65`). The default port is set at `server/params.cpp:33`; the client default is `client/portgroup.h:39`. **[observed]** The GUI starts its own drone with `-a 127.0.0.1` (`client/mainwindow.cpp:103`), so that drone ignores `RpcServer/Address`. **[observed]**
+
+## Operations guide
+
+### Listen only on the local machine
+
+Start drone with `-a 127.0.0.1`, or edit `drone.ini` (INI format) and set:
+
+```
+[RpcServer]
+Address=127.0.0.1
+```
+
+Where the file lives (`server/drone_main.cpp:106-118`): if `drone.ini` exists next to `drone.exe` (the folder `bin` of the distribution), drone uses it (portable mode); otherwise it uses `QSettings(IniFormat, UserScope, "Ostinato", "drone")`, which is not the registry. **[observed]** On Windows that is `%APPDATA%\Ostinato\drone.ini` and on Linux `~/.config/Ostinato/drone.ini`. **[documented]** Qt. With `-d`, drone prints the file in use (`server/drone_main.cpp:118`, `qDebug("Settings: ...")`).
+
+`-a 127.0.0.1` does the same without touching `drone.ini`, and wins over it. The drone started by `Ostinato.exe` already does this: the GUI starts it with `-a 127.0.0.1` (`client/mainwindow.cpp:120`), so `RpcServer/Address` does not affect it. Since OST-021 it also starts it with a random token (environment variable `OSTINATO_DRONE_TOKEN`, not the command line), so other users of the machine cannot control it either; `LocalDrone/AutomaticToken=false` in the GUI settings turns that off. **[observed]** `localhost` works in both places and means `127.0.0.1`; another name makes drone refuse to start.
+
+### Other keys of `drone.ini`
+
+| Key | Use | Evidence |
+|---|---|---|
+| `Internal/RxStatsFilter` | BPF filter of the statistics receiver, compiled at start; it replaces the default filter, which depends on the link type of the interface (`DLT_EN10MB` keeps the filter with `vlan`; `DLT_NULL`, Npcap's loopback adapter, gets it without `vlan`) | `server/pcaprxstats.cpp:76-86`, :102; default at `server/pcapfilters.h:35-74`; key at `server/settings.h:51` |
+| `RpcServer/StopTransmitOnLastDisconnect` | `true` stops the transmission of all ports when the last RPC connection closes; off by default (first piece of SEC-006) | `server/drone.cpp:99-107`, :117-128; `rpc/rpcserver.cpp:85-99`; key at `server/settings.h:38-39` |
+| `RateAccuracy` | TX timing mode | `server/portmanager.cpp:231` |
+| `PortList/Include`, `PortList/Exclude` | which interfaces drone uses: shell wildcards, case sensitive, against the name or (Windows) the description of the interface | `server/portmanager.cpp:244-262`, `server/portlistfilter.h:36-72`; keys at `server/settings.h:45-46` |
+
+### Privileges
+
+- **Linux:** drone needs `CAP_NET_RAW` to capture and send, and `CAP_NET_ADMIN` where it changes the interface state (`SIOCSIFFLAGS`, `server/linuxport.cpp:945-971`). The README says so in "Building from source". **[observed]** The capability names are **[documented]** Linux; **[not verified]** by running drone as non-root.
+- **Windows:** Npcap must be installed; it can be installed so that only administrators can use it. **[documented]** Npcap; **[not verified]** here.
+
+### Do not
+
+- Do not expose TCP 7878 to untrusted networks or to the Internet.
+- Do not open `.ossn`, `.ostm`, PCAP or script files from sources you do not trust on a machine that has a drone attached to real networks.
+
+## What this document does not cover
+
+Threat modelling of the target architecture (Plan section 18), signing of releases and the audit log are not part of Phase 1. **[documented]**

@@ -159,7 +159,8 @@ class PortStatsModel : public QAbstractTableModel
 
         QTimer *timer;
 
-        void getDomainIndexes(const QModelIndex &index,
+        // false (outputs untouched) if the column is not a port column
+        bool getDomainIndexes(const QModelIndex &index,
               uint &portGroupIdx, uint &portIdx) const;
         QPixmap statusIcons(int linkState, bool transmit, bool capture) const;
 

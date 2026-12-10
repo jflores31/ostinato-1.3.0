@@ -29,6 +29,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QDebug>
 #include <QRandomGenerator>
 
+#include <limits>
+
+// The proto length fields are uint32, the accessors return quint16: saturate
+// instead of keeping the low 16 bits
+static quint16 saturateToQuint16(quint32 value)
+{
+    return quint16(qMin<quint32>(value, std::numeric_limits<quint16>::max()));
+}
+
 extern ProtocolManager *OstProtocolManager;
 extern quint64 getDeviceMacAddress(int portId, int streamId, int frameIndex);
 extern quint64 getNeighborMacAddress(int portId, int streamId, int frameIndex);
@@ -223,16 +232,21 @@ quint16    StreamBase::frameLen(int streamIndex) const
     switch(lenMode())
     {
         case e_fl_fixed:
-            pktLen = mCore->frame_len();
+            pktLen = saturateToQuint16(mCore->frame_len());
             break;
         case e_fl_inc:
-            pktLen = frameLenMin() + (streamIndex %
-                (frameLenMax() - frameLenMin() + 1));
-            break;
         case e_fl_dec:
-            pktLen = frameLenMax() - (streamIndex %
-                (frameLenMax() - frameLenMin() + 1));
+        {
+            // A minimum above the maximum is one length, the minimum
+            const int range = frameLenMax() - frameLenMin() + 1;
+            if (range <= 0)
+                pktLen = frameLenMin();
+            else if (lenMode() == e_fl_inc)
+                pktLen = frameLenMin() + (streamIndex % range);
+            else
+                pktLen = frameLenMax() - (streamIndex % range);
             break;
+        }
         case e_fl_random:
             //! \todo (MED) This 'random' sequence is same across iterations
         {
@@ -275,7 +289,7 @@ bool StreamBase::setFrameLen(quint16 frameLen)
 
 quint16    StreamBase::frameLenMin() const
 {
-    return mCore->frame_len_min();
+    return saturateToQuint16(mCore->frame_len_min());
 }
 
 bool StreamBase::setFrameLenMin(quint16 frameLenMin)
@@ -286,7 +300,7 @@ bool StreamBase::setFrameLenMin(quint16 frameLenMin)
 
 quint16    StreamBase::frameLenMax() const
 {
-    return mCore->frame_len_max();
+    return saturateToQuint16(mCore->frame_len_max());
 }
 
 bool StreamBase::setFrameLenMax(quint16 frameLenMax)
@@ -304,10 +318,44 @@ quint16 StreamBase::frameLenAvg() const
         avgFrameLen = frameLen();
     else if (lenMode() == e_fl_imix)
         avgFrameLen = (7*64 + 4*594 + 1*1518)/12; // 64,594,1518 in 7:4:1 ratio
+    else if (frameLenMin() > frameLenMax())
+        avgFrameLen = frameLenMin(); // the only length sent
     else
         avgFrameLen = (frameLenMin() + frameLenMax())/2;
 
     return avgFrameLen;
+}
+
+quint16 StreamBase::largestFrameLen() const
+{
+    return largestFrameLen(*mCore);
+}
+
+bool StreamBase::framesCutByDrone() const
+{
+    return framesCutByDrone(*mCore);
+}
+
+quint16 StreamBase::largestFrameLen(const OstProto::StreamCore &core)
+{
+    switch (core.len_mode()) {
+    case OstProto::StreamCore::e_fl_fixed:
+        return saturateToQuint16(core.frame_len());
+    case OstProto::StreamCore::e_fl_inc:
+    case OstProto::StreamCore::e_fl_dec:
+    case OstProto::StreamCore::e_fl_random:
+        return qMax(saturateToQuint16(core.frame_len_min()),
+                    saturateToQuint16(core.frame_len_max()));
+    case OstProto::StreamCore::e_fl_imix:
+        return 1518; // the largest of the pattern of frameLen()
+    default:
+        return 64; // what frameLen() gives for an unknown mode
+    }
+}
+
+bool StreamBase::framesCutByDrone(const OstProto::StreamCore &core)
+{
+    return largestFrameLen(core) - kFcsSize > kMaxDronePktSize;
 }
 
 StreamBase::SendUnit StreamBase::sendUnit() const
@@ -425,6 +473,9 @@ bool StreamBase::setAveragePacketRate(double packetsPerSec)
     switch (sendUnit())
     {
     case e_su_bursts:
+        // With 0 packets per burst no burst rate gives that packet rate
+        if (burstSize() == 0)
+            return false;
         setBurstRate(packetsPerSec/double(burstSize()));
         break;
     case e_su_packets:
@@ -490,8 +541,12 @@ int StreamBase::frameSizeVariableCount() const
         case e_fl_inc:
         case e_fl_dec:
         case e_fl_random:
-            count = qMin(frameLenMax() - frameLenMin() + 1, frameCount());
+        {
+            // A minimum above the maximum counts as one length
+            const int range = qMax(frameLenMax() - frameLenMin() + 1, 1);
+            count = int(qMin(quint64(range), frameCount()));
             break;
+        }
         case e_fl_imix:
             count = 12; // 7:4:1 ratio, so 7+4+1
             break;
@@ -500,13 +555,13 @@ int StreamBase::frameSizeVariableCount() const
             break;
     }
 
-    return count;
+    return qMax(count, 1);
 }
 
 int StreamBase::frameVariableCount() const
 {
     ProtocolListIterator    *iter;
-    quint64 frameCount = 1;
+    int frameCount = 1;
 
     iter = createProtocolListIterator();
     while (iter->hasNext())
@@ -521,11 +576,12 @@ int StreamBase::frameVariableCount() const
         if (count <= 0)
             count = 1;
 
-        frameCount = AbstractProtocol::lcm(frameCount, count);
+        frameCount = AbstractProtocol::lcmCount(frameCount, count);
     }
     delete iter;
 
-    return AbstractProtocol::lcm(frameCount, frameSizeVariableCount());
+    // Saturated: a count above INT_MAX would come out truncated or negative
+    return AbstractProtocol::lcmCount(frameCount, frameSizeVariableCount());
 }
 
 // frameProtocolLength() returns the sum of all the individual protocol sizes
@@ -546,14 +602,14 @@ int StreamBase::frameProtocolLength(int frameIndex) const
     return len;
 }
 
-int StreamBase::frameCount() const
+quint64 StreamBase::frameCount() const
 {
-    int count = 0;
+    quint64 count = 0;
 
     switch (sendUnit())
     {
     case e_su_packets: count = numPackets(); break;
-    case e_su_bursts: count =  numBursts() * burstSize(); break;
+    case e_su_bursts: count = quint64(numBursts()) * burstSize(); break;
     default: Q_ASSERT(false); // unreachable
     }
 
@@ -664,7 +720,7 @@ int StreamBase::protocolFieldReplace(quint32 protocolNumber,
         return findReplace<UInt128>(protocolNumber, fieldIndex,
                 findValue, findMask, replaceValue, replaceMask);
 
-    qWarning("Unknown find/replace type %d", findValue.type());
+    qWarning("Unknown find/replace field size %d bits", fieldBitSize);
     return 0;
 }
 
@@ -757,7 +813,8 @@ bool StreamBase::preflightCheck(QStringList &result) const
     delete iter;
 
     if (isFrameVariable()) {
-        if (frameVariableCount() > frameCount())
+        // frameVariableCount() is always at least 1
+        if (quint64(frameVariableCount()) > frameCount())
         {
             if (frameCount() == 1)
             {

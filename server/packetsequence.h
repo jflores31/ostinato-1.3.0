@@ -22,15 +22,23 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "../common/packet.h"
 #include "../common/sign.h"
+#include "packetlistmemory.h"
 #include "pcapextra.h"
+#include "timestamp.h"
 #include "streamstats.h"
+
+#include <algorithm>
 
 class PacketSequence
 {
 public:
-    PacketSequence(bool trackGuidStats) {
+    // Reserves 'bufferSize' bytes (at most kMaxPacketSequenceBuffer); check
+    // isValid(): the reserve can fail
+    PacketSequence(bool trackGuidStats,
+                   quint64 bufferSize = kMaxPacketSequenceBuffer) {
         trackGuidStats_ = trackGuidStats;
-        sendQueue_ = pcap_sendqueue_alloc(1*1024*1024);
+        sendQueue_ = pcap_sendqueue_alloc(
+                u_int((std::min)(bufferSize, kMaxPacketSequenceBuffer)));
         lastPacket_ = NULL;
         packets_ = 0;
         bytes_ = 0;
@@ -41,9 +49,15 @@ public:
         ttagL4CksumOffset_ = 0;
     }
     ~PacketSequence() {
-        pcap_sendqueue_destroy(sendQueue_);
+        if (sendQueue_)
+            pcap_sendqueue_destroy(sendQueue_);
+    }
+    bool isValid() const {
+        return sendQueue_ != NULL;
     }
     bool hasFreeSpace(int size) {
+        if (!sendQueue_)
+            return false;
         if ((sendQueue_->len + size) <= sendQueue_->maxlen)
             return true;
         else
@@ -54,10 +68,7 @@ public:
         int ret;
         if (lastPacket_)
         {
-            usecDuration_ += (pktHeader->ts.tv_sec
-                                - lastPacket_->ts.tv_sec) * long(1e6);
-            usecDuration_ += (pktHeader->ts.tv_usec
-                                - lastPacket_->ts.tv_usec);
+            usecDuration_ += udiffTimeval(lastPacket_->ts, pktHeader->ts);
         }
         packets_++;
         bytes_ += pktHeader->caplen;
@@ -87,10 +98,10 @@ public:
     struct pcap_pkthdr *lastPacket_;
     long packets_;
     long bytes_;
-    ulong usecDuration_;
+    quint64 usecDuration_;
     int repeatCount_;
     int repeatSize_;
-    long usecDelay_;
+    qint64 usecDelay_;
     quint16 ttagL4CksumOffset_;  // For ttag packets
     StreamStats streamStatsMeta_;
 

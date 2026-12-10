@@ -106,6 +106,9 @@ void PortGroupList::addPortGroup(PortGroup &portGroup)
     connect(&portGroup, SIGNAL(statsChanged(quint32)),
         &mPortStatsModel, SLOT(when_portGroup_stats_update(quint32)));
 
+    connect(&portGroup, &PortGroup::authenticationRequired,
+            this, &PortGroupList::authenticationRequired);
+
     mPortGroups.append(&portGroup);
     portGroup.connectToHost();
 

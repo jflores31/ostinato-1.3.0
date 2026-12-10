@@ -52,19 +52,19 @@ PortConfigDialog::PortConfigDialog(
     // XXX: what if myself_ is empty?
     if (currentUser.isEmpty()) {
         reservedBy_ = kNone;
-        reservedBy->setText("Unreserved");
-        reserveButton->setText("Reserve");
+        reservedBy->setText(tr("Unreserved"));
+        reserveButton->setText(tr("Reserve"));
     }
     else if (currentUser == myself_) {
         reservedBy_ = kSelf;
-        reservedBy->setText("Reserved by: me <i>("+currentUser+")</i>");
-        reserveButton->setText("Reserve (uncheck to unreserve)");
+        reservedBy->setText(tr("Reserved by: me <i>(%1)</i>").arg(currentUser));
+        reserveButton->setText(tr("Reserve (uncheck to unreserve)"));
         reserveButton->setChecked(true);
     }
     else {
         reservedBy_ = kOther;
-        reservedBy->setText("Reserved by: <i>"+currentUser+"</i>");
-        reserveButton->setText("Force reserve");
+        reservedBy->setText(tr("Reserved by: <i>%1</i>").arg(currentUser));
+        reserveButton->setText(tr("Force reserve"));
     }
     qDebug("reservedBy_ = %d", reservedBy_);
 

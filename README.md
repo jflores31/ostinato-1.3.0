@@ -1,8 +1,11 @@
 # Ostinato 1.3.0 for Windows - Qt 6 build
 
+[![Windows](https://github.com/jflores31/ostinato-1.3.0/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/jflores31/ostinato-1.3.0/actions/workflows/windows.yml)
+[![Linux](https://github.com/jflores31/ostinato-1.3.0/actions/workflows/linux.yml/badge.svg?branch=main)](https://github.com/jflores31/ostinato-1.3.0/actions/workflows/linux.yml)
+
 [Ostinato](https://ostinato.org) is a network packet crafter and traffic generator: the GUI (`ostinato.exe`) builds streams of packets, the agent (`drone.exe`) sends and captures them through Npcap.
 
-This repository is **Ostinato 1.3.0 ported to Qt 6.8 LTS, MSVC and CMake**, built natively for **Windows 10/11 x64**, with fixes and new themes - see [What's different](#whats-different-from-ostinato-130). The upstream project is [pstavirs/ostinato](https://github.com/pstavirs/ostinato).
+This repository is **Ostinato 1.3.0 ported to Qt 6.12 LTS, MSVC and CMake**, built natively for **Windows 10/11 x64**, with fixes and new themes - see [What's different](#whats-different-from-ostinato-130). The upstream project is [pstavirs/ostinato](https://github.com/pstavirs/ostinato).
 
 ## Download
 
@@ -28,18 +31,23 @@ Versions are `1.3.0-custom.N`: upstream 1.3.0 plus the N-th build of this reposi
 | `Ostinato.exe` | The GUI. It starts a local drone (`bin\drone.exe`) and connects to it. |
 | `Drone.exe` | The agent alone, in its console, listening on TCP 7878 - to drive this PC from Ostinato on another one. Ctrl+C stops it cleanly. |
 
+- **Security warning:** drone has no encryption, and no authentication unless you set a token (next point). The drone that `Ostinato.exe` starts listens only on `127.0.0.1` (it runs with `-a 127.0.0.1`) and ignores `RpcServer/Address`. `Drone.exe` (or `drone.exe` by hand), to drive this PC from another one, listens on all interfaces by default: anyone who can reach TCP 7878 can send and capture packets from this PC. Limit it with `-a <address>` or with `Address=` under `[RpcServer]` in `drone.ini`; `-a` wins. `StopTransmitOnLastDisconnect=true` under `[RpcServer]` makes drone stop the transmission of all ports when the last RPC connection closes; it is off by default, so a long test keeps running without the GUI. drone reads `bin\drone.ini` next to `drone.exe` if it exists (portable), otherwise `%APPDATA%\Ostinato\drone.ini` (`server/drone_main.cpp:106-118`). `localhost` means `127.0.0.1`; any other text that is not an IP address, another host name included, makes drone refuse to start and say so in the console. Do not expose the port to untrusted networks. Details in [the security model](docs/next/SECURITY_MODEL.md).
 - **Themes:** File → Preferences → Theme. `fluent-dark`, `fluent-light`, `material-dark`, `material-light`, `qds-dark`, `qds-light`, or `default` for the native Windows look. All of them follow the Windows text size (Settings → Accessibility → Text size) and meet WCAG 2.2 AA contrast.
-- **Portable mode:** an empty `bin\ostinato.ini` (and `bin\drone.ini` for drone) keeps the settings next to the program instead of in the registry.
+- **Token (optional):** put `Token=<value>` under `[RpcServer]` in `drone.ini` and drone only accepts the clients that send it; without the key it accepts everyone, as before. Use at least 16 characters; a value with commas goes in double quotes (`Token="a,b..."`), or drone refuses to start and says why. To make a random one, in Windows PowerShell 5.1: `$b = New-Object byte[] 16; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); -join ($b | ForEach-Object { $_.ToString('x2') })`; on Linux: `openssl rand -hex 16`. When drone refuses a client, the GUI asks for the token in a dialog (one at a time if several drones ask) and can remember it for that `host:port` in its settings, in plain text: `ostinato.ini` or the registry, under `RpcTokens`. QSettings writes it as `127.0.0.1%3A7878=<token>` under `[RpcTokens]`. The token is not saved in sessions. **The token travels in clear text and nothing is encrypted**: it keeps out clients that do not know it, nothing more, so do not rely on it across untrusted networks. drone logs never show it. A client of your own (for example python-ostinato) must send it in the `auth_token` field (number 3) of `VersionInfo` in `checkVersion`. **The drone that the GUI starts gets a token by itself:** at each start `Ostinato.exe` makes a random token (64 hexadecimal characters), gives it to its drone through the environment variable `OSTINATO_DRONE_TOKEN` (never on the command line, and drone removes it from its environment as soon as it starts) and sends it itself, so you set nothing and no dialog appears; other users of the same PC can no longer control that drone. It is kept in memory only, never in a file. If `drone.ini` also has `Token=`, that drone accepts both. A client of your own, such as python-ostinato, then needs one of them: to go back to the old behaviour put `AutomaticToken=false` under `[LocalDrone]` in `ostinato.ini` (or, in the registry, the value `AutomaticToken` = `false` under `HKCU\Software\Ostinato\Ostinato\LocalDrone`), or start drone by hand and the GUI with `-c`. Limit: with two GUIs at once only the first starts its drone; the second connects to the drone of the first, does not know its token and asks for it in the dialog. In the port group menu, **Set Port Group Token...** (with "Remember" to keep it in the settings) and **Forget Port Group Token** change or forget the token of the selected port group; neither connects nor disconnects: the token is used from the next connection.
+- **Choosing the interfaces (`PortList`):** `Include=` and/or `Exclude=` under `[PortList]` in `drone.ini` limit the interfaces drone uses. They are shell wildcards (`*`, `?`) that are case sensitive and match the whole name; on Windows against the interface name (`\Device\NPF_{...}`) or its description (the connection name, as the GUI shows it), on Linux against the name. An empty `Include=` accepts every interface; an interface that matches an `Exclude=` pattern is left out. For Npcap's loopback adapter use `Include=Adapter for loopback traffic capture` or `Include=*NPF_Loopback`. On that adapter drone sends packet by packet (Npcap refuses send queues there) and its stream statistics get their filter. No capture of drone holds drone's own RPC port (`not (tcp port <port>)`, 7878 unless `-p` changes it), so test traffic that uses that TCP port does not show in a capture either.
+- **Packet list memory (`PacketList/MaxMemory`):** drone builds the packet list of each port in memory. `MaxMemory=` under `[PacketList]` in `drone.ini` is the most it reserves for one port, in MiB (a whole number). Without it the limit is half of the physical memory of the PC; `MaxMemory=0` removes the limit. The limit is per port, not for all of them together. When a list would pass it, drone stops building, empties the list of that port and answers Apply and Start with an error that the GUI writes in Logs: "Error building packet buffers - more than N MiB needed, the packet list memory limit (PacketList/MaxMemory in drone.ini)". The port then sends nothing until the streams are changed or the limit is raised. A value that is not a whole number is ignored and the default is used; drone says so in its log when it runs with `-d`.
+- **Portable mode:** an empty `bin\ostinato.ini` keeps the GUI settings next to the program instead of in the registry. drone never uses the registry: with `bin\drone.ini` it keeps its settings there, without it in an INI file at `%APPDATA%\Ostinato\drone.ini`.
+- **Unresponsive drone:** if drone goes 30 s without answering a call (not one byte in either direction), the GUI closes the connection, says so in the log and reconnects. Change the time with `CallTimeout=<ms>` under `[RpcClient]` in `ostinato.ini` (or `HKCU\Software\Ostinato\Ostinato\RpcClient` in the registry); 0 turns it off. With drone running with `-d` (debug log), large operations such as applying a session of 10,000 streams can take longer than 30 s: to debug, raise `CallTimeout` or set it to 0.
 - Session (`.ossn`) and stream (`.ostm`) files of earlier Ostinato versions open unchanged.
 - Executables are not signed: SmartScreen or an antivirus heuristic may warn the first time.
 
 ## What's different from Ostinato 1.3.0
 
-- **Qt 6.8.3 LTS** with no Qt 5 compatibility module, **MSVC** and **CMake** with presets, instead of Qt 5 / MinGW / qmake. User scripts run on QJSEngine (QtScript no longer exists); protobuf stays at 3.21.12.
+- **Qt 6.12.1 LTS** with no Qt 5 compatibility module, **MSVC** and **CMake** with presets, instead of Qt 5 / MinGW / qmake. User scripts run on QJSEngine (QtScript no longer exists); protobuf stays at 3.21.12.
 - **Themes:** new fluent-dark and fluent-light; the upstream material and qds themes on the Fusion style with fixes - contrast, font sizes, hover and focus feedback, dock tabs, the stream dialog's protocol pages. The Inter 4.1 font ships with the program.
 - **Fixes:** MAC address input (any separator, never drops digits); port status icons; dock layout and View → Restore Defaults; dialogs no longer hidden by the splash screen; drone start errors reported once, with an Npcap hint; session paths with any Unicode character; signal connections and statistics filters that Qt 6 broke.
 - **Windows distribution:** `Ostinato.exe`/`Drone.exe` launchers, Qt and MSVC runtime DLLs next to the executables.
-- **Tests:** 13 Qt Test executables run by CTest.
+- **Tests:** 18 Qt Test executables run by CTest, locally and in GitHub Actions on Windows and Linux.
 
 The full list, with how each change was checked, is in [the migration plan](docs/superpowers/plans/2026-11-20-ostinato-qt6-msvc.md).
 
@@ -48,12 +56,14 @@ The full list, with how each change was checked, is in [the migration plan](docs
 | Tool | Version |
 |---|---|
 | Visual Studio Build Tools (MSVC, CMake, Ninja, vcpkg) | 2026 (MSVC 14.51) |
-| Qt, kit `msvc2022_64` | 6.8.3 |
+| Qt, kit `msvc2022_64` | 6.12.1 |
 | protobuf | 3.21.12, built by vcpkg from `vcpkg.json` |
 | Npcap SDK | 1.17 |
 | Python | 3.x, only to package a release |
 
-`CMakePresets.json` expects Qt in `C:\Qt\6.8.3\msvc2022_64` and the Npcap SDK in `D:\SDK\npcap-sdk`; on another machine, override them in a `CMakeUserPresets.json` (ignored by git). Then, from a Visual Studio x64 developer PowerShell:
+Qt 6.12.1 was installed by hand, because aqtinstall 3.3.0 cannot read the Qt repository format from 6.11 on: the archives of the base package `qt.qt6.6121.win64_msvc2022_64` (qtbase, qtsvg, qtdeclarative, qttools, qttranslations, qtdoc, opengl32sw) come from download.qt.io, with their SHA-1 checked against the `.sha1` files served next to them, and are extracted as the `Extract` operations of the package's `Updates.xml` say. The online installer or any other install of the same kit works too.
+
+`CMakePresets.json` expects Qt in `C:\Qt\6.12.1\msvc2022_64` and the Npcap SDK in `D:\SDK\npcap-sdk`; on another machine, override them in a `CMakeUserPresets.json` (ignored by git). Then, from a Visual Studio x64 developer PowerShell:
 
 ```powershell
 & 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\Tools\Launch-VsDevShell.ps1' -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
@@ -63,7 +73,9 @@ ctest --preset msvc-release               # unit tests
 cmake --install out/build/msvc-release    # distribution in out/ostinato-windows
 ```
 
-`msvc-debug` is the Debug equivalent. Everything generated goes to `out/`. To run from the build tree (`out/build/msvc-release`), put `C:\Qt\6.8.3\msvc2022_64\bin` in `PATH`.
+`msvc-debug` is the Debug equivalent. Everything generated goes to `out/`. To run from the build tree (`out/build/msvc-release`), put `C:\Qt\6.12.1\msvc2022_64\bin` in `PATH`.
+
+**Linux** (Ubuntu 24.04, also in WSL): the presets `linux-release` (GCC 13), `linux-clang-release` (Clang 18) and `linux-asan` (GCC with AddressSanitizer and UBSan) build and test the same code, with `cmake --preset linux-release`, `cmake --build --preset linux-release` and `ctest --preset linux-release`. Qt 6.12.1 comes from `bash .github/scripts/install-qt-linux.sh "$HOME/Qt"`, and the packages are listed in `CLAUDE.md`. There is no Linux package yet: the build is for development and CI. Running drone on Linux needs root or the `CAP_NET_RAW` and `CAP_NET_ADMIN` capabilities, see [the security model](docs/next/SECURITY_MODEL.md).
 
 The distribution:
 
@@ -77,20 +89,20 @@ bin/                       ostinato.exe, drone.exe, Qt and MSVC runtime DLLs, Qt
 
 ## Releasing
 
-1. `ctest` green and the change committed and pushed. Install a clean distribution: `cmake --install` never deletes files, so first remove `out\ostinato-windows` - after saving anything of your own you keep there.
+1. `ctest` green and the change committed and pushed. Install a clean distribution into a new folder (`cmake --install` never deletes files, and `out\ostinato-windows` may hold files of your own, so leave it alone): `cmake --install out/build/msvc-release --prefix out/release-dist/1.3.0-custom.2`.
 2. Package it, with the next version number:
 
    ```powershell
-   python packaging/make_release.py out/ostinato-windows 1.3.0-custom.2 (git rev-parse HEAD) out/release
+   python packaging/make_release.py out/release-dist/1.3.0-custom.2 1.3.0-custom.2 (git rev-parse HEAD) out/release --qt-prefix C:/Qt/6.12.1/msvc2022_64 --vcpkg-installed vcpkg_installed/x64-windows-static-md
    ```
 
-   It writes the zip, the `.nupkg` and `SHA256SUMS`, leaving out `bin\streams\`, `*.ini` and `*.log`.
+   It writes the zip, the `.nupkg`, the SPDX 2.3 SBOM (`ostinato-<version>-windows-x64.spdx.json`, made by `packaging/make_sbom.py`) and `SHA256SUMS` of the three, leaving out `bin\streams\`, `*.ini` and `*.log`. `--qt-prefix` is the Qt kit (its `sbom` folder is read) and `--vcpkg-installed` the vcpkg folder of the target triplet.
 3. Tag it and publish the release:
 
    ```powershell
    git tag -a v1.3.0-custom.2 -m "Ostinato 1.3.0-custom.2"
    git push origin v1.3.0-custom.2
-   gh release create v1.3.0-custom.2 out/release/ostinato-1.3.0-custom.2-windows-x64.zip out/release/SHA256SUMS --verify-tag --title "Ostinato 1.3.0-custom.2 (Windows x64, Qt 6)" --notes-file notes.md
+   gh release create v1.3.0-custom.2 out/release/ostinato-1.3.0-custom.2-windows-x64.zip out/release/ostinato-1.3.0-custom.2-windows-x64.spdx.json out/release/SHA256SUMS --verify-tag --title "Ostinato 1.3.0-custom.2 (Windows x64, Qt 6)" --notes-file notes.md
    ```
 
 4. Publish the package. The GitHub CLI token needs `write:packages` once (`gh auth refresh -h github.com -s write:packages`); then, from Git Bash, so that the token goes through stdin and not on the command line:
@@ -103,7 +115,7 @@ bin/                       ostinato.exe, drone.exe, Qt and MSVC runtime DLLs, Qt
 
 ## License
 
-Ostinato is free software under the GNU General Public License v3 or later ([COPYING](COPYING)); Copyright (C) 2010-2024 Srivats P. A release's source code is its tag. Bundled components: Qt 6 (LGPLv3, dynamically linked), the Inter font (SIL Open Font License, `bin/fonts/OFL.txt`) and the Microsoft Visual C++ runtime (redistributable). Npcap is not included.
+Ostinato is free software under the GNU General Public License v3 or later ([COPYING](COPYING)); Copyright (C) 2010-2024 Srivats P. A release's source code is its tag. Bundled components: Qt 6 (LGPLv3, dynamically linked), the Inter font (SIL Open Font License, `bin/fonts/OFL.txt`) and the Microsoft Visual C++ runtime (redistributable). Npcap is not included. Each release carries an SBOM in SPDX 2.3 format (`*.spdx.json`), and [docs/next/DEPENDENCIES.md](docs/next/DEPENDENCIES.md) lists the components and their license gaps.
 
 ## Upstream author's note
 

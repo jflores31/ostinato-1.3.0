@@ -39,7 +39,7 @@ public:
 
 private:
     AbstractPort::Accuracy rateAccuracy();
-    bool filterAcceptsPort(const char *name);
+    bool filterAcceptsPort(const char *name, const char *description);
 
 private:
     pcap_if_t* GetPortList();

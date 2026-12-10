@@ -36,7 +36,7 @@ protected:
         if (!model()->hasChildren())  {
             QPainter painter(viewport());
             style()->drawItemText(&painter, viewport()->rect(),
-                    layoutDirection() | Qt::AlignCenter, palette(),
+                    Qt::AlignCenter, palette(),
                     true, whatsThis(), QPalette::WindowText);
         }
         else

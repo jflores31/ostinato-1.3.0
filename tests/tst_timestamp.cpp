@@ -1,0 +1,229 @@
+/*
+This file is part of "Ostinato"
+
+This is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <http://www.gnu.org/licenses/>
+*/
+
+// Time differences used by drone's TX loop (server/timestamp.h): 64-bit
+// durations (a 2200 s transmission reports 2200 s), no division by zero, no
+// absurd value when end is before start, long inter-packet delays split in
+// chunks that fit an unsigned long. Also the 2 s+ latency of StreamTiming.
+#include "streamtiming.h"
+#include "timestamp.h"
+
+#include <QtTest>
+
+class TestTimestamp : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void windowsLongDurations_data();
+    void windowsLongDurations();
+    void windowsEndBeforeStartIsZero();
+    void windowsZeroFrequencyIsZero();
+    void linuxDurations();
+    void timevalDiff_data();
+    void timevalDiff();
+    void udelayChunked_data();
+    void udelayChunked();
+    void delayAbove2147s();
+    void streamTimingLatencyAbove2s();
+};
+
+namespace {
+
+QList<unsigned long> gDelays;
+
+void recordDelay(unsigned long usecs)
+{
+    gDelays.append(usecs);
+}
+
+} // namespace
+
+void TestTimestamp::windowsLongDurations_data()
+{
+#ifdef Q_OS_WIN32
+    QTest::addColumn<quint64>("freq");
+    QTest::addColumn<qint64>("ticks");
+    QTest::addColumn<qint64>("expected");
+
+    QTest::newRow("1s@10MHz") << quint64(10000000) << qint64(10000000)
+        << qint64(1000000);
+    QTest::newRow("2200s@10MHz") << quint64(10000000) << qint64(22000000000LL)
+        << qint64(2200000000LL);
+    QTest::newRow("30days@10MHz") << quint64(10000000)
+        << qint64(25920000000000LL) << qint64(2592000000000LL);
+    QTest::newRow("5000s+1000ticks@3579545Hz") << quint64(3579545)
+        << qint64(3579545LL*5000 + 1000) << qint64(5000000279LL);
+#endif
+}
+
+void TestTimestamp::windowsLongDurations()
+{
+#ifdef Q_OS_WIN32
+    QFETCH(quint64, freq);
+    QFETCH(qint64, ticks);
+    QFETCH(qint64, expected);
+
+    gTicksFreq = freq;
+    TimeStamp start, end;
+    start.QuadPart = 1000000007;
+    end.QuadPart = start.QuadPart + ticks;
+
+    qint64 diff = udiffTimeStamp(&start, &end);
+    QCOMPARE(diff, expected);
+#else
+    QSKIP("Windows only");
+#endif
+}
+
+void TestTimestamp::windowsEndBeforeStartIsZero()
+{
+#ifdef Q_OS_WIN32
+    gTicksFreq = 10000000;
+    TimeStamp start, end;
+    start.QuadPart = 5000000;
+    end.QuadPart = 4000000;
+
+    qint64 diff = udiffTimeStamp(&start, &end);
+    QCOMPARE(diff, qint64(0));
+#else
+    QSKIP("Windows only");
+#endif
+}
+
+void TestTimestamp::windowsZeroFrequencyIsZero()
+{
+#ifdef Q_OS_WIN32
+    gTicksFreq = 0;
+    TimeStamp start, end;
+    start.QuadPart = 1000;
+    end.QuadPart = 1100;
+
+    qint64 diff = udiffTimeStamp(&start, &end);
+    QCOMPARE(diff, qint64(0));
+#else
+    QSKIP("Windows only");
+#endif
+}
+
+void TestTimestamp::linuxDurations()
+{
+#ifdef Q_OS_LINUX
+    TimeStamp a, b;
+    a.tv_sec = 10; a.tv_usec = 0;
+    b.tv_sec = 9; b.tv_usec = 500000;
+    QCOMPARE(udiffTimeStamp(&a, &b), qint64(0));
+
+    a.tv_sec = 0; a.tv_usec = 0;
+    b.tv_sec = 5000; b.tv_usec = 0;
+    QCOMPARE(udiffTimeStamp(&a, &b), qint64(5000000000LL));
+#else
+    QSKIP("Linux only");
+#endif
+}
+
+void TestTimestamp::timevalDiff_data()
+{
+    QTest::addColumn<long>("startSec");
+    QTest::addColumn<long>("startUsec");
+    QTest::addColumn<long>("endSec");
+    QTest::addColumn<long>("endUsec");
+    QTest::addColumn<qint64>("expected");
+
+    QTest::newRow("5000s") << 0L << 0L << 5000L << 0L << qint64(5000000000LL);
+    QTest::newRow("borrow") << 100L << 900000L << 101L << 100000L
+        << qint64(200000);
+    QTest::newRow("backwards") << 200L << 0L << 100L << 0L
+        << qint64(-100000000LL);
+    QTest::newRow("maxLongSec") << 0L << 0L << 2147483647L << 999999L
+        << qint64(2147483647999999LL);
+}
+
+void TestTimestamp::timevalDiff()
+{
+    QFETCH(long, startSec);
+    QFETCH(long, startUsec);
+    QFETCH(long, endSec);
+    QFETCH(long, endUsec);
+    QFETCH(qint64, expected);
+
+    struct timeval start, end;
+    start.tv_sec = startSec; start.tv_usec = startUsec;
+    end.tv_sec = endSec; end.tv_usec = endUsec;
+
+    QCOMPARE(udiffTimeval(start, end), expected);
+}
+
+void TestTimestamp::udelayChunked_data()
+{
+    QTest::addColumn<qint64>("usecs");
+    QTest::addColumn<QList<unsigned long>>("expected");
+
+    QTest::newRow("zero") << qint64(0) << QList<unsigned long>();
+    QTest::newRow("negative") << qint64(-5) << QList<unsigned long>();
+    QTest::newRow("1000") << qint64(1000) << QList<unsigned long>{1000};
+    QTest::newRow("maxChunk") << qint64(0x7fffffff)
+        << QList<unsigned long>{2147483647UL};
+    QTest::newRow("maxChunk+1") << qint64(0x80000000LL)
+        << QList<unsigned long>{2147483647UL, 1UL};
+    QTest::newRow("5000000000") << qint64(5000000000LL)
+        << QList<unsigned long>{2147483647UL, 2147483647UL, 705032706UL};
+}
+
+void TestTimestamp::udelayChunked()
+{
+    QFETCH(qint64, usecs);
+    QFETCH(QList<unsigned long>, expected);
+
+    gDelays.clear();
+    ::udelayChunked(recordDelay, usecs);
+    QCOMPARE(gDelays, expected);
+}
+
+// Regression: a delay above 2147 s (2^31 usecs) does not overflow, even where
+// a long is 32 bits
+void TestTimestamp::delayAbove2147s()
+{
+    QCOMPARE(usecFromSecNsec(3000, 500000000), qint64(3000500000LL));
+    QCOMPARE(usecFromSecNsec(0, 999), qint64(0));
+
+    struct timeval tv;
+    tv.tv_sec = 3000;
+    tv.tv_usec = 250;
+    QCOMPARE(usecFromTimeval(tv), qint64(3000000250LL));
+}
+
+// Regression: latencies above 2 s do not overflow (time_t is 64 bits)
+void TestTimestamp::streamTimingLatencyAbove2s()
+{
+    StreamTiming *st = StreamTiming::instance();
+    st->clear(1);
+
+    struct timespec tx0 = {100, 500000000}, rx0 = {104, 250000000};
+    struct timespec tx1 = {200, 0}, rx1 = {201, 0};
+    QVERIFY(st->recordTxTime(1, 5, 0, tx0));
+    QVERIFY(st->recordRxTime(1, 5, 0, rx0));
+    QVERIFY(st->recordTxTime(1, 5, 1, tx1));
+    QVERIFY(st->recordRxTime(1, 5, 1, rx1));
+
+    StreamTiming::Stats s = st->stats(1, 5);
+    QCOMPARE(s.latency, quint64(2375000000ULL));
+    QCOMPARE(s.jitter, quint64(2750000000ULL));
+}
+
+QTEST_GUILESS_MAIN(TestTimestamp)
+#include "tst_timestamp.moc"

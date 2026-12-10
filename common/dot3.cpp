@@ -187,7 +187,7 @@ bool Dot3Protocol::setFieldData(int index, const QVariant &value,
 
 int Dot3Protocol::protocolFrameVariableCount() const
 {
-    return AbstractProtocol::lcm(
+    return AbstractProtocol::lcmCount(
                 AbstractProtocol::protocolFrameVariableCount(),
                 protocolFramePayloadVariableCount());
 }

@@ -31,7 +31,7 @@
 QLineEdit:enabled[inputMask = &quot;HH HH; &quot;],
 QLineEdit:enabled[inputMask = &quot;HH HH HH; &quot;],
 QLineEdit:enabled[inputMask = &quot;HH HH HH HH; &quot;],
-QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-color: #ccccff  }
+QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-color: #ccccff; color: #000000; }
 </string>
   </property>
   <property name="modal">
@@ -88,6 +88,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
          <layout class="QGridLayout">
           <item row="0" column="0">
            <widget class="QComboBox" name="cmbPktLenMode">
+            <property name="accessibleName">
+             <string>Frame length mode</string>
+            </property>
             <item>
              <property name="text">
               <string>Fixed</string>
@@ -120,10 +123,16 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
             <property name="text">
              <string>Min</string>
             </property>
+            <property name="buddy">
+             <cstring>lePktLenMin</cstring>
+            </property>
            </widget>
           </item>
           <item row="0" column="2">
            <widget class="QLineEdit" name="lePktLenMin">
+            <property name="accessibleName">
+             <string>Min frame length</string>
+            </property>
             <property name="enabled">
              <bool>false</bool>
             </property>
@@ -134,6 +143,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
           </item>
           <item row="1" column="0">
            <widget class="QLineEdit" name="lePktLen">
+            <property name="accessibleName">
+             <string>Frame length</string>
+            </property>
             <property name="alignment">
              <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
             </property>
@@ -144,15 +156,31 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
             <property name="text">
              <string>Max</string>
             </property>
+            <property name="buddy">
+             <cstring>lePktLenMax</cstring>
+            </property>
            </widget>
           </item>
           <item row="1" column="2">
            <widget class="QLineEdit" name="lePktLenMax">
+            <property name="accessibleName">
+             <string>Max frame length</string>
+            </property>
             <property name="enabled">
              <bool>false</bool>
             </property>
             <property name="alignment">
              <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="0" colspan="3">
+           <widget class="QLabel" name="lblPktLenError">
+            <property name="text">
+             <string/>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
             </property>
            </widget>
           </item>
@@ -185,6 +213,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
              <layout class="QVBoxLayout">
               <item>
                <widget class="QRadioButton" name="rbL1None">
+                <property name="accessibleName">
+                 <string>L1: None</string>
+                </property>
                 <property name="text">
                  <string>None</string>
                 </property>
@@ -205,6 +236,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
               </item>
               <item>
                <widget class="QRadioButton" name="rbL1Other">
+                <property name="accessibleName">
+                 <string>L1: Other</string>
+                </property>
                 <property name="enabled">
                  <bool>false</bool>
                 </property>
@@ -227,6 +261,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
              <layout class="QVBoxLayout">
               <item>
                <widget class="QRadioButton" name="rbFtNone">
+                <property name="accessibleName">
+                 <string>L2: None</string>
+                </property>
                 <property name="text">
                  <string>None</string>
                 </property>
@@ -271,6 +308,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
               </item>
               <item>
                <widget class="QRadioButton" name="rbFtOther">
+                <property name="accessibleName">
+                 <string>L2: Other</string>
+                </property>
                 <property name="enabled">
                  <bool>false</bool>
                 </property>
@@ -293,6 +333,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
              <layout class="QGridLayout">
               <item row="0" column="0">
                <widget class="QRadioButton" name="rbL3None">
+                <property name="accessibleName">
+                 <string>L3: None</string>
+                </property>
                 <property name="text">
                  <string>None</string>
                 </property>
@@ -388,6 +431,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
               </item>
               <item row="2" column="2">
                <widget class="QRadioButton" name="rbL3Other">
+                <property name="accessibleName">
+                 <string>L3: Other</string>
+                </property>
                 <property name="enabled">
                  <bool>false</bool>
                 </property>
@@ -416,6 +462,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
              <layout class="QVBoxLayout">
               <item>
                <widget class="QRadioButton" name="rbVlanNone">
+                <property name="accessibleName">
+                 <string>VLAN: None</string>
+                </property>
                 <property name="text">
                  <string>Untagged</string>
                 </property>
@@ -452,6 +501,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
              <layout class="QGridLayout">
               <item row="0" column="0">
                <widget class="QRadioButton" name="rbL4None">
+                <property name="accessibleName">
+                 <string>L4: None</string>
+                </property>
                 <property name="text">
                  <string>None</string>
                 </property>
@@ -502,6 +554,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
               </item>
               <item row="1" column="2">
                <widget class="QRadioButton" name="rbL4Other">
+                <property name="accessibleName">
+                 <string>L4: Other</string>
+                </property>
                 <property name="enabled">
                  <bool>false</bool>
                 </property>
@@ -534,6 +589,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
              <layout class="QHBoxLayout" >
               <item>
                <widget class="QRadioButton" name="rbL5None" >
+                <property name="accessibleName" >
+                 <string>L5: None</string>
+                </property>
                 <property name="text" >
                  <string>None</string>
                 </property>
@@ -554,6 +612,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
               </item>
               <item>
                <widget class="QRadioButton" name="rbL5Other" >
+                <property name="accessibleName" >
+                 <string>L5: Other</string>
+                </property>
                 <property name="enabled" >
                  <bool>false</bool>
                 </property>
@@ -576,6 +637,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
              <layout class="QVBoxLayout">
               <item>
                <widget class="QRadioButton" name="rbPayloadNone">
+                <property name="accessibleName">
+                 <string>Payload: None</string>
+                </property>
                 <property name="text">
                  <string>None</string>
                 </property>
@@ -603,6 +667,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
               </item>
               <item>
                <widget class="QRadioButton" name="rbPayloadOther">
+                <property name="accessibleName">
+                 <string>Payload: Other</string>
+                </property>
                 <property name="enabled">
                  <bool>false</bool>
                 </property>
@@ -625,6 +692,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
              <layout class="QVBoxLayout" >
               <item>
                <widget class="QRadioButton" name="rbSpecialNone" >
+                <property name="accessibleName" >
+                 <string>Special: None</string>
+                </property>
                 <property name="text" >
                  <string>None</string>
                 </property>
@@ -654,6 +724,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
              <layout class="QVBoxLayout" >
               <item>
                <widget class="QRadioButton" name="rbTrailerNone" >
+                <property name="accessibleName" >
+                 <string>Trailer: None</string>
+                </property>
                 <property name="text" >
                  <string>None</string>
                 </property>
@@ -664,6 +737,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
               </item>
               <item>
                <widget class="QRadioButton" name="rbTrailerOther" >
+                <property name="accessibleName" >
+                 <string>Trailer: Other</string>
+                </property>
                 <property name="enabled" >
                  <bool>false</bool>
                 </property>
@@ -978,6 +1054,16 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
             </property>
            </widget>
           </item>
+          <item>
+           <widget class="QLabel" name="lblCountError">
+            <property name="text">
+             <string/>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>
@@ -1005,6 +1091,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
           </item>
           <item>
            <widget class="QLineEdit" name="lePacketsPerSec">
+            <property name="accessibleName">
+             <string>Packets/Sec</string>
+            </property>
             <property name="alignment">
              <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
             </property>
@@ -1022,6 +1111,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
           </item>
           <item>
            <widget class="QLineEdit" name="leBurstsPerSec">
+            <property name="accessibleName">
+             <string>Bursts/Sec</string>
+            </property>
             <property name="enabled">
              <bool>false</bool>
             </property>
@@ -1039,11 +1131,24 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
           </item>
           <item>
            <widget class="QLineEdit" name="leBitsPerSec">
+            <property name="accessibleName">
+             <string>Bits/Sec</string>
+            </property>
             <property name="enabled">
              <bool>false</bool>
             </property>
             <property name="alignment">
              <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="lblRateError">
+            <property name="text">
+             <string/>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
             </property>
            </widget>
           </item>
@@ -1246,6 +1351,12 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
           <enum>Qt::Vertical</enum>
          </property>
          <widget class="QTreeView" name="tvPacketTree">
+          <property name="accessibleName">
+           <string>Packet fields</string>
+          </property>
+          <property name="accessibleDescription">
+           <string>Protocol fields of the packet. Selecting one highlights its bytes in the hex dump below.</string>
+          </property>
           <property name="selectionBehavior">
            <enum>QAbstractItemView::SelectItems</enum>
           </property>
@@ -1256,7 +1367,14 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
            <bool>true</bool>
           </property>
          </widget>
-         <widget class="DumpView" name="vwPacketDump" native="true"/>
+         <widget class="DumpView" name="vwPacketDump" native="true">
+          <property name="accessibleName">
+           <string>Packet hex dump</string>
+          </property>
+          <property name="accessibleDescription">
+           <string>Bytes of the packet in hexadecimal and ASCII. The tree above lists the same fields.</string>
+          </property>
+         </widget>
         </widget>
        </item>
       </layout>

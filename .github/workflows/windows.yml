@@ -1,0 +1,111 @@
+# Windows CI: configure, build (Release) and run the unit tests with CTest.
+# Qt and the Npcap SDK are downloaded by .github/scripts with pinned SHA-256
+# hashes; Qt and the vcpkg binaries are cached. No secrets are used.
+# vcpkg is the one bundled with Visual Studio, as locally (Enter-VsDevShell sets VCPKG_ROOT).
+name: Windows
+
+on:
+  push:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set environment
+        run: |
+          $temp = $env:RUNNER_TEMP
+          $tempSlash = $temp -replace '\\', '/'
+          Add-Content -Path $env:GITHUB_ENV -Value "QT_ROOT_DIR=$tempSlash/Qt/6.12.1/msvc2022_64"
+          Add-Content -Path $env:GITHUB_ENV -Value "NPCAP_SDK_DIR=$tempSlash/npcap-sdk"
+          Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_BINARY_SOURCES=clear;files,$temp\vcpkg-bincache,readwrite"
+          New-Item -ItemType Directory -Force -Path "$temp\vcpkg-bincache" | Out-Null
+
+      - name: Restore Qt cache
+        id: restore-qt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: qt-6.12.1-msvc2022_64-${{ hashFiles('.github/scripts/install-qt.ps1') }}
+
+      - name: Install Qt
+        if: steps.restore-qt.outputs.cache-hit != 'true'
+        run: .github/scripts/install-qt.ps1 -Root "$env:RUNNER_TEMP\Qt"
+
+      - name: Save Qt cache
+        if: steps.restore-qt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: ${{ steps.restore-qt.outputs.cache-primary-key }}
+
+      - name: Install Npcap SDK
+        run: .github/scripts/install-npcap-sdk.ps1 -Destination $env:NPCAP_SDK_DIR
+
+      - name: Restore vcpkg binary cache
+        id: restore-vcpkg
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          key: vcpkg-x64-windows-static-md-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+          restore-keys: vcpkg-x64-windows-static-md-
+
+      - name: Configure
+        run: |
+          . .github/scripts/enter-vsdevshell.ps1
+          cmake --preset ci-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Save vcpkg binary cache
+        if: steps.restore-vcpkg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          key: ${{ steps.restore-vcpkg.outputs.cache-primary-key }}
+
+      - name: Build
+        run: |
+          . .github/scripts/enter-vsdevshell.ps1
+          cmake --build --preset ci-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test
+        run: |
+          ctest --preset ci-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-logs
+          path: |
+            out/build/ci-windows/Testing/Temporary/LastTest.log
+            out/build/ci-windows/vcpkg-manifest-install.log
+            vcpkg_installed/vcpkg/blds/**/*.log
+          if-no-files-found: ignore
+          retention-days: 7

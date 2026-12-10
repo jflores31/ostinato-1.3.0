@@ -1,4 +1,4 @@
-# Ostinato GUI client (mirrors client/ostinato.pro).
+# Ostinato GUI client.
 # All headers are added so AUTOMOC also sees Q_OBJECT classes that have no
 # .cpp of their own (portstatsproxymodel.h, streamstatsfiltermodel.h, ...).
 file(GLOB OSTINATO_HEADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.h)
@@ -34,7 +34,9 @@ qt_add_executable(ostinato WIN32
     logsmodel.cpp
     logswindow.cpp
     fieldedit.cpp
+    fieldfeedback.cpp
     findreplace.cpp
+    framelenfeedback.cpp
     main.cpp
     mainwindow.cpp
     mandatoryfieldsgroup.cpp
@@ -58,12 +60,16 @@ qt_add_executable(ostinato WIN32
     streammodel.cpp
     streamstatsmodel.cpp
     streamstatswindow.cpp
+    tokendialog.cpp
+    tokenpromptqueue.cpp
     streamswidget.cpp
     thememanager.cpp
     variablefieldswidget.cpp
     ostinato.qrc
-    ostinato.rc
 )
+if(WIN32)
+    target_sources(ostinato PRIVATE ostinato.rc)
+endif()
 set_target_properties(ostinato PROPERTIES AUTORCC ON)
 
 # modeltest.h is always included; the checker is only instantiated in Debug

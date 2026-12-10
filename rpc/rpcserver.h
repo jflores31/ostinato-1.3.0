@@ -43,15 +43,25 @@ public:
     bool registerService(::google::protobuf::Service *service,
         QHostAddress address, quint16 tcpPortNum);
 
+    //! Connections open now
+    int connectionCount() const { return connections_; }
+
 signals:
     void closed();
     void notifyClients(int notifType, SharedProtobufMessage notifData);
 
+    //! Emitted when the count of open connections drops to 0
+    void lastClientDisconnected();
+
 protected:
     void incomingConnection(qintptr socketDescriptor);
 
+private slots:
+    void onConnectionClosed();
+
 private:
     ::google::protobuf::Service *service;
+    int connections_ = 0;
 };
 
 #endif

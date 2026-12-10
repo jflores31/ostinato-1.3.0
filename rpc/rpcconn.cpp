@@ -22,6 +22,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pbqtio.h"
 #include "pbrpccommon.h"
 #include "pbrpccontroller.h"
+#include "rpcblob.h"
+#include "rpcmsglimit.h"
+#include "rpctoken.h"
 
 #include <google/protobuf/message.h>
 #include <google/protobuf/descriptor.h>
@@ -80,6 +83,10 @@ void RpcConnection::start()
     clientSock = new QTcpSocket;
     if (!clientSock->setSocketDescriptor(socketDescriptor)) {
         qWarning("Unable to initialize TCP socket for incoming connection");
+        // Close like any other connection so that the thread ends and the
+        // server's connection count drops
+        deleteLater();
+        emit closed();
         return;
     }
     qDebug("clientSock Thread = %p", clientSock->thread());
@@ -122,6 +129,17 @@ void RpcConnection::sendRpcReply(
     char msgBuf[PB_HDR_SIZE];
     char* const msg = &msgBuf[0];
     int len;
+    qint64 blobLen;
+
+    // The length of a blob is declared in 32 bits: a larger one fails the call
+    // (an error reply) instead of being sent truncated
+    // The size is read once: the same value is checked, declared and copied
+    blob = controller->binaryBlob();
+    blobLen = blob ? blob->size() : 0;
+    if (blob && !controller->Failed() && !rpcBlobLengthAcceptable(blobLen))
+        controller->SetFailed(QString("Binary blob too large to send "
+                    "(%1 bytes; limit %2 bytes)")
+                .arg(blobLen).arg(kMaxRpcBlobLen));
 
     if (controller->Failed())
     {
@@ -136,24 +154,21 @@ void RpcConnection::sendRpcReply(
         goto _exit;
     }
 
-    blob = controller->binaryBlob();
     if (blob)
     {
-        len = blob->size();
-        qDebug("is binary blob of len %d", len);
+        qDebug("is binary blob of len %lld", qlonglong(blobLen));
 
-        writeHeader(msg, PB_MSG_TYPE_BINBLOB, pendingMethodId, len);
+        writeHeader(msg, PB_MSG_TYPE_BINBLOB, pendingMethodId, quint32(blobLen));
         clientSock->write(msg, PB_HDR_SIZE);
 
-        blob->seek(0);
-        while (!blob->atEnd())
-        {    
-            int l;
-
-            len = blob->read(msg, sizeof(msgBuf));
-            l = clientSock->write(msg, len);
-            Q_ASSERT(l == len);
-            Q_UNUSED(l);
+        // Exactly the declared length; if that cannot be sent the frame is
+        // broken, so the connection is closed rather than left misaligned
+        const qint64 sent = rpcCopyBlobBody(blob, clientSock, blobLen);
+        if (sent != blobLen)
+        {
+            qWarning("%s: sent %lld of %lld blob bytes, closing connection",
+                     __FUNCTION__, qlonglong(sent), qlonglong(blobLen));
+            controller->TriggerDisconnect();
         }
 
         goto _exit;
@@ -170,7 +185,7 @@ void RpcConnection::sendRpcReply(
         goto _exit;
     }
 
-    len = response->ByteSize();
+    len = int(response->ByteSizeLong());
     writeHeader(msg, PB_MSG_TYPE_RESPONSE, pendingMethodId, len);
 
     // Avoid printing stats since it happens once every couple of seconds
@@ -190,13 +205,37 @@ void RpcConnection::sendRpcReply(
     outStream->Flush();
 
     if (pendingMethodId == 15) {
-        isCompatCheckDone = true;
+        // A refused client (the reply closes the connection) never gets
+        // past the gate, even if it sent more requests before the close
+        isCompatCheckDone = !controller->Disconnect();
         isNotifEnabled = controller->NotifEnabled();
     }
 
 _exit:
-    if (controller->Disconnect())
+    if (controller->Disconnect()) {
+        if (pendingMethodId == 15) {
+            // Why the version check refused the client: the error or the
+            // note of the reply (never the request: it holds the token)
+            QString reason;
+            if (controller->Failed())
+                reason = controller->ErrorString();
+            else {
+                const google::protobuf::FieldDescriptor *notes =
+                    response->GetDescriptor()->FindFieldByName("notes");
+                if (notes && notes->cpp_type() ==
+                        google::protobuf::FieldDescriptor::CPPTYPE_STRING
+                        && !notes->is_repeated())
+                    reason = QString::fromStdString(
+                        response->GetReflection()->GetString(*response,
+                                                              notes));
+            }
+            fprintf(stderr, "Client %s:%d refused at the version check: %s\n",
+                    qPrintable(clientSock->peerAddress().toString()),
+                    clientSock->peerPort(), qPrintable(reason));
+            fflush(stderr);
+        }
         clientSock->disconnectFromHost();
+    }
 
     delete controller;
     isPending = false;
@@ -226,7 +265,7 @@ void RpcConnection::sendNotification(int notifType,
         return;
     }
 
-    len = notifData->ByteSize();
+    len = int(notifData->ByteSizeLong());
     writeHeader(msg, PB_MSG_TYPE_NOTIFY, notifType, len);
 
     qDebug("Server(%s): sending %d bytes to client <----",
@@ -261,13 +300,19 @@ void RpcConnection::on_clientSock_dataAvail()
     int      msgLen;
     quint16 type, method;
     quint32 len;
-    const ::google::protobuf::MethodDescriptor    *methodDesc;
+    const ::google::protobuf::MethodDescriptor    *methodDesc = nullptr;
     ::google::protobuf::Message    *req, *resp;
     PbRpcController *controller;
     QString error;
     bool disconnect = false;
 
-    // Do we have enough bytes for a msg header? 
+    // After a reply that disconnects (msg too large, version check pending)
+    // the socket is closing, but the rejected header is still in its buffer
+    // (it was only peeked): don't process it again on another readyRead
+    if (clientSock->state() != QAbstractSocket::ConnectedState)
+        return;
+
+    // Do we have enough bytes for a msg header?
     // If yes, peek into the header and get msg length
     if (clientSock->bytesAvailable() < PB_HDR_SIZE)
         return;
@@ -281,8 +326,24 @@ void RpcConnection::on_clientSock_dataAvail()
 
     len = qFromBigEndian<quint32>(&msg[4]);
 
+    // The length comes from an unauthenticated peer: reject a msg that is too
+    // large now, without waiting for (and buffering) its body. The body has
+    // not been read, so we cannot skip it (not _error_exit): the error reply
+    // disconnects instead
+    if (!rpcMessageLengthAcceptable(len, isCompatCheckDone)) {
+        const quint32 limit = rpcMaxMessageLength(isCompatCheckDone);
+        method = qFromBigEndian<quint16>(&msg[2]);
+        qWarning("server(%s): RPC message too large (%u bytes; limit %u bytes)"
+                 ", closing connection", __FUNCTION__, len, limit);
+        error = QString("RPC message too large (%1 bytes; limit %2 bytes)")
+                    .arg(len).arg(limit);
+        disconnect = true;
+        goto _error_exit2;
+    }
+
     // Is the full msg available to read? If not, wait till such time
-    if (clientSock->bytesAvailable() < (PB_HDR_SIZE+len))
+    // (64 bit: PB_HDR_SIZE+len must not wrap around)
+    if (clientSock->bytesAvailable() < (qint64(PB_HDR_SIZE) + len))
         return;
 
     msgLen = clientSock->read((char*)msg, PB_HDR_SIZE);
@@ -343,7 +404,8 @@ void RpcConnection::on_clientSock_dataAvail()
     resp = service->GetResponsePrototype(methodDesc).New();
 
     if (len) {
-        bool ok = req->ParseFromBoundedZeroCopyStream(inStream, len);
+        // len is bounded by kMaxRpcMsgLen (checked above): fits an int
+        bool ok = req->ParseFromBoundedZeroCopyStream(inStream, int(len));
         if (!ok)
             qWarning("ParseFromBoundedZeroCopyStream fail "
                      "for method %d:%s and len %d",
@@ -358,7 +420,7 @@ void RpcConnection::on_clientSock_dataAvail()
                "missing = \n%s----->",
                 method, methodDesc->name().c_str(),
                 methodDesc->input_type()->name().c_str(),
-                req->DebugString().c_str(),
+                rpcRedactedDebugString(*req).c_str(),
                 req->InitializationErrorString().c_str());
         error = QString("RPC %1() missing required fields in request - %2")
                     .arg(QString::fromStdString(
@@ -377,7 +439,7 @@ void RpcConnection::on_clientSock_dataAvail()
                "req = %s\n%s---->",
                 method, methodDesc->name().c_str(),
                 methodDesc->input_type()->name().c_str(),
-                req->DebugString().c_str());
+                rpcRedactedDebugString(*req).c_str());
     }
 
     controller = new PbRpcController(req, resp);

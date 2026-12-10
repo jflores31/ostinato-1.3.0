@@ -21,6 +21,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "devicemanager.h"
 #include "packetbuffer.h"
+#include "params.h"
+#include "pcapfilters.h"
 
 #include <QtGlobal>
 
@@ -408,7 +410,9 @@ void PcapPort::PortCapturer::run()
 {
     int flag = PCAP_OPENFLAG_PROMISCUOUS;
     char errbuf[PCAP_ERRBUF_SIZE] = "";
-    
+    struct bpf_program bpf;
+    QString excludeFilter;
+
     qDebug("In %s", Q_FUNC_INFO);
 
     if (!capFile_.isOpen())
@@ -435,6 +439,22 @@ _retry:
                     qPrintable(device_), errbuf);
             goto _exit;
         }
+    }
+
+    // Keep drone's own RPC connection out of the capture (it may carry the
+    // access token); if the filter cannot be applied, capture everything
+    excludeFilter = rpcCaptureExcludeFilter(appParams.servicePortNumber());
+    if (pcap_compile(handle_, &bpf, qPrintable(excludeFilter), 1, 0) < 0) {
+        qWarning("%s: error compiling capture filter <%s>: %s",
+                qPrintable(device_), qPrintable(excludeFilter),
+                pcap_geterr(handle_));
+    }
+    else {
+        if (pcap_setfilter(handle_, &bpf) < 0)
+            qWarning("%s: error setting capture filter <%s>: %s",
+                    qPrintable(device_), qPrintable(excludeFilter),
+                    pcap_geterr(handle_));
+        pcap_freecode(&bpf);
     }
 
     dumpHandle_ = pcap_dump_open(handle_, qPrintable(capFile_.fileName()));

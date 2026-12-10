@@ -105,7 +105,11 @@
       </widget>
      </item>
      <item>
-      <widget class="QLineEdit" name="averagePacketsPerSec"/>
+      <widget class="QLineEdit" name="averagePacketsPerSec">
+       <property name="accessibleName">
+        <string>Frame Rate</string>
+       </property>
+      </widget>
      </item>
      <item>
       <widget class="QRadioButton" name="radioButton_2">
@@ -116,6 +120,9 @@
      </item>
      <item>
       <widget class="QLineEdit" name="averageBitsPerSec">
+       <property name="accessibleName">
+        <string>Bit Rate</string>
+       </property>
        <property name="enabled">
         <bool>false</bool>
        </property>
@@ -145,6 +152,9 @@
        <property name="decimals">
         <number>4</number>
        </property>
+       <property name="minimum">
+        <double>0.000100000000000</double>
+       </property>
        <property name="maximum">
         <double>999.999900000000025</double>
        </property>
@@ -171,6 +181,22 @@
       </widget>
      </item>
     </layout>
+   </item>
+   <item>
+    <widget class="QLabel" name="lblPortRateError">
+     <property name="text">
+      <string/>
+     </property>
+     <property name="alignment">
+      <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+     <property name="indent">
+      <number>4</number>
+     </property>
+    </widget>
    </item>
   </layout>
  </widget>

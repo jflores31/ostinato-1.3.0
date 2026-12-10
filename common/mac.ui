@@ -51,6 +51,9 @@
    </item>
    <item row="1" column="1">
     <widget class="QComboBox" name="cmbDstMacMode">
+     <property name="accessibleName">
+      <string>Destination MAC mode</string>
+     </property>
      <item>
       <property name="text">
        <string>Fixed</string>
@@ -75,6 +78,9 @@
    </item>
    <item row="1" column="2">
     <widget class="MacEdit" name="leDstMac">
+     <property name="accessibleName">
+      <string>Destination MAC address</string>
+     </property>
      <property name="minimumSize">
       <size>
        <width>120</width>
@@ -85,6 +91,9 @@
    </item>
    <item row="1" column="3">
     <widget class="IntEdit" name="leDstMacCount">
+     <property name="accessibleName">
+      <string>Destination MAC count</string>
+     </property>
      <property name="enabled">
       <bool>false</bool>
      </property>
@@ -92,6 +101,9 @@
    </item>
    <item row="1" column="4">
     <widget class="IntEdit" name="leDstMacStep">
+     <property name="accessibleName">
+      <string>Destination MAC step</string>
+     </property>
      <property name="enabled">
       <bool>false</bool>
      </property>
@@ -106,6 +118,9 @@
    </item>
    <item row="2" column="1">
     <widget class="QComboBox" name="cmbSrcMacMode">
+     <property name="accessibleName">
+      <string>Source MAC mode</string>
+     </property>
      <item>
       <property name="text">
        <string>Fixed</string>
@@ -129,10 +144,17 @@
     </widget>
    </item>
    <item row="2" column="2">
-    <widget class="MacEdit" name="leSrcMac"/>
+    <widget class="MacEdit" name="leSrcMac">
+     <property name="accessibleName">
+      <string>Source MAC address</string>
+     </property>
+    </widget>
    </item>
    <item row="2" column="3">
     <widget class="IntEdit" name="leSrcMacCount">
+     <property name="accessibleName">
+      <string>Source MAC count</string>
+     </property>
      <property name="enabled">
       <bool>false</bool>
      </property>
@@ -140,6 +162,9 @@
    </item>
    <item row="2" column="4">
     <widget class="IntEdit" name="leSrcMacStep">
+     <property name="accessibleName">
+      <string>Source MAC step</string>
+     </property>
      <property name="enabled">
       <bool>false</bool>
      </property>

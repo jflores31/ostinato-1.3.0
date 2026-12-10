@@ -325,7 +325,7 @@ bool UserScriptProtocol::isProtocolFrameSizeVariable() const
 
 int UserScriptProtocol::protocolFrameVariableCount() const
 {
-    return AbstractProtocol::lcm(
+    return AbstractProtocol::lcmCount(
             AbstractProtocol::protocolFrameVariableCount(),
             context_ ? context_->userProtocol.protocolFrameVariableCount()
                      : 1);

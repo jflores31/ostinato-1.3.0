@@ -37,6 +37,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "device.h"
 #include "devicemanager.h"
 #include "portmanager.h"
+#include "versioncheck.h"
 
 #include <QStringList>
 #include <QThread>
@@ -513,6 +514,23 @@ void MyService::stopTransmit(::google::protobuf::RpcController* /*controller*/,
     done->Run();
 }
 
+int MyService::stopTransmitOnAllPorts()
+{
+    int stopped = 0;
+
+    for (int i = 0; i < portInfo.size(); i++)
+    {
+        portLock[i]->lockForWrite();
+        if (portInfo[i]->isTransmitOn()) {
+            portInfo[i]->stopTransmit();
+            stopped++;
+        }
+        portLock[i]->unlock();
+    }
+
+    return stopped;
+}
+
 void MyService::startCapture(::google::protobuf::RpcController* /*controller*/,
     const ::OstProto::PortIdList* request,
     ::OstProto::Ack* response,
@@ -779,43 +797,12 @@ void MyService::checkVersion(::google::protobuf::RpcController* controller,
     ::OstProto::VersionCompatibility* response,
     ::google::protobuf::Closure* done)
 {
-    QString myVersion(version);
-    QString clientVersion;
-    QStringList my, client;
-
     qDebug("In %s", Q_FUNC_INFO);
 
-    my = myVersion.split('.');
+    applyVersionCheck(
+        checkClientVersion(rpcTokens_, QString(version), *request, response),
+        *request, static_cast<PbRpcController*>(controller));
 
-    Q_ASSERT(my.size() >= 2);
-
-    clientVersion = QString::fromStdString(request->version());
-    client = clientVersion.split('.');
-
-    qDebug("client = %s, my = %s", 
-            qPrintable(clientVersion), qPrintable(myVersion));
-    
-    if (client.size() < 2)
-        goto _invalid_version;
-
-    // Compare only major and minor numbers
-    if (client[0] == my[0] && client[1] == my[1]) {
-        response->set_result(OstProto::VersionCompatibility::kCompatible);
-        static_cast<PbRpcController*>(controller)->EnableNotif(
-            request->client_name() == "python-ostinato" ? false : true);
-    }
-    else {
-        response->set_result(OstProto::VersionCompatibility::kIncompatible);
-        response->set_notes(QString("Drone needs controller version %1.%2.x")
-                .arg(my[0], my[1]).toStdString());
-        static_cast<PbRpcController*>(controller)->TriggerDisconnect();
-    }
-
-    done->Run();
-    return;
-
-_invalid_version:
-    controller->SetFailed("invalid version information");
     done->Run();
 }
 
@@ -1270,6 +1257,12 @@ QString MyService::frameValueErrorNotes(int portId, int error)
 
     QString pfx = QString("Port %1: ").arg(portId);
     auto errorFlags = static_cast<FrameValueAttrib::ErrorFlags>(error);
+
+    if (errorFlags & FrameValueAttrib::MemoryLimitError)
+        return pfx + QString("Error building packet buffers - more than %1 MiB "
+                             "needed, the packet list memory limit "
+                             "(PacketList/MaxMemory in drone.ini)\n")
+                         .arg(portInfo[portId]->packetListMemoryLimit() >> 20);
 
     if (errorFlags & FrameValueAttrib::OutOfMemoryError)
         return pfx + "Error building packet buffers - out of buffer memory\n";

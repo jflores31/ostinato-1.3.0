@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pcaprxstats.h"
 
 #include "pcapextra.h"
+#include "pcapfilters.h"
 #include "../common/debugdefs.h"
 #include "../common/sign.h"
 #include "settings.h"
@@ -53,41 +54,9 @@ void PcapRxStats::run()
     char errbuf[PCAP_ERRBUF_SIZE] = "";
     struct bpf_program bpf;
     const int optimize = 1;
-    QString capture_filter = QString("(ether[len - 4:4] == 0x%1)").arg(
-            SignProtocol::magic(), 0, BASE_HEX);
-    // XXX: Exclude ICMP packets which contain an embedded signed packet
-    //      For now we check upto 4 vlan tags
-    // XXX: libpcap for Linux has a special bpf vlan check which generates
-    //      incorrect BPF instructions for our capture filter expression,
-    //      so we modify it to work correctly
-    //      See https://srivatsp.com/ostinato/ostinato-rx-stream-stats-zero/
-#ifdef Q_OS_LINUX
-    capture_filter.prepend(
-        "not ("
-            "icmp or "
-            "(vlan and icmp) or "
-            "(vlan and icmp) or "
-            "(vlan and icmp) or "
-            "(vlan and icmp) "
-        ") and ");
-#else
-    capture_filter.append(
-        "and not ("
-            "icmp or "
-            "(vlan and icmp) or "
-            "(vlan and icmp) or "
-            "(vlan and icmp) or "
-            "(vlan and icmp) "
-        ")");
-#endif
-
-    // Override filter expression if one is specified in .ini
-    if (appSettings->contains(kInternalRxStatsFilterKey))
-        capture_filter = appSettings->value(kInternalRxStatsFilterKey)
-                            .toString();
+    QString capture_filter;
 
     qDebug("In %s", Q_FUNC_INFO);
-    qDebug("RxStats Filter: %s", qPrintable(capture_filter));
 
     handle_ = pcap_open_live(qPrintable(device_), 65535,
                     flags, 100 /* ms */, errbuf);
@@ -103,6 +72,18 @@ void PcapRxStats::run()
             goto _exit;
         }
     }
+
+    // The default filter depends on the link type of the device (Npcap's
+    // loopback adapter, DLT_NULL, has no VLAN support)
+    capture_filter = rxStatsFilterExpression(pcap_datalink(handle_),
+                                             SignProtocol::magic());
+
+    // Override filter expression if one is specified in .ini
+    if (appSettings->contains(kInternalRxStatsFilterKey))
+        capture_filter = appSettings->value(kInternalRxStatsFilterKey)
+                            .toString();
+
+    qDebug("RxStats Filter: %s", qPrintable(capture_filter));
 
 #ifdef Q_OS_WIN32
     // pcap_setdirection() API is not supported in Windows.
@@ -128,8 +109,8 @@ void PcapRxStats::run()
     if (pcap_setfilter(handle_, &bpf) < 0) {
         qWarning("%s: error setting filter: %s", qPrintable(device_),
                 pcap_geterr(handle_));
-        goto _skip_filter;
     }
+    pcap_freecode(&bpf);
 
 _skip_filter:
     clearDebugStats();
@@ -143,7 +124,7 @@ _skip_filter:
         ret = pcap_next_ex(handle_, &hdr, &data);
         switch (ret) {
             case 1: {
-                uint ttagId, guid;
+                uint ttagId = 0, guid = SignProtocol::kInvalidGuid;
 #ifdef Q_OS_WIN32
                 // Npcap (Windows) doesn't support direction, so packets
                 // Tx by PcapTxThread are received back by us here - use

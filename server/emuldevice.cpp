@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "emuldevice.h"
 
 #include "devicemanager.h"
+#include "emulparse.h"
 #include "netdefs.h"
 #include "packetbuffer.h"
 
@@ -48,6 +49,11 @@ EmulDevice::EmulDevice(DeviceManager *deviceManager)
 
 int EmulDevice::encapSize()
 {
+    // kMaxVlan is protected: checked here instead of in devicemanager.cpp,
+    // which parses the received VLAN tags with kMaxEmulVlanTags as the limit
+    static_assert(kMaxEmulVlanTags == kMaxVlan,
+                  "kMaxEmulVlanTags must match Device::kMaxVlan");
+
     Q_ASSERT(numVlanTags_ >= 0);
     // ethernet header + vlans
     int size = 14 + kMaxVlan*numVlanTags_;
@@ -88,7 +94,15 @@ _exit:
 // We expect pktBuf to point to EthType on entry
 void EmulDevice::receivePacket(PacketBuffer *pktBuf)
 {
-    quint16 ethType = qFromBigEndian<quint16>(pktBuf->data());
+    quint16 ethType;
+
+    if (pktBuf->length() < 2) {
+        qDebug("%s: no EthType in a packet of %d bytes", __FUNCTION__,
+                pktBuf->length());
+        return;
+    }
+
+    ethType = qFromBigEndian<quint16>(pktBuf->data());
     pktBuf->pull(2);
 
     qDebug("%s: ethType 0x%x", Q_FUNC_INFO, ethType);
@@ -185,63 +199,28 @@ void EmulDevice::receiveArp(PacketBuffer *pktBuf)
 {
     PacketBuffer *rspPkt;
     uchar *pktData = pktBuf->data();
-    int offset = 0;
-    quint16 hwType, protoType;
-    quint8 hwAddrLen, protoAddrLen;
-    quint16 opCode;
-    quint64 srcMac, tgtMac;
-    quint32 srcIp, tgtIp;
+    ArpIp4 arp;
 
-    // Extract tgtIp first to check quickly if this packet is for us or not
-    tgtIp = qFromBigEndian<quint32>(pktData + 24);
-    if (tgtIp != ip4_) {
+    // Extract and verify ARP packet contents (nothing is read beyond the
+    // packet; this comes from the network, so no warning for a bad one)
+    if (!parseArpIp4(pktData, pktBuf->length(), &arp)) {
+        qDebug("%s: invalid or truncated ARP content (%d bytes)",
+                __FUNCTION__, pktBuf->length());
+        return;
+    }
+
+    // Check if this packet is for us or not
+    if (arp.tgtIp != ip4_) {
         qDebug("tgtIp %s is not me %s",
-                qPrintable(QHostAddress(tgtIp).toString()),
+                qPrintable(QHostAddress(arp.tgtIp).toString()),
                 qPrintable(QHostAddress(ip4_).toString()));
         return;
     }
 
-    // Extract annd verify ARP packet contents
-    hwType = qFromBigEndian<quint16>(pktData + offset);
-    offset += 2;
-    if (hwType != 1) // Mac
-        goto _invalid_exit;
-
-    protoType = qFromBigEndian<quint16>(pktData + offset);
-    offset += 2;
-    if (protoType != kEthTypeIp4)
-        goto _invalid_exit;
-
-    hwAddrLen = pktData[offset];
-    offset += 1;
-    if (hwAddrLen != 6)
-        goto _invalid_exit;
-
-    protoAddrLen = pktData[offset];
-    offset += 1;
-    if (protoAddrLen != 4)
-        goto _invalid_exit;
-
-    opCode = qFromBigEndian<quint16>(pktData + offset);
-    offset += 2;
-
-    srcMac = qFromBigEndian<quint32>(pktData + offset);
-    offset += 4;
-    srcMac = (srcMac << 16) | qFromBigEndian<quint16>(pktData + offset);
-    offset += 2;
-
-    srcIp = qFromBigEndian<quint32>(pktData + offset);
-    offset += 4;
-
-    tgtMac = qFromBigEndian<quint32>(pktData + offset);
-    offset += 4;
-    tgtMac = (tgtMac << 16) | qFromBigEndian<quint16>(pktData + offset);
-    offset += 2;
-
-    switch (opCode)
+    switch (arp.opCode)
     {
     case 1:  // ARP Request
-        arpTable_.insert(srcIp, srcMac);
+        arpTable_.insert(arp.srcIp, arp.srcMac);
 
         rspPkt = new PacketBuffer;
         rspPkt->reserve(encapSize());
@@ -256,31 +235,25 @@ void EmulDevice::receiveArp(PacketBuffer *pktBuf)
             *(quint16*)(pktData+12) = qToBigEndian(quint16(mac_ & 0xffff));
             *(quint32*)(pktData+14) = qToBigEndian(ip4_);
             // Target H/W Addr, Proto Addr
-            *(quint32*)(pktData+18) = qToBigEndian(quint32(srcMac >> 16));
-            *(quint16*)(pktData+22) = qToBigEndian(quint16(srcMac & 0xffff));
-            *(quint32*)(pktData+24) = qToBigEndian(srcIp);
+            *(quint32*)(pktData+18) = qToBigEndian(quint32(arp.srcMac >> 16));
+            *(quint16*)(pktData+22) = qToBigEndian(quint16(arp.srcMac & 0xffff));
+            *(quint32*)(pktData+24) = qToBigEndian(arp.srcIp);
         }
 
-        encap(rspPkt, srcMac, kEthTypeArp);
+        encap(rspPkt, arp.srcMac, kEthTypeArp);
         transmitPacket(rspPkt);
 
         qDebug("Sent ARP Reply for srcIp/tgtIp=%s/%s",
-                qPrintable(QHostAddress(srcIp).toString()),
-                qPrintable(QHostAddress(tgtIp).toString()));
+                qPrintable(QHostAddress(arp.srcIp).toString()),
+                qPrintable(QHostAddress(arp.tgtIp).toString()));
         break;
     case 2: // ARP Response
-        arpTable_.insert(srcIp, srcMac);
+        arpTable_.insert(arp.srcIp, arp.srcMac);
         break;
 
     default:
         break;
     }
-
-    return;
-
-_invalid_exit:
-    qWarning("Invalid ARP content");
-    return;
 }
 
 quint64 EmulDevice::arpLookup(quint32 ip)
@@ -336,15 +309,15 @@ void EmulDevice::receiveIp4(PacketBuffer *pktBuf)
     uchar ipProto;
     quint32 dstIp;
 
-    if (pktData[0] != 0x45) {
-        qDebug("%s: Unsupported IP version or options (%02x) ", __FUNCTION__,
-                pktData[0]);
-        goto _invalid_exit;
-    }
-
     if (pktBuf->length() < 20) {
         qDebug("incomplete IPv4 header: expected 20, actual %d",
                 pktBuf->length());
+        goto _invalid_exit;
+    }
+
+    if (pktData[0] != 0x45) {
+        qDebug("%s: Unsupported IP version or options (%02x) ", __FUNCTION__,
+                pktData[0]);
         goto _invalid_exit;
     }
 
@@ -419,26 +392,16 @@ void EmulDevice::sendIp4Reply(PacketBuffer *pktBuf)
 void EmulDevice::receiveIcmp4(PacketBuffer *pktBuf)
 {
     uchar *pktData = pktBuf->data();
-    quint32 sum;
 
     // XXX: We don't verify icmp checksum
 
-    // We handle only ping request
-    if (pktData[0] != 8) { // Echo Request
-        qDebug("%s: Ignoring non echo request (%d)", __FUNCTION__, pktData[0]);
+    // We handle only ping request (type 8): convert it to a reply (type 0)
+    // if it is one and has the full echo header
+    if (!icmpEchoToReply(pktData, pktBuf->length(), 8, 0)) {
+        qDebug("%s: Ignoring non echo request or short ICMP (%d bytes)",
+                __FUNCTION__, pktBuf->length());
         return;
     }
-
-    pktData[0] = 0; // Echo Reply
-
-    // Incremental checksum update (RFC 1624 [Eqn.3])
-    // HC' = ~(~HC + ~m + m')
-    sum =  quint16(~qFromBigEndian<quint16>(pktData + 2)); // old cksum
-    sum += quint16(~quint16(8 << 8 | pktData[1])); // old value
-    sum += quint16(0 << 8 | pktData[1]); // new value
-    while(sum >> 16)
-        sum = (sum & 0xFFFF) + (sum >> 16);
-    *(quint16*)(pktData + 2) = qToBigEndian(quint16(~sum));
 
     sendIp4Reply(pktBuf);
     qDebug("Sent ICMP Echo Reply");
@@ -456,15 +419,15 @@ void EmulDevice::receiveIp6(PacketBuffer *pktBuf)
     uchar ipProto;
     UInt128 dstIp;
 
-    if ((pktData[0] & 0xF0) != 0x60) {
-        qDebug("%s: Unsupported IP version (%02x) ", __FUNCTION__,
-                pktData[0]);
-        goto _invalid_exit;
-    }
-
     if (pktBuf->length() < kIp6HdrLen) {
         qDebug("incomplete IPv6 header: expected %d, actual %d",
                 kIp6HdrLen, pktBuf->length());
+        goto _invalid_exit;
+    }
+
+    if ((pktData[0] & 0xF0) != 0x60) {
+        qDebug("%s: Unsupported IP version (%02x) ", __FUNCTION__,
+                pktData[0]);
         goto _invalid_exit;
     }
 
@@ -572,23 +535,26 @@ void EmulDevice::sendIp6Reply(PacketBuffer *pktBuf)
 void EmulDevice::receiveIcmp6(PacketBuffer *pktBuf)
 {
     uchar *pktData = pktBuf->data();
-    quint8 type = pktData[0];
-    quint32 sum;
+    quint8 type;
+
+    if (pktBuf->length() < kIcmpHdrLen) {
+        qDebug("%s: incomplete ICMPv6 header: expected %d, actual %d",
+                __FUNCTION__, kIcmpHdrLen, pktBuf->length());
+        return;
+    }
+
+    type = pktData[0];
 
     // XXX: We don't verify icmp checksum
 
     switch (type) {
         case 128: // ICMPv6 Echo Request
-            pktData[0] = 129; // Echo Reply
-
-            // Incremental checksum update (RFC 1624 [Eqn.3])
-            // HC' = ~(~HC + ~m + m')
-            sum =  quint16(~qFromBigEndian<quint16>(pktData + 2)); // old cksum
-            sum += quint16(~quint16(128 << 8 | pktData[1])); // old value
-            sum += quint16(129 << 8 | pktData[1]); // new value
-            while(sum >> 16)
-                sum = (sum & 0xFFFF) + (sum >> 16);
-            *(quint16*)(pktData + 2) = qToBigEndian(quint16(~sum));
+            // Echo Reply, if it has the full echo header
+            if (!icmpEchoToReply(pktData, pktBuf->length(), 128, 129)) {
+                qDebug("%s: short ICMPv6 echo request (%d bytes)",
+                        __FUNCTION__, pktBuf->length());
+                break;
+            }
 
             sendIp6Reply(pktBuf);
             qDebug("Sent ICMPv6 Echo Reply");
@@ -606,13 +572,24 @@ void EmulDevice::receiveIcmp6(PacketBuffer *pktBuf)
 void EmulDevice::receiveNdp(PacketBuffer *pktBuf)
 {
     uchar *pktData = pktBuf->data();
-    quint8 type  = pktData[0];
     int len = pktBuf->length();
-    int minLen = 24 + (type == 136 ? 8 : 0); // NA should have the Target TLV
+    quint8 type;
+    int minLen;
+
+    // Don't look at the type before we know it is there
+    if (len < kIcmpHdrLen) {
+        qDebug("%s: incomplete ICMPv6 header: expected %d, actual %d",
+                __FUNCTION__, kIcmpHdrLen, len);
+        goto _invalid_exit;
+    }
+
+    type = pktData[0];
+    // NA should have the Target TLV
+    minLen = (type == 136) ? kNdpWithLinkLayerOptLen : kNdpMinLen;
 
     if (len < minLen) {
         qDebug("%s: incomplete NS/NA header: expected %d, actual %d",
-                __FUNCTION__, minLen, pktBuf->length());
+                __FUNCTION__, minLen, len);
         goto _invalid_exit;
     }
 
@@ -636,10 +613,9 @@ void EmulDevice::receiveNdp(PacketBuffer *pktBuf)
 
             if ((flags & kOFlag) || (mac == 0)) {
                 // Check if we have a Target Link-Layer TLV
-                if ((pktData[24] != 2) || (pktData[25] != 1))
+                if (!ndpLinkLayerOption(pktData, len,
+                                        kNdpOptTargetLinkLayer, &mac))
                     goto _invalid_exit;
-                mac = qFromBigEndian<quint32>(pktData + 26);
-                mac = (mac << 16) | qFromBigEndian<quint16>(pktData + 30);
                 ndpTable_.insert(tgtIp, mac);
             }
             break;
@@ -712,6 +688,9 @@ void EmulDevice::sendNeighborSolicit(UInt128 tgtIp)
 void EmulDevice::sendNeighborAdvertisement(PacketBuffer *pktBuf)
 {
     PacketBuffer *naPkt;
+    // Length of the ICMPv6 message: taken before the IPv6 header is pushed
+    // back below, which makes length() include that header
+    const int icmpLen = pktBuf->length();
     uchar *pktData = pktBuf->data();
     quint16 flags = 0x6000; // solicit = 1; overide = 1
     uchar *ip6Hdr;
@@ -735,13 +714,11 @@ void EmulDevice::sendNeighborAdvertisement(PacketBuffer *pktBuf)
         // NA should be sent to All nodes address
         srcIp = UInt128(quint64(0xff02) << 48, quint64(1));
     }
-    else if (pktBuf->length() >= 32) { // have TLVs?
-        if ((pktData[24] == 0x01) && (pktData[25] == 0x01)) { // Source TLV
-            quint64 mac;
-            mac = qFromBigEndian<quint32>(pktData + 26);
-            mac = (mac << 16) | qFromBigEndian<quint16>(pktData + 30);
+    else {
+        quint64 mac;
+        // Source TLV, if the message is long enough to have it
+        if (ndpLinkLayerOption(pktData, icmpLen, kNdpOptSourceLinkLayer, &mac))
             ndpTable_.insert(srcIp, mac);
-        }
     }
 
     naPkt = new PacketBuffer;

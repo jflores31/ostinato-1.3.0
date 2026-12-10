@@ -58,7 +58,8 @@ QTextDocument::ResourceProvider richTextIconProvider()
     return provideIcon;
 }
 
-QString richTextIcon(const QString &imagePath, int size, qreal devicePixelRatio)
+QString richTextIcon(const QString &imagePath, int size, qreal devicePixelRatio,
+                     const QString &alt)
 {
     // The device pixel size is part of the name: a document caches the
     // images it loads by name. The path is percent-encoded in full - QUrl
@@ -70,7 +71,9 @@ QString richTextIcon(const QString &imagePath, int size, qreal devicePixelRatio)
             + QString::number(qRound(size * devicePixelRatio));
     // One arg() call: a second one would also replace the "%2" of an
     // escape such as "%2F" in src
-    return QString("<img src='%1' width='%2' height='%2' "
+    // alt sits in single quotes: toHtmlEscaped() leaves the apostrophe alone
+    const QString altText = alt.toHtmlEscaped().replace('\'', "&#39;");
+    return QString("<img src='%1' alt='%3' width='%2' height='%2' "
                    "style='vertical-align: middle'/>")
-            .arg(src, QString::number(size));
+            .arg(src, QString::number(size), altText);
 }

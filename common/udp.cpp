@@ -425,7 +425,7 @@ int UdpProtocol::protocolFrameVariableCount() const
     if (data.is_override_totlen() && data.is_override_cksum())
         count = AbstractProtocol::protocolFrameVariableCount();
     else
-        count = AbstractProtocol::lcm(
+        count = AbstractProtocol::lcmCount(
                         AbstractProtocol::protocolFrameVariableCount(),
                         protocolFramePayloadVariableCount());
 

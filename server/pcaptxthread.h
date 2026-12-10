@@ -45,6 +45,10 @@ public:
     void setPacketListLoopMode(bool loop, quint64 secDelay, quint64 nsecDelay);
     bool setPacketListTtagMarkers(QList<uint> markers, uint repeatInterval);
 
+    void setPacketListMemoryLimit(quint64 bytes);
+    quint64 packetListMemoryLimit() const;
+    bool packetListMemoryLimitReached() const;
+
     void setHandle(pcap_t *handle);
 
     void setStats(StatsTuple *stats);
@@ -68,8 +72,18 @@ private:
 
     static void udelay(unsigned long usec);
     int sendQueueTransmit(pcap_t *p, PacketSequence *seq,
-            long &overHead, int sync);
+            qint64 &overHead, int sync);
     void updateTxStreamStats();
+    void updateSendQueueUsable();
+
+    // Reserves in packetListMemory_ the buffer for 'packets' more packets
+    // (packetSequenceBufferSize(packets, 2*sizeof(pcap_pkthdr) +
+    // AbstractPort::kMaxPktSize)), creates the sequence, appends it to
+    // packetSequenceList_ and makes it currentPacketSequence_. If the limit
+    // does not allow it or the sequence is not valid (allocation failed), it
+    // deletes the sequence, gives the memory back, sets currentPacketSequence_
+    // to NULL and returns false.
+    bool appendPacketSequence(quint64 packets);
 
     // Intermediate state variables used while building the packet list
     PacketSequence *currentPacketSequence_;
@@ -78,6 +92,7 @@ private:
     quint64 packetCount_;
 
     QList<PacketSequence*> packetSequenceList_;
+    PacketListMemory packetListMemory_;
     quint64 packetListSize_; // count of pkts in packet List including repeats
 
     int returnToQIdx_;
@@ -87,12 +102,12 @@ private:
 
     bool usingInternalHandle_;
     pcap_t *handle_;
+    bool sendQueueUsable_{false}; // link type of handle_ takes a send queue
     volatile bool stop_;
     volatile State state_;
 
     bool trackStreamStats_;
     StatsTuple *stats_;
-    StatsTuple lastStats_;
     StreamStats streamStats_;
     QMutex streamStatsLock_;
     quint8 ttagId_{0};
@@ -106,6 +121,15 @@ private:
     // XXX: Ttag related; updated during Tx
     int ttagMarkerIndex_;
     quint64 nextTtagPkt_{0};
+
+    // XXX: Updated during Tx, only by the Tx thread. stats_->pkts counts
+    // only the packets sent; txPktsAttempted_ counts every packet passed
+    // to the send function, so it is the position in the packet list of the
+    // current transmit: it is the Ttag clock and the position used for
+    // stream stats
+    quint64 txPktsAttempted_{0};
+    quint64 txFailures_{0};
+    StreamStats failedStreamStats_; // packets not sent, per GUID
 };
 
 #endif

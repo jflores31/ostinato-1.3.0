@@ -250,46 +250,96 @@ quint32 SignProtocol::magic()
     return kSignMagic;
 }
 
+// Returns true and sets *guid if the packet ends with a valid signature
+// trailer (TLVs terminated by an End marker, like packetTtagId) that has a
+// GUID TLV; *guid is not touched otherwise. Never reads outside
+// [pkt, pkt + pktLen).
 bool SignProtocol::packetGuid(const uchar *pkt, int pktLen, uint *guid)
 {
-    const uchar *p = pkt + pktLen - sizeof(kSignMagic);
-    quint32 magic = qFromBigEndian<quint32>(p);
+    // magic (4) + TypeLen of the last TLV (1)
+    if (pktLen < int(sizeof(kSignMagic)) + 1)
+        return false;
+
+    quint32 magic = qFromBigEndian<quint32>(pkt + pktLen - sizeof(kSignMagic));
     if (magic != kSignMagic)
         return false;
 
-    p--;
-    while (*p != kTypeLenEnd) {
-        if (*p == kTypeLenGuid) {
-            *guid = qFromBigEndian<quint32>(p - 3) >> 8;
+    // TLVs are walked backwards; the value precedes its TypeLen byte and Len
+    // (3 high bits) doesn't include the TypeLen byte itself
+    bool found = false;
+    uint foundGuid = 0;
+    int i = pktLen - int(sizeof(kSignMagic)) - 1;
+    while (i >= 0) {
+        const uchar t = pkt[i];
+        if (t == kTypeLenEnd) {
+            if (!found)
+                return false; // valid trailer, but no GUID
+            *guid = foundGuid;
             return true;
         }
-        p -= 1 + (*p >> 5); // move to next TLV
+        const int len = t >> 5;
+        if (i - len < 0)
+            return false; // value would start before the packet
+        if (t == kTypeLenGuid && !found) {
+            foundGuid = (uint(pkt[i - 3]) << 16) | (uint(pkt[i - 2]) << 8)
+                        | uint(pkt[i - 1]);
+            found = true;
+        }
+        i -= 1 + len; // move to next TLV
     }
-    return false;
+    return false; // no End marker inside the packet
 }
 
+// Returns true if the packet ends with a valid signature trailer that has a
+// T-Tag TLV. Always sets *guid (kInvalidGuid if there is no valid trailer or
+// no GUID) and *ttagId (0 if there is no T-Tag). Never reads outside
+// [pkt, pkt + pktLen).
 bool SignProtocol::packetTtagId(const uchar *pkt, int pktLen, uint *ttagId, uint *guid)
 {
     bool ret = false;
-    const uchar *p = pkt + pktLen - sizeof(kSignMagic);
-    quint32 magic = qFromBigEndian<quint32>(p);
-    if (magic != kSignMagic)
-        return ret;
 
     *guid = kInvalidGuid;
-    p--;
-    while (*p != kTypeLenEnd) {
-        if (*p == kTypeLenTtag) {
-            *ttagId = *(p - 1);
+    *ttagId = 0;
+
+    // magic (4) + TypeLen of the last TLV (1)
+    if (pktLen < int(sizeof(kSignMagic)) + 1)
+        return false;
+
+    quint32 magic = qFromBigEndian<quint32>(pkt + pktLen - sizeof(kSignMagic));
+    if (magic != kSignMagic)
+        return false;
+
+    uint foundGuid = kInvalidGuid;
+    uint foundTtag = 0;
+    bool end = false;
+    int i = pktLen - int(sizeof(kSignMagic)) - 1;
+    while (i >= 0) {
+        const uchar t = pkt[i];
+        if (t == kTypeLenEnd) {
+            end = true;
+            break;
+        }
+        const int len = t >> 5;
+        if (i - len < 0)
+            break; // value would start before the packet
+        if (t == kTypeLenTtag) {
+            foundTtag = pkt[i - 1];
             ret = true;
-        } else if (*p == kTypeLenGuid) {
-            *guid = qFromBigEndian<quint32>(p - 3) >> 8;
-        } else if (*p == kTypeLenTxPort) {
+        } else if (t == kTypeLenGuid) {
+            foundGuid = (uint(pkt[i - 3]) << 16) | (uint(pkt[i - 2]) << 8)
+                        | uint(pkt[i - 1]);
+        } else if (t == kTypeLenTxPort) {
 #ifdef Q_OS_WIN32
-            *ttagId |= uint(*(p - 1)) << 8;
+            foundTtag |= uint(pkt[i - 1]) << 8;
 #endif
         }
-        p -= 1 + (*p >> 5); // move to next TLV
+        i -= 1 + len; // move to next TLV
     }
+
+    if (!end)
+        return false; // malformed or no End marker: not a valid trailer
+
+    *guid = foundGuid;
+    *ttagId = foundTtag;
     return ret;
 }

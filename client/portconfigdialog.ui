@@ -17,7 +17,7 @@
    </size>
   </property>
   <property name="windowTitle">
-   <string>Configuración del Puerto</string>
+   <string>Port Configuration</string>
   </property>
   <layout class="QVBoxLayout" name="mainLayout">
    <property name="spacing">
@@ -38,27 +38,27 @@
    <item>
     <widget class="QLabel" name="label">
      <property name="text">
-      <string>Descripción</string>
+      <string>Description</string>
      </property>
      <property name="buddy">
       <cstring>description</cstring>
      </property>
      <property name="styleSheet">
-      <string notr="true">font-size: 9pt; font-weight: 600;</string>
+      <string notr="true">font-weight: 600;</string>
      </property>
     </widget>
    </item>
    <item>
     <widget class="QLineEdit" name="description">
      <property name="placeholderText">
-      <string>Nombre descriptivo del puerto (opcional)</string>
+      <string>Descriptive name for the port (optional)</string>
      </property>
     </widget>
    </item>
    <item>
     <widget class="QGroupBox" name="transmitModeBox">
      <property name="title">
-      <string>Modo de Transmisión</string>
+      <string>Transmit Mode</string>
      </property>
      <layout class="QVBoxLayout" name="transmitLayout">
       <property name="spacing">
@@ -79,7 +79,7 @@
       <item>
        <widget class="QRadioButton" name="sequentialStreamsButton">
         <property name="text">
-         <string>Streams Secuenciales</string>
+         <string>Sequential Streams</string>
         </property>
         <property name="checked">
          <bool>true</bool>
@@ -89,7 +89,7 @@
       <item>
        <widget class="QRadioButton" name="interleavedStreamsButton">
         <property name="text">
-         <string>Streams Intercalados</string>
+         <string>Interleaved Streams</string>
         </property>
        </widget>
       </item>
@@ -99,7 +99,7 @@
    <item>
     <widget class="QGroupBox" name="groupBox">
      <property name="title">
-      <string>Reserva</string>
+      <string>Reservation</string>
      </property>
      <layout class="QVBoxLayout" name="reserveLayout">
       <property name="spacing">
@@ -120,17 +120,14 @@
       <item>
        <widget class="QLabel" name="reservedBy">
         <property name="text">
-         <string>Reservado por: </string>
-        </property>
-        <property name="styleSheet">
-         <string notr="true">font-size: 9pt; color: #888888;</string>
+         <string>Reserved by: </string>
         </property>
        </widget>
       </item>
       <item>
        <widget class="QCheckBox" name="reserveButton">
         <property name="text">
-         <string>Reservar este puerto</string>
+         <string>Reserve</string>
         </property>
        </widget>
       </item>
@@ -140,14 +137,14 @@
    <item>
     <widget class="QCheckBox" name="exclusiveControlButton">
      <property name="text">
-      <string>Control Exclusivo</string>
+      <string>Exclusive Control</string>
      </property>
     </widget>
    </item>
    <item>
     <widget class="QCheckBox" name="streamStatsButton">
      <property name="text">
-      <string>Estadísticas de Stream</string>
+      <string>Stream Statistics</string>
      </property>
     </widget>
    </item>

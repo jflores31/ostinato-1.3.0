@@ -254,7 +254,7 @@ QMimeData* StreamModel::mimeData(const QModelIndexList &indexes) const
     }
 
     QByteArray data;
-    data.resize(streams.ByteSize());
+    data.resize(qsizetype(streams.ByteSizeLong()));
     streams.SerializeWithCachedSizesToArray((uint8*)data.data());
     //qDebug("copy %s", streams.DebugString().c_str());
     //TODO: copy DebugString as text/plain?

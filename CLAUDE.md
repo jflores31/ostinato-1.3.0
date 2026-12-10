@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repo is
 
-Local customization of **Ostinato 1.3.0** — a Qt network packet crafter/traffic generator: GUI client `ostinato` plus agent `drone` — ported to **Qt 6.8 + MSVC + CMake** and built natively on **Windows x64**. Git repository (`jflores31/ostinato-1.3.0` on GitHub, public since 2026-11-28: never commit secrets, tokens or personal data); upstream ships as a tarball, so the first commit is the upstream tree. Builds are published as GitHub Releases and as the NuGet package `Ostinato` on GitHub Packages (see Release below); `README.md` is the user-facing description, with download, use, build and release steps.
+Local customization of **Ostinato 1.3.0** — a Qt network packet crafter/traffic generator: GUI client `ostinato` plus agent `drone` — ported to **Qt 6.12 + MSVC + CMake** and built natively on **Windows x64**. Git repository (`jflores31/ostinato-1.3.0` on GitHub, public since 2026-11-28: never commit secrets, tokens or personal data); the first commit is the upstream 1.3.0 tree plus earlier local changes (see `docs/next/SOURCE_PROVENANCE.md`). Builds are published as GitHub Releases and as the NuGet package `Ostinato` on GitHub Packages (see Release below); `README.md` is the user-facing description, with download, use, build and release steps.
 
 The migration followed `docs/superpowers/plans/2026-11-20-ostinato-qt6-msvc.md`. The project skill **`ostinato-build-windows`** (`.claude/skills/`) has the step-by-step build, test, packaging, publishing and verification procedure.
 
@@ -22,27 +22,51 @@ cmake --install out/build/msvc-release   # distribution -> out/ostinato-windows
 
 `msvc-debug` is the Debug equivalent. Everything generated goes to `out/` (gitignored).
 
-**Running from the build tree:** `out/build/msvc-release/` holds `ostinato.exe`, `drone.exe`, `themes/`, `fonts/` and the test executables; put `C:\Qt\6.8.3\msvc2022_64\bin` in `PATH`. Release builds log only with `-d`; to read the log set `QT_FORCE_STDERR_LOGGING=1` and redirect stderr (written in the ANSI code page). **Portable mode:** an `ostinato.ini` next to `ostinato.exe` holds the settings instead of the registry (`HKCU\Software\Ostinato`) — handy for testing with a clean layout or a given theme.
+**CI:** `.github/workflows/windows.yml` runs configure, build and `ctest` on `windows-2022` with the `ci-windows` preset (Release; Qt and the Npcap SDK come from `QT_ROOT_DIR` and `NPCAP_SDK_DIR`). The scripts in `.github/scripts/` download Qt 6.12.1 and the Npcap SDK with pinned SHA-256 hashes; Qt and the vcpkg binaries are cached. vcpkg is the one bundled with Visual Studio, as locally (`Enter-VsDevShell` sets `VCPKG_ROOT`), so its build logs land in `vcpkg_installed/vcpkg/blds`.
+
+**Linux** (Ubuntu 24.04, also in WSL): presets `linux-release` (GCC 13), `linux-clang-release` (Clang 18) and `linux-asan` (GCC Debug with `-fsanitize=address,undefined`), each with its build and test preset (`cmake --preset linux-release`, `cmake --build --preset linux-release`, `ctest --preset linux-release`). Qt 6.12.1 comes from `bash .github/scripts/install-qt-linux.sh "$HOME/Qt"` (pinned SHA-256 hashes; installs in `~/Qt/6.12.1/gcc_64`, which the presets use). Packages: `sudo apt-get install build-essential cmake ninja-build pkg-config clang protobuf-compiler libprotobuf-dev libpcap-dev libnl-3-dev libnl-route-3-dev libgl1-mesa-dev libegl-dev libxkbcommon-dev libfontconfig1 libfreetype6 libdbus-1-3 libglib2.0-0t64 p7zip-full`. Protobuf comes from apt (3.21.12, found with CMake's `FindProtobuf`) and libpcap and libnl-3 through pkg-config. The Linux CI is `.github/workflows/linux.yml`, with the three configurations on `ubuntu-24.04`.
+
+**Running from the build tree:** `out/build/msvc-release/` holds `ostinato.exe`, `drone.exe`, `themes/`, `fonts/` and the test executables; put `C:\Qt\6.12.1\msvc2022_64\bin` in `PATH`. Release builds log only with `-d`; to read the log set `QT_FORCE_STDERR_LOGGING=1` and redirect stderr (written in the ANSI code page). **Portable mode:** an `ostinato.ini` next to `ostinato.exe` holds the settings instead of the registry (`HKCU\Software\Ostinato`) — handy for testing with a clean layout or a given theme.
 
 ## Release
 
 - Versions are `1.3.0-custom.N` (tag `v1.3.0-custom.N`, annotated, on a pushed commit): the binaries still report version 1.3.0, revision `custom@`. First release: `v1.3.0-custom.1` on `5a8f4e7`.
-- `packaging/make_release.py <dist> <version> <commit> out/release` packs a clean `cmake --install` into `ostinato-<version>-windows-x64.zip`, `Ostinato.<version>.nupkg` (distribution under `tools/ostinato-windows`, `<repository>` linking it to the repo) and `SHA256SUMS`. It leaves out `bin/streams/`, `*.ini`, `*.log`: the user keeps own files in `out/ostinato-windows` (e.g. `bin/streams/*.ostm`), so never delete that folder before asking.
-- `gh release create <tag> <zip> out/release/SHA256SUMS --verify-tag --notes-file ...`; notes in English, like the commits.
+- Install the clean distribution with `cmake --install out/build/msvc-release --prefix out/release-dist/<version>` (a new folder). `packaging/make_release.py <dist> <version> <commit> out/release --qt-prefix C:/Qt/6.12.1/msvc2022_64 --vcpkg-installed vcpkg_installed/x64-windows-static-md` packs a clean `cmake --install` into `ostinato-<version>-windows-x64.zip`, `Ostinato.<version>.nupkg` (distribution under `tools/ostinato-windows`, `<repository>` linking it to the repo), the SPDX 2.3 SBOM `ostinato-<version>-windows-x64.spdx.json` (written through `packaging/make_sbom.py`, which matches the Qt files against the SBOMs in `<qt-prefix>/sbom` and fails if one does not match) and `SHA256SUMS` of the three. It leaves out `bin/streams/`, `*.ini`, `*.log`: the user keeps own files in `out/ostinato-windows` (e.g. `bin/streams/*.ostm`), so never delete that folder before asking.
+- `gh release create <tag> <zip> <spdx.json> out/release/SHA256SUMS --verify-tag --notes-file ...`; notes in English, like the commits.
 - NuGet push: there is no .NET SDK here (the script builds the `.nupkg`), and the `gh` token needs `write:packages` - an OAuth scope the user grants (`gh auth refresh -h github.com -s write:packages`; run without a TTY it only prints the device code, so relay it). Push with curl, the token through stdin: `printf 'user = "jflores31:%s"\n' "$(gh auth token)" | curl -sS -K - -X PUT -F "package=@<nupkg>" https://nuget.pkg.github.com/jflores31`. Check afterwards by downloading both files and comparing SHA-256.
 - Visibility: a release follows the repository (public). The NuGet package has its own: it stays private until the owner changes it in the package settings on github.com (no API for it), and a public package cannot be made private again. Downloading from the NuGet registry needs a token with `read:packages` even for a public package.
+
+## AI workflow
+
+- **Roles:** the main session (Opus) orchestrates and reviews. `ostinato-scout` (Haiku, `.claude/agents/`) only reads: it maps code, tests and build rules with `path:line` evidence. `ostinato-implementer` (Sonnet) implements exactly one approved brief.
+- **Cycle per task:**
+  1. Preparation and risk level (low, medium, high, critical).
+  2. Scout reconnaissance.
+  3. Brief in `docs/ai/implementation-briefs/OST-NNN-<topic>.md`, from `docs/ai/TASK_BRIEF_TEMPLATE.md`.
+  4. User approval when it applies (see the rules).
+  5. Implementer runs the brief.
+  6. Opus reviews the diff and the real command outputs independently, with `docs/ai/REVIEW_CHECKLIST.md`.
+  7. Verdict PASS, FAIL or BLOCKED; on PASS Opus commits and adds an entry to `.claude/orchestrator-log.md` (append-only).
+- **Rules:**
+  - One implementer at a time.
+  - A test that never ran does not count as passed.
+  - The user approves high or critical risk, dependencies, downloads, `sudo`, real network traffic, push and release.
+- **No hook:** the kit's PreToolUse guard is not installed: Claude Code 2.1.185 has no `onFailure`, so it would fail open. These rules are instructions, not a technical barrier.
+- **The kit and the Master Plan v1.8** live outside the repo, in `D:\Proyectos\ostinato-next-orchestrator-kit\`.
 
 ## Toolchain
 
 | Tool | Location |
 |---|---|
 | VS Build Tools 2026 (MSVC 14.51, CMake, Ninja, vcpkg) | `C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools` |
-| Qt 6.8.3 `msvc2022_64` (installed with aqtinstall) | `C:\Qt\6.8.3\msvc2022_64` (`CMAKE_PREFIX_PATH` in `CMakePresets.json`) |
+| Qt 6.12.1 `msvc2022_64` (kit of the base package `qt.qt6.6121.win64_msvc2022_64`, extracted by hand: see the note below the table; 6.8.3 stays installed beside it) | `C:\Qt\6.12.1\msvc2022_64` (`CMAKE_PREFIX_PATH` in `CMakePresets.json`) |
 | protobuf **3.21.12** | vcpkg manifest (`vcpkg.json` overrides), triplet `x64-windows-static-md`, `vcpkg_installed/` |
 | Npcap SDK 1.17 | `D:\SDK\npcap-sdk` (`NPCAP_SDK_DIR`) |
 | Npcap runtime | installed on the PC, not redistributable |
 
 On another machine, override the paths in a `CMakeUserPresets.json` (gitignored).
+
+**Qt 6.12.1 was installed by hand**: aqtinstall 3.3.0 (the latest) cannot read the Qt repository format from 6.11 on (`Failed to download checksum for the file 'Updates.xml'`). The 7 archives of the base package `qt.qt6.6121.win64_msvc2022_64` (qtbase, qtsvg, qtdeclarative, qttools, qttranslations, qtdoc, opengl32sw) were downloaded from download.qt.io, their SHA-1 checked against the `.sha1` files served next to them, and extracted as the `Extract` operations of `Updates.xml` say, with `bin/qt.conf` (`Prefix=..`) as in 6.8.3. Qt 6.8.3 stays installed beside it as the previous version.
 
 ## Project structure
 
@@ -61,7 +85,10 @@ common/            protocols, protobuf messages, protocol config widgets (*.ui)
 rpc/               protobuf RPC layer
 server/            drone (drone.exe), drone.rc
 launcher/          Ostinato.exe / Drone.exe launchers of the distribution
-packaging/         make_release.py: release zip, NuGet package, SHA256SUMS
+packaging/         make_release.py: release zip, NuGet package, SHA256SUMS; make_sbom.py: SBOM
+.github/workflows/, .github/scripts/  Windows and Linux CI (GitHub Actions) and its download scripts
+.github/pull_request_template.md      PR checklist (gates G1-G8)
+docs/next/         Phase 1 documents: provenance, repository diff, ADRs, findings, architecture, security model (index in docs/next/README.md)
 tests/             Qt Test unit tests, one executable each, run by CTest
 extra/             qhexedit2, modeltest (Debug only)
 ```
@@ -130,7 +157,7 @@ Plugins sit next to the executables (no `qt.conf`). Npcap must be installed on t
 - drone delay-loads `wpcap.dll`/`Packet.dll` from `System32\Npcap` (`SetDllDirectoryW`): `System32` may hold an old WinPcap.
 - Deployment uses `qt6_generate_deploy_script`, not the versionless macro (a macro expands `${QT_DEPLOY_BIN_DIR}` at configure time), and windeployqt without Qt Quick/OpenGL/QML debugging (ostinato links Qt Qml only for `QJSEngine`).
 - The launchers build to `out/build/<preset>/launcher/`: Windows file names ignore case, `Ostinato.exe` would overwrite `ostinato.exe`.
-- `.github/` (CONTRIBUTING, CODE_OF_CONDUCT, FUNDING) is upstream's, about upstream; `README.md` keeps the upstream author's note.
+- `.github/CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` and `FUNDING.yml` are upstream's, about upstream; `.github/workflows/` and `.github/scripts/` are this repo's. `README.md` keeps the upstream author's note.
 
 ## Windows build metadata
 

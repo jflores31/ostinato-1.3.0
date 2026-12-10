@@ -76,6 +76,16 @@ const QString kAwkPathDefaultValue("/usr/bin/awk");
 
 const QString kThemeKey("Theme");
 
+// Longest time drone may make no progress on a call (no byte sent or
+// received) before the GUI drops the connection and reconnects; ms,
+// 0 = no limit
+const QString kRpcCallTimeoutKey("RpcClient/CallTimeout");
+const int kRpcCallTimeoutDefaultValue = 30000;
+
+// Give the drone the GUI starts a random token (default true): see
+// MainWindow. false: the drone accepts any client, as before
+const QString kLocalDroneAutomaticTokenKey("LocalDrone/AutomaticToken");
+
 const QString kUserKey("User");
 extern QString kUserDefaultValue;
 
@@ -86,7 +96,6 @@ const QString kApplicationWindowGeometryKey("LastUse/ApplicationWindowGeometry")
 const QString kApplicationWindowLayout("LastUse/ApplicationWindowLayout");
 // Version of the saved layout - see kMainWindowLayoutVersion
 const QString kLayoutVersionKey("mainWindow/layoutVersion");
-const QString kLastUpdateCheck("LastUse/UpdateCheck");
 
 #endif
 

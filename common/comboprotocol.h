@@ -178,10 +178,10 @@ public:
     virtual int protocolFrameVariableCount() const
     {
         int count = AbstractProtocol::protocolFrameVariableCount();
-        count = AbstractProtocol::lcm(
+        count = AbstractProtocol::lcmCount(
                         count,
                         protoA->protocolFrameVariableCount());
-        count = AbstractProtocol::lcm(
+        count = AbstractProtocol::lcmCount(
                         count,
                         protoB->protocolFrameVariableCount());
         return count;

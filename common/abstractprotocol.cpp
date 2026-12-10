@@ -26,6 +26,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <qendian.h>
 
+#include <limits>
+
 #if 0
 #ifdef qDebug
 #undef qDebug
@@ -410,8 +412,10 @@ void AbstractProtocol::appendVariableField(const OstProto::VariableField &vf)
 {
     _data.add_variable_field()->CopyFrom(vf);
 
-    // Update the cached value
-    _frameVariableCount = lcm(_frameVariableCount, vf.count());
+    // Update the cached value, if there is one: -1 means not calculated, and
+    // protocolFrameVariableCount() then counts all the fields
+    if (_frameVariableCount > 0)
+        _frameVariableCount = lcmCount(_frameVariableCount, vf.count());
 }
 
 /*!
@@ -440,8 +444,8 @@ void AbstractProtocol::removeVariableField(int index)
     for (int i = 0; i < temp.variable_field_size(); i++) {
         _data.add_variable_field()->CopyFrom(temp.variable_field(i));
         // Recalculate the cached value
-        _frameVariableCount = lcm(_frameVariableCount,
-                                  _data.variable_field(i).count());
+        _frameVariableCount = lcmCount(_frameVariableCount,
+                                       _data.variable_field(i).count());
     }
 }
 
@@ -627,9 +631,9 @@ QByteArray AbstractProtocol::protocolFrameValue(int streamIndex, bool forCksum,
             }
             else
                 field = fieldData(i, FieldFrameValue, streamIndex).toByteArray();
-            qDebug("<<< (%d, %db) %s >>>", proto.size(), lastbitpos,
+            qDebug("<<< (%lld, %db) %s >>>", qlonglong(proto.size()), lastbitpos,
                     qPrintable(QString(proto.toHex())));
-            qDebug("  < %d: (%db/%dB) %s >", i, bits, field.size(),
+            qDebug("  < %d: (%db/%lldB) %s >", i, bits, qlonglong(field.size()),
                     qPrintable(QString(field.toHex())));
 
             if (bits == (uint) field.size() * 8)
@@ -734,7 +738,7 @@ bool AbstractProtocol::isProtocolFrameSizeVariable() const
   vary its fields
 
   This is the lowest common multiple (LCM) of the counts of all the varying 
-  fields in the protocol. Use the AbstractProtocol::lcm() static utility
+  fields in the protocol. Use the AbstractProtocol::lcmCount() static utility
   function to calculate the LCM.
 
   The default implementation returns the LCM of all variableFields
@@ -751,8 +755,8 @@ int AbstractProtocol::protocolFrameVariableCount() const
 
     _frameVariableCount = 1;
     for (int i = 0; i < _data.variable_field_size(); i++)
-        _frameVariableCount = lcm(_frameVariableCount, 
-                                  _data.variable_field(i).count());
+        _frameVariableCount = lcmCount(_frameVariableCount,
+                                       _data.variable_field(i).count());
 
     return _frameVariableCount;
 }
@@ -808,11 +812,12 @@ bool AbstractProtocol::isProtocolFramePayloadSizeVariable() const
 }
 
 /*!
-  Returns true if the payload size for a protocol varies at run-time,
-  false otherwise
+  Returns the number of distinct values taken by what follows this protocol:
+  the protocols after it and, in a combo protocol, the payload of its parent.
+  1 if none of them varies.
 
-  This is useful for subclasses which have fields dependent on payload size 
-  (e.g. UDP has a checksum field that varies if the payload varies)
+  This is useful for subclasses which have fields dependent on the payload
+  (e.g. UDP and TCP have a checksum, 802.3 has a length)
 */
 int AbstractProtocol::protocolFramePayloadVariableCount() const
 {
@@ -823,14 +828,15 @@ int AbstractProtocol::protocolFramePayloadVariableCount() const
     {
         if (p->isProtocolFrameValueVariable() 
                 || p->isProtocolFrameSizeVariable())
-            count = lcm(count, p->protocolFrameVariableCount());
+            count = lcmCount(count, p->protocolFrameVariableCount());
         p = p->next;
     }
     if (parent && (parent->isProtocolFramePayloadValueVariable()
                     || parent->isProtocolFramePayloadSizeVariable()))
-        count = lcm(count, parent->protocolFramePayloadVariableCount());
+        count = lcmCount(count,
+                         parent->protocolFramePayloadVariableCount());
 
-    return false;
+    return count;
 }
 
 /*!
@@ -1124,6 +1130,23 @@ quint64 AbstractProtocol::lcm(quint64 u, quint64 v)
     return (u * v)/gcd(u, v);
 }
 
+int AbstractProtocol::lcmCount(qint64 u, qint64 v)
+{
+    constexpr quint64 kMaxCount = (std::numeric_limits<int>::max)();
+
+    // A count is at least 1
+    if (u <= 0) u = 1;
+    if (v <= 0) v = 1;
+
+    // lcm = (u / gcd) * v, and (u / gcd) * v <= kMaxCount exactly when
+    // v <= kMaxCount / (u / gcd): no product is calculated before the check
+    const quint64 reduced = quint64(u) / gcd(u, v);
+    if (quint64(v) > kMaxCount / reduced)
+        return (std::numeric_limits<int>::max)();
+
+    return int(reduced * quint64(v));
+}
+
 /* 
  * XXX: varyCounter() is not a member of AbstractProtocol to avoid
  * moving it into the header file and thereby keeping the header file
@@ -1139,8 +1162,8 @@ bool varyCounter(QString protocolName, QByteArray &buf, int frameIndex,
 
     if ((varField.offset() + sizeof(T)) > uint(buf.size()))
     {
-        qWarning("%s varField ofs %d beyond protocol frame %d - skipping", 
-                qPrintable(protocolName), varField.offset(), buf.size());
+        qWarning("%s varField ofs %d beyond protocol frame %lld - skipping",
+                qPrintable(protocolName), varField.offset(), qlonglong(buf.size()));
         return false;
     }
 

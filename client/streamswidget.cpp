@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QRegularExpression>
 
 #include "clipboardhelper.h"
+#include "deletebox.h"
 #include "findreplace.h"
 #include "portgrouplist.h"
 #include "streamconfigdialog.h"
@@ -66,6 +67,9 @@ StreamsWidget::StreamsWidget(QWidget *parent)
 
     tvStreamList->addAction(actionOpen_Streams);
     tvStreamList->addAction(actionSave_Streams);
+
+    // Delete key, only with the focus on the stream list
+    setDeleteShortcut(actionDelete_Stream);
 
     // StreamWidget's actions is an aggegate of all sub-widget's actions
     addActions(tvStreamList->actions());
@@ -168,8 +172,8 @@ void StreamsWidget::updateStreamViewActions()
     if (tvStreamList->selectionModel()->hasSelection() &&
         (tvStreamList->selectionModel()->selection().size() > 0))
     {
-        qDebug("Has selection %d",
-            tvStreamList->selectionModel()->selection().size());
+        qDebug("Has selection %lld",
+            qlonglong(tvStreamList->selectionModel()->selection().size()));
 
         // If more than one non-contiguous ranges selected,
         // disable "New" and "Edit"
@@ -212,8 +216,8 @@ void StreamsWidget::on_actionNew_Stream_triggered()
 
     QItemSelectionModel* selectionModel = tvStreamList->selectionModel();
     if (selectionModel->selection().size() > 1) {
-        qDebug("%s: Unexpected selection size %d, can't add", __FUNCTION__,
-                selectionModel->selection().size());
+        qDebug("%s: Unexpected selection size %lld, can't add", __FUNCTION__,
+                qlonglong(selectionModel->selection().size()));
         return;
     }
 
@@ -300,8 +304,15 @@ void StreamsWidget::on_actionDelete_Stream_triggered()
 
     if (tvStreamList->selectionModel()->hasSelection())
     {
-        qDebug("SelectedIndexes %d",
-            tvStreamList->selectionModel()->selectedRows().size());
+        const int count = tvStreamList->selectionModel()->selectedRows().size();
+        qDebug("SelectedIndexes %d", count);
+
+        QMessageBox box(this);
+        const DeleteBoxButtons b = setupDeleteStreamsBox(box, count);
+        box.exec();
+        if (box.clickedButton() != b.del)
+            return;
+
         while(tvStreamList->selectionModel()->selectedRows().size())
         {
             index = tvStreamList->selectionModel()->selectedRows().at(0);

@@ -35,12 +35,20 @@ const QString kRateAccuracyDefaultValue("High");
 // RpcServer Section Keys
 //
 const QString kRpcServerAddress("RpcServer/Address");
+const QString kRpcServerStopTxOnLastDisconnect(
+        "RpcServer/StopTransmitOnLastDisconnect");
+const QString kRpcServerToken("RpcServer/Token");
 
 //
 // PortList Section Keys
 //
 const QString kPortListIncludeKey("PortList/Include");
 const QString kPortListExcludeKey("PortList/Exclude");
+
+//
+// PacketList Section Keys
+//
+const QString kPacketListMaxMemoryKey("PacketList/MaxMemory");
 
 //
 // Internal Section Keys

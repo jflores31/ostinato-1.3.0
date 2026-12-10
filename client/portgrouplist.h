@@ -74,9 +74,11 @@ public:
     void removePortGroup(PortGroup &portGroup);
     void removeAllPortGroups();
 
-private:
     int indexOfPortGroup(quint32 portGroupId);
 
+signals:
+    // A port group needs a token (see PortGroup::authenticationRequired)
+    void authenticationRequired(quint32 portGroupId);
 };
 
 #endif

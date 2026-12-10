@@ -34,6 +34,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QHeaderView>
 #include <QMainWindow>
 
+#include <utility>
+
 extern QMainWindow *mainWindow;
 
 PortStatsWindow::PortStatsWindow(PortGroupList *pgl, QWidget *parent)
@@ -91,12 +93,21 @@ PortStatsWindow::PortStatsWindow(PortGroupList *pgl, QWidget *parent)
     tvPortStats->setItemDelegateForRow(e_COMBO_STATE, statusDelegate);
 #endif
 
-    connect(tvPortStats->selectionModel(),
-            SIGNAL(selectionChanged(
-                    const QItemSelection&, const QItemSelection&)),
-            SLOT(when_tvPortStats_selectionChanged(
-                    const QItemSelection&, const QItemSelection&)));
-    when_tvPortStats_selectionChanged(QItemSelection(), QItemSelection());
+    // The buttons follow the selection, which is also emptied (without a
+    // selectionChanged) when the model resets or loses columns, e.g. when a
+    // port group disconnects. The selection model connects to those signals
+    // of the model in setModel() above, so its slots run before ours (slots
+    // run in the order they were connected) and the selection is up to date
+    // when updateSelectionActions() reads it.
+    connect(tvPortStats->selectionModel(), &QItemSelectionModel::selectionChanged,
+            this, &PortStatsWindow::updateSelectionActions);
+    connect(tvPortStats->model(), &QAbstractItemModel::modelReset,
+            this, &PortStatsWindow::updateSelectionActions);
+    connect(tvPortStats->model(), &QAbstractItemModel::layoutChanged,
+            this, &PortStatsWindow::updateSelectionActions);
+    connect(tvPortStats->model(), &QAbstractItemModel::columnsRemoved,
+            this, &PortStatsWindow::updateSelectionActions);
+    updateSelectionActions();
 }
 
 PortStatsWindow::~PortStatsWindow()
@@ -128,22 +139,24 @@ void PortStatsWindow::showMyReservedPortsOnly(bool enabled)
 
 /* ------------- SLOTS (private) -------------- */
 
-void PortStatsWindow::when_tvPortStats_selectionChanged(
-        const QItemSelection& /*selected*/,
-        const QItemSelection& /*deselected*/)
+QModelIndexList PortStatsWindow::selectedSourceColumns() const
 {
-    QModelIndexList indexList = 
+    QModelIndexList indexList =
             tvPortStats->selectionModel()->selectedColumns();
 
-    if (proxyStatsModel) {
-        selectedColumns.clear();
-        foreach(QModelIndex index, indexList)
-            selectedColumns.append(proxyStatsModel->mapToSource(index));
-    }
-    else 
-        selectedColumns = indexList;
+    if (!proxyStatsModel)
+        return indexList;
 
-    bool isEmpty = selectedColumns.isEmpty();
+    QModelIndexList sourceList;
+    sourceList.reserve(indexList.size());
+    for (const QModelIndex &index : std::as_const(indexList))
+        sourceList.append(proxyStatsModel->mapToSource(index));
+    return sourceList;
+}
+
+void PortStatsWindow::updateSelectionActions()
+{
+    bool isEmpty = selectedSourceColumns().isEmpty();
 
     tbStartTransmit->setDisabled(isEmpty);
     tbStopTransmit->setDisabled(isEmpty);
@@ -164,7 +177,7 @@ void PortStatsWindow::on_tbStartTransmit_clicked()
     QList<PortStatsModel::PortGroupAndPortList>    pgpl;
 
     // Get selected ports
-    model->portListFromIndex(selectedColumns, pgpl);
+    model->portListFromIndex(selectedSourceColumns(), pgpl);
 
     // Clear selected ports, portgroup by portgroup
     for (int i = 0; i < pgpl.size(); i++)
@@ -179,7 +192,7 @@ void PortStatsWindow::on_tbStopTransmit_clicked()
     QList<PortStatsModel::PortGroupAndPortList>    pgpl;
 
     // Get selected ports
-    model->portListFromIndex(selectedColumns, pgpl);
+    model->portListFromIndex(selectedSourceColumns(), pgpl);
 
     // Clear selected ports, portgroup by portgroup
     for (int i = 0; i < pgpl.size(); i++)
@@ -195,7 +208,7 @@ void PortStatsWindow::on_tbStartCapture_clicked()
     QList<PortStatsModel::PortGroupAndPortList>    pgpl;
 
     // Get selected ports
-    model->portListFromIndex(selectedColumns, pgpl);
+    model->portListFromIndex(selectedSourceColumns(), pgpl);
 
     // Clear selected ports, portgroup by portgroup
     for (int i = 0; i < pgpl.size(); i++)
@@ -211,7 +224,7 @@ void PortStatsWindow::on_tbStopCapture_clicked()
     QList<PortStatsModel::PortGroupAndPortList>    pgpl;
 
     // Get selected ports
-    model->portListFromIndex(selectedColumns, pgpl);
+    model->portListFromIndex(selectedSourceColumns(), pgpl);
 
     // Clear selected ports, portgroup by portgroup
     for (int i = 0; i < pgpl.size(); i++)
@@ -227,7 +240,7 @@ void PortStatsWindow::on_tbViewCapture_clicked()
     QList<PortStatsModel::PortGroupAndPortList>    pgpl;
 
     // Get selected ports
-    model->portListFromIndex(selectedColumns, pgpl);
+    model->portListFromIndex(selectedSourceColumns(), pgpl);
 
     // Clear selected ports, portgroup by portgroup
     for (int i = 0; i < pgpl.size(); i++)
@@ -242,7 +255,7 @@ void PortStatsWindow::on_tbResolveNeighbors_clicked()
     QList<PortStatsModel::PortGroupAndPortList>    portList;
 
     // Get selected ports
-    model->portListFromIndex(selectedColumns, portList);
+    model->portListFromIndex(selectedSourceColumns(), portList);
 
     // Resolve ARP/ND for selected ports, portgroup by portgroup
     for (int i = 0; i < portList.size(); i++)
@@ -264,7 +277,7 @@ void PortStatsWindow::on_tbClearNeighbors_clicked()
     QList<PortStatsModel::PortGroupAndPortList>    portList;
 
     // Get selected ports
-    model->portListFromIndex(selectedColumns, portList);
+    model->portListFromIndex(selectedSourceColumns(), portList);
 
     // Clear ARP/ND for ports, portgroup by portgroup
     for (int i = 0; i < portList.size(); i++)
@@ -286,7 +299,7 @@ void PortStatsWindow::on_tbClear_clicked()
     QList<PortStatsModel::PortGroupAndPortList>    portList;
 
     // Get selected ports
-    model->portListFromIndex(selectedColumns, portList);
+    model->portListFromIndex(selectedSourceColumns(), portList);
 
     // Clear selected ports, portgroup by portgroup
     for (int i = 0; i < portList.size(); i++)
@@ -337,7 +350,7 @@ void PortStatsWindow::on_tbGetStreamStats_clicked()
     StreamStatsModel *streamStatsModel;
 
     // Get selected ports
-    model->portListFromIndex(selectedColumns, portList);
+    model->portListFromIndex(selectedSourceColumns(), portList);
 
     if (portList.size()) {
         QDockWidget *dock = new QDockWidget(mainWindow);

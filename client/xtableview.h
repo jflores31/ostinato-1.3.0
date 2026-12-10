@@ -85,12 +85,12 @@ public slots:
         QMimeData *mimeData = model()->mimeData(selected);
         copyPlainText(selected, mimeData);
         qApp->clipboard()->setMimeData(mimeData);
-        qDebug("Copied data in %d format(s) to clipboard",
-                mimeData->formats().size());
+        qDebug("Copied data in %lld format(s) to clipboard",
+                qlonglong(mimeData->formats().size()));
         for (int i = 0; i < mimeData->formats().size(); i++) {
-            qDebug("    %d: %s, %d bytes", i+1,
+            qDebug("    %d: %s, %lld bytes", i+1,
                     qPrintable(mimeData->formats().at(i)),
-                    mimeData->data(mimeData->formats().at(i)).size());
+                    qlonglong(mimeData->data(mimeData->formats().at(i)).size()));
         }
     }
 
@@ -103,8 +103,8 @@ public slots:
 
         if (selectionModel()->hasSelection()
                 && selectionModel()->selection().size() > 1) {
-            qWarning("Cannot paste into multiple(%d) selections",
-                    selectionModel()->selection().size());
+            qWarning("Cannot paste into multiple(%lld) selections",
+                    qlonglong(selectionModel()->selection().size()));
             return;
         }
 
@@ -131,7 +131,7 @@ protected:
         if (!model()->hasChildren())  {
             QPainter painter(viewport());
             style()->drawItemText(&painter, viewport()->rect(),
-                    layoutDirection() | Qt::AlignCenter, palette(),
+                    Qt::AlignCenter, palette(),
                     true, whatsThis(), QPalette::WindowText);
         }
         else

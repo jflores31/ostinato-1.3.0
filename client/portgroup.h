@@ -21,8 +21,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define _PORT_GROUP_H
 
 #include "port.h"
+#include <QByteArray>
 #include <QElapsedTimer>
 #include <QHostAddress>
+#include <QSet>
 #include <QTcpSocket>
 
 #include "../common/protocol.pb.h"
@@ -56,6 +58,7 @@ private:
     QString        mUserAlias;            // user defined
 
     bool            reconnect;
+    bool            connectWhenDisconnected_ = false;
     int             reconnectAfter;     // time in milliseconds
     static const int kMinReconnectWaitTime = 2000; // ms
     static const int kMaxReconnectWaitTime = 60000; // ms
@@ -63,6 +66,7 @@ private:
     PbRpcChannel    *rpcChannel;
     PbRpcController *statsController;
     bool            isGetStatsPending_;
+    QSet<quint32>   viewCapturePending_; // ids of the ports with a View Capture
     QElapsedTimer   applyTimer_;
 
     OstProto::OstService::Stub *serviceStub;
@@ -91,7 +95,16 @@ public:
         compat = kUnknown;
         rpcChannel->establish(serverName, port);
     }
-    void disconnectFromHost() { reconnect = false; rpcChannel->tearDown(); }
+    void disconnectFromHost() {
+        reconnect = false;
+        connectWhenDisconnected_ = false;
+        rpcChannel->tearDown();
+    }
+
+    // Connects, as soon as the channel is down if it is not yet. The token is
+    // asked from rpcTokenMemory() at each connection, so the one entered a
+    // moment ago is used
+    void connectWithNewToken();
 
     void setConfigAtConnect(const OstProto::PortGroupContent *config);
 
@@ -110,8 +123,13 @@ public:
     QAbstractSocket::SocketState state() const {
         if (compat == kIncompatible)
             return QAbstractSocket::SocketState(-1);
-        return rpcChannel->state(); 
-    }    
+        return rpcChannel->state();
+    }
+    // The state of the socket itself: unlike state(), it is not hidden
+    // behind -1 once drone refused the connection (kIncompatible)
+    QAbstractSocket::SocketState socketState() const {
+        return rpcChannel->state();
+    }
 
     void processVersionCompatibility(PbRpcController *controller);
     void processPortIdList(PbRpcController *controller);
@@ -148,6 +166,8 @@ public:
             int portIndex,
             PbRpcController *controller);
 
+    bool portIdAt(uint portIndex, quint32 *portId) const;
+
     void startTx(QList<uint> *portList = NULL);
     void processStartTxAck(PbRpcController *controller);
     void stopTx(QList<uint> *portList = NULL);
@@ -175,6 +195,8 @@ public:
     void processStreamStatsList(PbRpcController *controller);
 
 signals:
+    // Drone refused the connection: it needs a token (missing or wrong)
+    void authenticationRequired(quint32 portGroupId);
     void applyFinished();
     void portGroupDataChanged(int portGroupId, int portId = 0xFFFF);
     void portListAboutToBeChanged(quint32 portGroupId);
@@ -189,6 +211,7 @@ private slots:
     void on_rpcChannel_connected();
     void on_rpcChannel_disconnected();
     void on_rpcChannel_error(QAbstractSocket::SocketError socketError);
+    void on_rpcChannel_callTimedOut(int methodId);
 
     void on_rpcChannel_notification(int notifType, 
             ::google::protobuf::Message *notification);

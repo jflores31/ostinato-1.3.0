@@ -22,8 +22,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "ui_portwidget.h"
 #include <QModelIndex>
+#include <QString>
 #include <QWidget>
 
+class FieldFeedback;
 class PortGroupList;
 
 class PortWidget : public QWidget, private Ui::PortWidget
@@ -55,6 +57,16 @@ private slots:
 private:
     PortGroupList *plm{nullptr}; // FIXME: rename to portGroups_?
     QModelIndex currentPortIndex_;
+
+    // Why the last rate the user typed was not applied
+    FieldFeedback *rateFeedback_ = nullptr;
+
+    // What updatePortRates() put in the rate fields: an editingFinished() of
+    // a field the user did not change must not apply it again (the shown text
+    // is rounded, a load of 0.00001 % shows as the minimum)
+    QString shownPacketRateText_;
+    QString shownBitRateText_;
+    double shownLoadPercent_ = 0;
 };
 
 #endif

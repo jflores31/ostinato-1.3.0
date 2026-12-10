@@ -21,6 +21,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QRegularExpression>
 
 #include "streamconfigdialog.h"
+#include "framelencheck.h"
+#include "countcheck.h"
+#include "fieldfeedback.h"
+#include "framelenfeedback.h"
+#include "preflightbox.h"
+#include "ratecalc.h"
 #include "stream.h"
 #include "abstractprotocol.h"
 #include "abstractprotocolconfig.h"
@@ -31,7 +37,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "../common/protocolmanager.h"
 #include "../common/protocolwidgetfactory.h"
 
-#include "xqlocale.h"
 #include "settings.h"
 
 #include <QButtonGroup>
@@ -43,8 +48,6 @@ extern ProtocolWidgetFactory *OstProtocolWidgetFactory;
 QRect StreamConfigDialog::lastGeometry;
 int StreamConfigDialog::lastTopLevelTabIndex = 0;
 int StreamConfigDialog::lastProtocolDataIndex = 0;
-
-static const uint kEthFrameOverHead = 20;
 
 StreamConfigDialog::StreamConfigDialog(
         QList<Stream*> &streamList,
@@ -322,8 +325,34 @@ void StreamConfigDialog::setupUiExtra()
     lePktLen->setValidator(new QIntValidator(MIN_PKT_LEN, MAX_PKT_LEN, this));
     lePktLenMin->setValidator(new QIntValidator(MIN_PKT_LEN, MAX_PKT_LEN,this));
     lePktLenMax->setValidator(new QIntValidator(MIN_PKT_LEN, MAX_PKT_LEN,this));
+    frameLenFeedback_ = new FrameLengthFeedback(cmbPktLenMode, lePktLen,
+            lePktLenMin, lePktLenMax, lblPktLenError, MIN_PKT_LEN,
+            MAX_PKT_LEN, this);
 
-    lePacketsPerBurst->setValidator(new QIntValidator(1, 0x7FFFFFFF,this));
+    // The rate checks read the members, which outlive the feedback object
+    rateFeedback_ = new FieldFeedback(lblRateError, this);
+    rateFeedback_->addField(lePacketsPerSec, [this](const QString &t) {
+        return packetRateShown_.check(t).error;
+    });
+    rateFeedback_->addField(leBurstsPerSec, [this](const QString &t) {
+        return burstRateShown_.check(t).error;
+    });
+    rateFeedback_->addField(leBitsPerSec, [this](const QString &t) {
+        return bitRateShown_.check(t).error;
+    });
+
+    // No validator on the numbers: the message below the group says why a
+    // value is not valid
+    countFeedback_ = new FieldFeedback(lblCountError, this);
+    countFeedback_->addField(leNumPackets, [](const QString &t) {
+        return checkCountInput(t, CountField::Packets).error;
+    });
+    countFeedback_->addField(leNumBursts, [](const QString &t) {
+        return checkCountInput(t, CountField::Bursts).error;
+    });
+    countFeedback_->addField(lePacketsPerBurst, [](const QString &t) {
+        return checkCountInput(t, CountField::PacketsPerBurst).error;
+    });
 
     /*
     ** Setup Connections
@@ -408,42 +437,16 @@ void StreamConfigDialog::storeProtocolWidgets()
     delete iter;
 }
 
-void StreamConfigDialog::on_cmbPktLenMode_currentTextChanged(const QString &mode)
+void StreamConfigDialog::on_cmbPktLenMode_currentIndexChanged(int index)
 {
-    if (mode == "Fixed")
-    {
-        lePktLen->setEnabled(true);
-        lePktLenMin->setDisabled(true);
-        lePktLenMax->setDisabled(true);
-    }
-    else if (mode == "Increment")
-    {
-        lePktLen->setDisabled(true);
-        lePktLenMin->setEnabled(true);
-        lePktLenMax->setEnabled(true);
-    }
-    else if (mode == "Decrement")
-    {
-        lePktLen->setDisabled(true);
-        lePktLenMin->setEnabled(true);
-        lePktLenMax->setEnabled(true);
-    }
-    else if (mode == "Random")
-    {
-        lePktLen->setDisabled(true);
-        lePktLenMin->setEnabled(true);
-        lePktLenMax->setEnabled(true);
-    }
-    else if (mode == "IMIX")
-    {
-        lePktLen->setDisabled(true);
-        lePktLenMin->setDisabled(true);
-        lePktLenMax->setDisabled(true);
-    }
-    else
-    {
-        qWarning("Unhandled/Unknown PktLenMode = %s", qPrintable(mode));
-    }
+    const FrameLengthFieldsEnabled enabled = frameLengthFieldsEnabled(index);
+
+    lePktLen->setEnabled(enabled.len);
+    lePktLenMin->setEnabled(enabled.min);
+    lePktLenMax->setEnabled(enabled.max);
+
+    if (index < StreamBase::e_fl_fixed || index > StreamBase::e_fl_imix)
+        qWarning("Unhandled/Unknown PktLenMode = %d", index);
 }
 
 void StreamConfigDialog::on_tbSelectProtocols_currentChanged(int index)
@@ -850,11 +853,11 @@ void StreamConfigDialog::__updateProtocol(int level, int newId)
 
     if (!isUpdateInProgress)
     {
-        int ret;
+        bool ret;
         AbstractProtocol *p;
 
         ret = skipProtocols(level-1);
-        Q_ASSERT(ret == true);
+        Q_ASSERT(ret);
         Q_UNUSED(ret);
 
         Q_ASSERT(oldId != newId);
@@ -999,6 +1002,10 @@ void StreamConfigDialog::LoadCurrentStream()
     QString    str;
 
     qDebug("loading mpStream %p", mpStream);
+    // Another stream: the message of the previous one does not apply
+    frameLenFeedback_->clear();
+    rateFeedback_->clear();
+    countFeedback_->clear();
     variableFieldsWidget->setStream(mpStream);
 
     QDialog::setWindowTitle(QString("%1 [%2]").arg(_windowTitle)
@@ -1073,10 +1080,16 @@ void StreamConfigDialog::LoadCurrentStream()
         leNumPackets->setText(QString().setNum(mpStream->numPackets()));
         leNumBursts->setText(QString().setNum(mpStream->numBursts()));
         lePacketsPerBurst->setText(QString().setNum(mpStream->burstSize()));
-        lePacketsPerSec->setText(
-                QString("%L1").arg(mpStream->packetRate(), 0, 'f', 4));
-        leBurstsPerSec->setText(
-                QString("%L1").arg(mpStream->burstRate(), 0, 'f', 4));
+        // The exact rates are set before the text: setText() runs the
+        // textChanged() handlers, which read them
+        packetRateShown_.shownText =
+                QString("%L1").arg(mpStream->packetRate(), 0, 'f', 4);
+        packetRateShown_.value = mpStream->packetRate();
+        lePacketsPerSec->setText(packetRateShown_.shownText);
+        burstRateShown_.shownText =
+                QString("%L1").arg(mpStream->burstRate(), 0, 'f', 4);
+        burstRateShown_.value = mpStream->burstRate();
+        leBurstsPerSec->setText(burstRateShown_.shownText);
         // TODO(MED): Change this when we support goto to specific stream
         leStreamId->setText(QString("0"));
 
@@ -1130,13 +1143,25 @@ void StreamConfigDialog::StoreCurrentStream()
         if (rbActionGotoStream->isChecked())
             pStream->setNextWhat(Stream::e_nw_goto_id);
 
-        pStream->setNumPackets(leNumPackets->text().toULong(&isOk));
-        pStream->setNumBursts(leNumBursts->text().toULong(&isOk));
-        pStream->setBurstSize(lePacketsPerBurst->text().toULong(&isOk));
+        // A number that is not valid keeps the stream's value: only a field
+        // that is disabled can still hold one here, OK refuses the others
+        const CountCheck numPackets = checkCountInput(leNumPackets->text(),
+                CountField::Packets);
+        if (numPackets.ok)
+            pStream->setNumPackets(numPackets.value);
+        const CountCheck numBursts = checkCountInput(leNumBursts->text(),
+                CountField::Bursts);
+        if (numBursts.ok)
+            pStream->setNumBursts(numBursts.value);
+        const CountCheck burstSize = checkCountInput(lePacketsPerBurst->text(),
+                CountField::PacketsPerBurst);
+        if (burstSize.ok)
+            pStream->setBurstSize(burstSize.value);
+        // An invalid rate stores 0; isCurrentStreamValid() refuses it
         pStream->setPacketRate(
-                XLocale().toDouble(lePacketsPerSec->text(), &isOk));
+                packetRateShown_.check(lePacketsPerSec->text()).value);
         pStream->setBurstRate(
-                XLocale().toDouble(leBurstsPerSec->text(), &isOk));
+                burstRateShown_.check(leBurstsPerSec->text()).value);
     }
 }
 
@@ -1171,67 +1196,210 @@ void StreamConfigDialog::on_lePacketsPerBurst_textChanged(const QString &/*text*
 
 void StreamConfigDialog::on_lePacketsPerSec_textChanged(const QString &text)
 {
-    bool isOk;
     Stream *pStream = mpStream;
     uint frameLen = pStream->frameLenAvg();
 
     if (rbSendPackets->isChecked())
     {
-        double pktsPerSec = XLocale().toDouble(text, &isOk);
-        double bitsPerSec = pktsPerSec * double((frameLen+kEthFrameOverHead)*8);
+        const RateCheck r = packetRateShown_.check(text);
 
-        if (rbPacketsPerSec->isChecked())
-            leBitsPerSec->setText(QString("%L1").arg(bitsPerSec, 0, 'f', 0));
-        leGapIbg->setText(QString("0.0"));
-        leGapIpg->setText(QString("%L1").arg(1/double(pktsPerSec), 0, 'f', 9));
+        if (r.ok)
+        {
+            if (rbPacketsPerSec->isChecked())
+            {
+                // The exact bits go in before the text, as for the other
+                // rate fields
+                const double bitsPerSec = lineBitRate(r.value, frameLen);
+                const QString bitsText =
+                        QString("%L1").arg(bitsPerSec, 0, 'f', 0);
+                bitRateShown_ = {bitsText, bitsPerSec};
+                leBitsPerSec->setText(bitsText);
+            }
+            leGapIbg->setText(QString("0.0"));
+            leGapIpg->setText(QString("%L1").arg(1/r.value, 0, 'f', 9));
+        }
+        else
+        {
+            if (rbPacketsPerSec->isChecked())
+            {
+                bitRateShown_ = {};
+                leBitsPerSec->clear();
+            }
+            leGapIbg->setText(QString("0.0"));
+            leGapIpg->clear();
+        }
     }
 }
 
 void StreamConfigDialog::on_leBurstsPerSec_textChanged(const QString &text)
 {
-    bool isOk;
     Stream *pStream = mpStream;
-    uint burstSize = lePacketsPerBurst->text().toULong(&isOk);
+    // 0 when it is not valid
+    const quint32 burstSize = checkCountInput(lePacketsPerBurst->text(),
+            CountField::PacketsPerBurst).value;
     uint frameLen = pStream->frameLenAvg();
 
     qDebug("start of %s(%s)", __FUNCTION__, qPrintable(text));
 
     if (rbSendBursts->isChecked())
     {
-        double burstsPerSec = XLocale().toDouble(text, &isOk);
-        double bitsPerSec = burstsPerSec *
-                double(burstSize * (frameLen + kEthFrameOverHead) * 8);
-        if (rbBurstsPerSec->isChecked())
-            leBitsPerSec->setText(QString("%L1").arg(bitsPerSec, 0, 'f', 0));
-        leGapIbg->setText(QString("%L1").arg(1/double(burstsPerSec), 0, 'f',9));
-        leGapIpg->setText(QString("0.0"));
+        const RateCheck r = burstRateShown_.check(text);
+
+        if (r.ok)
+        {
+            if (rbBurstsPerSec->isChecked())
+            {
+                const double bitsPerSec =
+                        lineBitRate(r.value, frameLen, burstSize);
+                const QString bitsText =
+                        QString("%L1").arg(bitsPerSec, 0, 'f', 0);
+                bitRateShown_ = {bitsText, bitsPerSec};
+                leBitsPerSec->setText(bitsText);
+            }
+            leGapIbg->setText(QString("%L1").arg(1/r.value, 0, 'f', 9));
+            leGapIpg->setText(QString("0.0"));
+        }
+        else
+        {
+            if (rbBurstsPerSec->isChecked())
+            {
+                bitRateShown_ = {};
+                leBitsPerSec->clear();
+            }
+            leGapIbg->clear();
+            leGapIpg->setText(QString("0.0"));
+        }
     }
     qDebug("end of %s", __FUNCTION__);
 }
 
 void StreamConfigDialog::on_leBitsPerSec_textEdited(const QString &text)
 {
-    bool isOk;
     Stream *pStream = mpStream;
-    uint burstSize = lePacketsPerBurst->text().toULong(&isOk);
+    // 0 when it is not valid
+    const quint32 burstSize = checkCountInput(lePacketsPerBurst->text(),
+            CountField::PacketsPerBurst).value;
     uint frameLen = pStream->frameLenAvg();
+    const RateCheck b = bitRateShown_.check(text);
 
+    // The exact rate goes in first: setText() runs the textChanged() handler,
+    // which reads it. Without a valid bit rate the field is left empty.
     if (rbSendPackets->isChecked())
     {
-        double pktsPerSec = XLocale().toDouble(text, &isOk)/
-                double((frameLen+kEthFrameOverHead)*8);
-        lePacketsPerSec->setText(QString("%L1").arg(pktsPerSec, 0, 'f', 4));
+        if (b.ok)
+        {
+            const double pktsPerSec = rateForLineBitRate(b.value, frameLen);
+            packetRateShown_.shownText =
+                    QString("%L1").arg(pktsPerSec, 0, 'f', 4);
+            packetRateShown_.value = pktsPerSec;
+            lePacketsPerSec->setText(packetRateShown_.shownText);
+        }
+        else
+        {
+            packetRateShown_ = {};
+            lePacketsPerSec->setText(QString());
+        }
     }
     else if (rbSendBursts->isChecked())
     {
-        double burstsPerSec = XLocale().toDouble(text, &isOk)/
-                double(burstSize * (frameLen + kEthFrameOverHead) * 8);
-        leBurstsPerSec->setText(QString("%L1").arg(burstsPerSec, 0, 'f', 4));
+        if (b.ok)
+        {
+            const double burstsPerSec =
+                    rateForLineBitRate(b.value, frameLen, burstSize);
+            burstRateShown_.shownText =
+                    QString("%L1").arg(burstsPerSec, 0, 'f', 4);
+            burstRateShown_.value = burstsPerSec;
+            leBurstsPerSec->setText(burstRateShown_.shownText);
+        }
+        else
+        {
+            burstRateShown_ = {};
+            leBurstsPerSec->setText(QString());
+        }
     }
 }
 
 bool StreamConfigDialog::isCurrentStreamValid()
 {
+    const FrameLengthCheck lenCheck = checkFrameLengthInput(
+            cmbPktLenMode->currentIndex(), lePktLen->text(),
+            lePktLenMin->text(), lePktLenMax->text(),
+            MIN_PKT_LEN, MAX_PKT_LEN);
+    if (lenCheck.field != FrameLengthField::None)
+    {
+        QMessageBox::warning(this, tr("Invalid Frame Length"), lenCheck.error);
+        twTopLevel->setCurrentWidget(packetConfigTab);
+
+        QLineEdit *field = lePktLen;
+        if (lenCheck.field == FrameLengthField::Min)
+            field = lePktLenMin;
+        else if (lenCheck.field == FrameLengthField::Max)
+            field = lePktLenMax;
+        field->setFocus();
+        field->selectAll();
+        return false;
+    }
+
+    // The numbers the user can edit: the enabled ones, in the order of the
+    // dialog
+    {
+        struct NumberField {
+            QLineEdit *field;
+            CountField kind;
+        };
+        const NumberField numbers[] = {
+            {leNumPackets, CountField::Packets},
+            {leNumBursts, CountField::Bursts},
+            {lePacketsPerBurst, CountField::PacketsPerBurst},
+        };
+        for (const NumberField &n : numbers)
+        {
+            if (!n.field->isEnabled())
+                continue;
+
+            const CountCheck countCheck = checkCountInput(n.field->text(),
+                                                          n.kind);
+            if (countCheck.ok)
+                continue;
+
+            QMessageBox::warning(this, tr("Invalid Number"), countCheck.error);
+            twTopLevel->setCurrentWidget(streamControlTab);
+            n.field->setFocus();
+            n.field->selectAll();
+            return false;
+        }
+    }
+
+    // The rate of the send unit in use; the Bits/Sec field is the one at fault
+    // when it is the one the user types in
+    {
+        RateCheck rateCheck;
+        QLineEdit *rateField = lePacketsPerSec;
+        bool checkRate = true;
+
+        if (rbSendPackets->isChecked())
+            rateCheck = packetRateShown_.check(lePacketsPerSec->text());
+        else if (rbSendBursts->isChecked())
+        {
+            rateCheck = burstRateShown_.check(leBurstsPerSec->text());
+            rateField = leBurstsPerSec;
+        }
+        else
+            checkRate = false;
+
+        if (rbBitsPerSec->isChecked())
+            rateField = leBitsPerSec;
+
+        if (checkRate && !rateCheck.ok)
+        {
+            QMessageBox::warning(this, tr("Invalid Rate"), rateCheck.error);
+            twTopLevel->setCurrentWidget(streamControlTab);
+            rateField->setFocus();
+            rateField->selectAll();
+            return false;
+        }
+    }
+
     QStringList log;
 
     if ((mPort.transmitMode() == OstProto::kInterleavedTransmit)
@@ -1252,15 +1420,10 @@ bool StreamConfigDialog::isCurrentStreamValid()
 
     if (log.size())
     {
-        if (QMessageBox::warning(this, "Preflight Check",
-                    tr("<p>We found possible problems with this stream -</p>")
-                    + "<ul>"
-                    + log.replaceInStrings(QRegularExpression("(.*)"), "<li>\\1</li>")
-                        .join("\n")
-                    + "</ul>"
-                    + tr("<p>Ignore?</p>"),
-                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) 
-                == QMessageBox::No)
+        QMessageBox box(this);
+        auto b = setupPreflightBox(box, log);
+        box.exec();
+        if (box.clickedButton() != b.continueAnyway)
             return false;
     }
 

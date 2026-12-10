@@ -1,6 +1,6 @@
 ---
 name: ostinato-build-windows
-description: Build, test, package, publish and check Ostinato 1.3.0 ported to Qt 6.8 + MSVC + CMake on Windows x64 (this repo). Use it for any configure/compile/link, ctest, cmake --install, windeployqt, launcher, theme or font deployment task here, for a GitHub Release or the NuGet package on GitHub Packages, for running the app to see a change working, and whenever a build, a test or the installed app fails (protobuf, Npcap/WinPcap, missing Qt plugins or DLLs, QSS themes, drone not starting) - even when the user only says "compila", "prueba", "empaqueta", "instala", "publica" or "¿funciona?".
+description: Build, test, package, publish and check Ostinato 1.3.0 ported to Qt 6.12 + MSVC + CMake on Windows x64 (this repo). Use it for any configure/compile/link, ctest, cmake --install, windeployqt, launcher, theme or font deployment task here, for a GitHub Release or the NuGet package on GitHub Packages, for running the app to see a change working, and whenever a build, a test or the installed app fails (protobuf, Npcap/WinPcap, missing Qt plugins or DLLs, QSS themes, drone not starting) - even when the user only says "compila", "prueba", "empaqueta", "instala", "publica" or "¿funciona?".
 ---
 
 # Ostinato on Windows: build, test, package, check
@@ -15,7 +15,7 @@ Enter the VS Build Tools x64 developer shell in the PowerShell session that will
 . .claude/skills/ostinato-build-windows/scripts/devshell.ps1
 ```
 
-It prints `"vswhere.exe" no se reconoce...` - harmless. Paths it relies on, all in `CMakePresets.json`: Qt 6.8.3 `msvc2022_64` in `C:\Qt\6.8.3\msvc2022_64`, Npcap SDK in `D:\SDK\npcap-sdk`, vcpkg from Build Tools. On another machine override them in a gitignored `CMakeUserPresets.json` rather than editing the presets.
+It prints `"vswhere.exe" no se reconoce...` - harmless. Paths it relies on, all in `CMakePresets.json`: Qt 6.12.1 `msvc2022_64` in `C:\Qt\6.12.1\msvc2022_64`, Npcap SDK in `D:\SDK\npcap-sdk`, vcpkg from Build Tools. On another machine override them in a gitignored `CMakeUserPresets.json` rather than editing the presets.
 
 ## 2. Build and test loop
 
@@ -34,7 +34,7 @@ ctest --preset msvc-release --timeout 60     # all Qt Test executables
 
 Tests do not show what the user sees, so for UI changes run the real program:
 
-- From the build tree `out\build\msvc-release\` (with `C:\Qt\6.8.3\msvc2022_64\bin` in `PATH`). `ostinato.exe` starts `drone.exe` from its own directory.
+- From the build tree `out\build\msvc-release\` (with `C:\Qt\6.12.1\msvc2022_64\bin` in `PATH`). `ostinato.exe` starts `drone.exe` from its own directory.
 - **Portable mode** gives a known state: an `ostinato.ini` next to `ostinato.exe` replaces the registry settings. Use an empty one for the default dock layout, `[General]` + `Theme=fluent-dark` (etc.) to start with a theme. Copy the executables to a scratch folder for this rather than leaving an ini in the build tree.
 - **Logs:** release builds log only with `-d`; set `QT_FORCE_STDERR_LOGGING=1` and redirect stderr. Qt writes it in the ANSI code page: read it with `Get-Content -Encoding Default`.
 - **Screenshots:** `scripts/probe.ps1 -Exe <ostinato.exe> -Out <png> -Log <log> [-AppArgs ...]` starts the program, lists its visible windows (main window, message boxes - a splash still up shows as an extra window), brings the top one to the front, captures the area and stops only the processes it started. Without bringing the window to the front the capture shows whatever covers it.

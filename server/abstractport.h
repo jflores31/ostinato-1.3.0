@@ -112,6 +112,15 @@ public:
             uint repeatInterval) = 0;
     int updatePacketList();
 
+    // Packet list memory limit in bytes (0 = no limit), and whether the last
+    // packet list build stopped at it
+    virtual void setPacketListMemoryLimit(quint64 /*bytes*/) {}
+    virtual quint64 packetListMemoryLimit() const { return 0; }
+    virtual bool packetListMemoryLimitReached() const { return false; }
+
+    // Largest packet of the packet list, in bytes
+    static const int kMaxPktSize = 16384;
+
     virtual void startTransmit() = 0;
     virtual void stopTransmit() = 0;
     virtual bool isTransmitOn() = 0;
@@ -155,6 +164,11 @@ protected:
     int updatePacketListSequential();
     int updatePacketListInterleaved();
 
+    // Called when a packet could not be added to the packet list: empties the
+    // list and returns the error to report, FrameValueAttrib::MemoryLimitError
+    // if the packet list memory limit was reached, OutOfMemoryError if not
+    int packetListAppendFailed();
+
     bool isUsable_;
     OstProto::Port          data_;
     OstProto::LinkState     linkState_;
@@ -175,7 +189,6 @@ protected:
 private:
     bool    isSendQueueDirty_;
 
-    static const int kMaxPktSize = 16384;
     uchar   pktBuf_[kMaxPktSize];
 
     // When finding a corresponding device for a packet, we need to inspect

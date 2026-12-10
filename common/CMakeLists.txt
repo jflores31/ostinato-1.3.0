@@ -1,12 +1,12 @@
-# Version strings shared by client, drone and tests (replaces version.pri).
+# Version strings shared by client, drone and tests.
 configure_file(version.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/version.cpp @ONLY)
 add_library(ostversion STATIC version.h ${CMAKE_CURRENT_BINARY_DIR}/version.cpp)
 target_include_directories(ostversion PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
-# Protocol library (mirrors common/ostproto.pro) and protocol GUI library
-# (mirrors common/ostprotogui.pro). Generated *.pb.h/*.pb.cc land in this
-# directory's binary dir, which is exported as a PUBLIC include path so that
-# '#include "protocol.pb.h"' keeps working everywhere.
+# Protocol library (ostproto) and protocol GUI library (ostprotogui).
+# Generated *.pb.h/*.pb.cc land in this directory's binary dir, which is
+# exported as a PUBLIC include path so that '#include "protocol.pb.h"'
+# keeps working everywhere.
 
 set(OSTPROTO_PROTOS
     protocol.proto
@@ -52,7 +52,6 @@ add_library(ostproto STATIC
     protocollist.h
     protocollistiterator.h
     streambase.h
-    updater.h
     mac.h
     vlan.h
     svlan.h
@@ -89,7 +88,6 @@ add_library(ostproto STATIC
     protocollist.cpp
     protocollistiterator.cpp
     streambase.cpp
-    updater.cpp
     mac.cpp
     vlan.cpp
     svlan.cpp

@@ -20,17 +20,26 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portswindow.h"
 #include <QRegularExpression>
 
+#include "applyhinttext.h"
 #include "applymsg.h"
+#include "deletebox.h"
 #include "deviceswidget.h"
 #include "fileformat.pb.h"
+#include "log.h"
 #include "portconfigdialog.h"
 #include "portgrouplist.h"
+#include "portviewactions.h"
 #include "portwidget.h"
+#include "relativefont.h"
 #include "richtexticon.h"
+#include "rpctokenstore.h"
+#include "sessioncheck.h"
 #include "settings.h"
 #include "statuscolor.h"
 #include "streamswidget.h"
+#include "tokendialog.h"
 
+#include <QApplication>
 #include <QImage>
 #include <QInputDialog>
 #include <QMainWindow>
@@ -40,6 +49,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QTimer>
 
 extern QMainWindow *mainWindow;
+
+namespace {
+
+// Font sizes of the empty view as multiples of the application font: upstream
+// sets 14 pt and 10 pt, which are these factors at 9 pt, the default size of
+// Windows. They follow the text size of the system (WCAG 1.4.4).
+const qreal kEmptyTitleFontFactor = 14.0 / 9.0;
+const qreal kEmptyHintFontFactor = 10.0 / 9.0;
+
+} // namespace
 
 PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
     : QWidget(parent), proxyPortModel(NULL)
@@ -54,6 +73,7 @@ PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
     applyHint->setResourceProvider(richTextIconProvider());    // {transmit}
 
     emptyLogo->setAlignment(Qt::AlignCenter);
+    updateEmptyViewFonts();
     updateThemedIcons();
 
     applyMsg_ = new ApplyMessage();
@@ -68,6 +88,8 @@ PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
     tvPortList->addAction(actionDelete_Port_Group);
     tvPortList->addAction(actionConnect_Port_Group);
     tvPortList->addAction(actionDisconnect_Port_Group);
+    tvPortList->addAction(actionSet_Port_Group_Token);
+    tvPortList->addAction(actionForget_Port_Group_Token);
 
     tvPortList->addAction(actionExclusive_Control);
     tvPortList->addAction(actionPort_Configuration);
@@ -108,6 +130,12 @@ PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
 
     connect(plm->getPortModel(), SIGNAL(modelReset()), 
         SLOT(when_portModel_reset()));
+
+    // Queued, so one token dialog never opens inside another
+    connect(plm, &PortGroupList::authenticationRequired,
+            &tokenPrompts_, &TokenPromptQueue::request);
+    connect(&tokenPrompts_, &TokenPromptQueue::promptNeeded,
+            this, &PortsWindow::showTokenPrompt, Qt::QueuedConnection);
 
     connect(actionPort_Configuration, SIGNAL(triggered()),
         SLOT(when_actionPort_Configuration_triggered()));
@@ -155,11 +183,30 @@ void PortsWindow::updateThemedIcons()
                 ? ":/icons/apply_dark.png"      // yellow accent background
                 : ":/icons/apply_white.png"));  // dark/light accent background
 
+    // The port list shows a port with changes not applied in the error
+    // colour of this theme (light or dark variant after its background)
+    plm->getPortModel()->setDirtyColor(
+                statusColor(StatusColor::Error, tvPortList));
+
     renderApplyHint();
+}
+
+// The title and the hint of the empty view are larger than the application
+// font by a fixed factor, so they follow the text size of the system
+void PortsWindow::updateEmptyViewFonts()
+{
+    const qreal base = QApplication::font().pointSizeF();
+    emptyTitle->setStyleSheet(
+                relativeFontStyle(base, kEmptyTitleFontFactor, 600));
+    emptyHint->setStyleSheet(relativeFontStyle(base, kEmptyHintFontFactor));
 }
 
 void PortsWindow::changeEvent(QEvent *event)
 {
+    if ((event->type() == QEvent::ApplicationFontChange)
+            || (event->type() == QEvent::FontChange))
+        updateEmptyViewFonts();
+
     // ThemeManager::setTheme() changes the application style sheet, and the
     // style between a theme and none (several StyleChange events), and saves
     // the theme name only afterwards, so update once control is back in the
@@ -198,11 +245,17 @@ int PortsWindow::reservedPortCount()
     return count;
 }
 
-//! Always return true
+//! Returns false, with the reason in 'error', if the session has a port group
+//! with no server port or one outside 1..65535; nothing is changed then
 bool PortsWindow::openSession(
         const OstProto::SessionContent *session,
-        QString & /*error*/)
+        QString &error)
 {
+    if (!sessionPortGroupsValid(*session, &error)) {
+        error += ". The session was not opened.";
+        return false;
+    }
+
     QProgressDialog progress("Opening Session", NULL,
                              0, session->port_groups_size(), mainWindow);
     progress.show();
@@ -374,7 +427,7 @@ void PortsWindow::when_portView_currentChanged(const QModelIndex& currentIndex,
                 updateApplyHint(plm->port(current).portGroupId(),
                                 plm->port(current).id(), true);
             else if (plm->port(current).numStreams())
-                setApplyHint("Click {transmit} to transmit packets");
+                setApplyHint(tr("Click {transmit} to transmit packets"));
             else
                 setApplyHint(QString());
         }
@@ -402,19 +455,17 @@ void PortsWindow::when_portModel_dataChanged(const QModelIndex& topLeft,
                 proxyPortModel->mapFromSource(topLeft.parent()) : 
                 topLeft.parent());
 
-#if 0 // not sure why the >= <= operators are not overloaded in QModelIndex
-    if ((tvPortList->currentIndex() >= topLeft) &&
-        (tvPortList->currentIndex() <= bottomRight))
-#endif
-    if (((topLeft < tvPortList->currentIndex()) || 
-            (topLeft == tvPortList->currentIndex())) &&
-        (((tvPortList->currentIndex() < bottomRight)) || 
-            (tvPortList->currentIndex() == bottomRight)))
+    // topLeft and bottomRight belong to the source model, the current index
+    // of the view to the proxy
+    const QModelIndex currentIndex = tvPortList->currentIndex();
+    const QModelIndex current = proxyPortModel ?
+        proxyPortModel->mapToSource(currentIndex) : currentIndex;
+
+    if (indexWithinRange(current, topLeft, bottomRight))
     {
-        // Update UI to reflect potential change in exclusive mode,
-        // transmit mode et al
-        when_portView_currentChanged(tvPortList->currentIndex(),
-                tvPortList->currentIndex());
+        // Update the actions to reflect a potential change in connection
+        // state, exclusive mode et al
+        updatePortViewActions(currentIndex);
     }
 }
 
@@ -427,14 +478,14 @@ void PortsWindow::updateApplyHint(int /*portGroupId*/, int /*portId*/,
         bool configChanged)
 {
     if (configChanged)
-        setApplyHint("Configuration has changed - "
-                     "<font color='{error}'><b>click Apply</b></font> "
-                     "to activate the changes");
+        setApplyHint(tr("Configuration has changed - "
+                        "<font color='{error}'><b>click Apply</b></font> "
+                        "to activate the changes"));
     else if (plm->getStreamModel()->rowCount() > 0)
-        setApplyHint("Configuration activated - click {transmit} "
-                     "to transmit packets");
+        setApplyHint(tr("Configuration activated - click {transmit} "
+                        "to transmit packets"));
     else
-        setApplyHint("Configuration activated");
+        setApplyHint(tr("Configuration activated"));
 }
 
 // The hint embeds the transmit icon and the error colour, which depend on
@@ -455,9 +506,13 @@ void PortsWindow::renderApplyHint()
     html.replace("{transmit}",
                  richTextIcon(":/icons/control_play.png",
                               applyHint->fontMetrics().height(),
-                              applyHint->devicePixelRatioF()));
+                              applyHint->devicePixelRatioF(),
+                              tr("Start Tx")));
     html.replace("{error}", statusColor(StatusColor::Error, applyHint).name());
     applyHint->setText(html);
+    // The icon has alt text, but a screen reader still gets an object
+    // replacement character for it: name the hint in words
+    applyHint->setAccessibleName(applyHintAccessibleText(applyHintText_));
 }
 
 void PortsWindow::updatePortViewActions(const QModelIndex& currentIndex)
@@ -489,31 +544,12 @@ void PortsWindow::updatePortViewActions(const QModelIndex& currentIndex)
         actionExclusive_Control->setDisabled(true);
         actionPort_Configuration->setDisabled(true);
 
-        switch(plm->portGroup(current).state())
-        {
-            case QAbstractSocket::UnconnectedState:
-            case QAbstractSocket::ClosingState:
-                qDebug("state = unconnected|closing");
-                actionConnect_Port_Group->setEnabled(true);
-                actionDisconnect_Port_Group->setDisabled(true);
-                break;
-
-            case QAbstractSocket::HostLookupState:
-            case QAbstractSocket::ConnectingState:
-            case QAbstractSocket::ConnectedState:
-                qDebug("state = lookup|connecting|connected");
-                actionConnect_Port_Group->setDisabled(true);
-                actionDisconnect_Port_Group->setEnabled(true);
-                break;
-
-
-            case QAbstractSocket::BoundState:
-            case QAbstractSocket::ListeningState:
-            default:
-                // FIXME(LOW): indicate error
-                qDebug("unexpected state");
-                break;
-        }
+        // By the state of the socket, not of the port group: once drone
+        // refused the connection the latter is -1 and Connect must be on
+        const PortGroupConnectActions connectActions =
+            portGroupConnectActions(plm->portGroup(current).socketState());
+        actionConnect_Port_Group->setEnabled(connectActions.connect);
+        actionDisconnect_Port_Group->setEnabled(connectActions.disconnect);
     }
     else if (plm->isPort(current))
     {
@@ -530,7 +566,25 @@ void PortsWindow::updatePortViewActions(const QModelIndex& currentIndex)
     }
 
 _EXIT:
-    return;
+    updateTokenActions(current);
+}
+
+// Set and Forget go with Delete: enabled on a port group, not on a port or
+// without selection. Forget only when there is a token to forget.
+void PortsWindow::updateTokenActions(const QModelIndex &current)
+{
+    const bool isGroup = current.isValid() && plm->isPortGroup(current);
+
+    actionSet_Port_Group_Token->setEnabled(isGroup);
+    if (!isGroup) {
+        actionForget_Port_Group_Token->setEnabled(false);
+        return;
+    }
+
+    const PortGroup &pg = plm->portGroup(current);
+    actionForget_Port_Group_Token->setEnabled(
+        rpcTokenMemory().canForget(pg.serverName(), pg.serverPort(),
+                                   appSettings));
 }
 
 void PortsWindow::on_pbApply_clicked()
@@ -579,8 +633,7 @@ void PortsWindow::on_pbApply_clicked()
 
     // FIXME(HI): shd this be a signal?
     //portGroup.when_configApply(port);
-    // FIXME(MED): mixing port id and index!!!
-    plm->portGroup(curPortGroup).when_configApply(plm->port(curPort).id());
+    plm->portGroup(curPortGroup).when_configApply(curPort.row());
 
 _exit:
     return;
@@ -635,8 +688,18 @@ void PortsWindow::on_actionDelete_Port_Group_triggered()
     if (proxyPortModel)
         current = proxyPortModel->mapToSource(current);
 
-    if (current.isValid())
-        plm->removePortGroup(plm->portGroup(current));
+    if (current.isValid()) {
+        PortGroup &pg = plm->portGroup(current);
+
+        QMessageBox box(this);
+        const DeleteBoxButtons b = setupDeletePortGroupBox(box,
+                QString("[%1]:%2").arg(pg.serverName()).arg(pg.serverPort()));
+        box.exec();
+        if (box.clickedButton() != b.del)
+            return;
+
+        plm->removePortGroup(pg);
+    }
 }
 
 void PortsWindow::on_actionConnect_Port_Group_triggered()
@@ -659,6 +722,107 @@ void PortsWindow::on_actionDisconnect_Port_Group_triggered()
 
     if (current.isValid())
         plm->portGroup(current).disconnectFromHost();
+}
+
+void PortsWindow::showTokenPrompt(quint32 portGroupId)
+{
+    int index = plm->indexOfPortGroup(portGroupId);
+    if (index < 0) {
+        tokenPrompts_.finished();
+        return;
+    }
+
+    const PortGroup &pg = plm->portGroupByIndex(index);
+    const QString host = pg.serverName();
+    const quint16 port = pg.serverPort();
+
+    TokenDialog dialog(pg.serverFullName(), this);
+    const bool accepted = dialog.exec() == QDialog::Accepted;
+    const QByteArray token = dialog.token();
+    const bool remember = dialog.remember();
+
+    // The port group may have been deleted while the dialog was open
+    index = plm->indexOfPortGroup(portGroupId);
+    if (accepted && index >= 0) {
+        // The port group (and the ones that will replace it when a session
+        // is opened) sends it from now on, remembered or not
+        rpcTokenMemory().setEntered(host, port, token);
+        if (appSettings) {
+            if (remember)
+                storeRpcToken(*appSettings, host, port, token);
+            else
+                removeRpcToken(*appSettings, host, port);  // not a wrong one
+        }
+        plm->portGroupByIndex(index).connectWithNewToken();
+    }
+
+    updateTokenActions(currentSourceIndex());
+    tokenPrompts_.finished();
+}
+
+QModelIndex PortsWindow::currentSourceIndex() const
+{
+    QModelIndex current = tvPortList->selectionModel()->currentIndex();
+
+    if (proxyPortModel)
+        current = proxyPortModel->mapToSource(current);
+    return current;
+}
+
+void PortsWindow::on_actionSet_Port_Group_Token_triggered()
+{
+    const QModelIndex current = currentSourceIndex();
+    if (!current.isValid() || !plm->isPortGroup(current))
+        return;
+
+    const PortGroup &pg = plm->portGroup(current);
+    const quint32 portGroupId = pg.id();
+    const QString host = pg.serverName();
+    const quint16 port = pg.serverPort();
+    const bool wasRemembered =
+        appSettings && !storedRpcToken(*appSettings, host, port).isEmpty();
+
+    TokenDialog dialog(pg.serverFullName(), TokenDialog::Purpose::Change,
+                       wasRemembered, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    // The port group may have been deleted while the dialog was open
+    const int index = plm->indexOfPortGroup(portGroupId);
+    if (index < 0) {
+        updateTokenActions(currentSourceIndex());
+        return;
+    }
+
+    const QByteArray token = dialog.token();
+    rpcTokenMemory().setEntered(host, port, token);
+    if (appSettings) {
+        if (dialog.remember())
+            storeRpcToken(*appSettings, host, port, token);
+        else
+            removeRpcToken(*appSettings, host, port);
+    }
+
+    // Neither connects nor disconnects: the token is used from the next
+    // connection
+    logInfo(portGroupId, "Token set: the port group sends it from its next "
+                         "connection");
+    updateTokenActions(currentSourceIndex());
+}
+
+void PortsWindow::on_actionForget_Port_Group_Token_triggered()
+{
+    const QModelIndex current = currentSourceIndex();
+    if (!current.isValid() || !plm->isPortGroup(current))
+        return;
+
+    const PortGroup &pg = plm->portGroup(current);
+    rpcTokenMemory().forgetEntered(pg.serverName(), pg.serverPort());
+    if (appSettings)
+        removeRpcToken(*appSettings, pg.serverName(), pg.serverPort());
+
+    logInfo(pg.id(), "Token forgotten");
+    updateTokenActions(currentSourceIndex());
 }
 
 void PortsWindow::on_actionExclusive_Control_triggered(bool checked)

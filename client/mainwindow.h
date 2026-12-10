@@ -71,8 +71,6 @@ private slots:
     void onLocalServerFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onLocalServerError(QProcess::ProcessError error);
     void reportLocalServerError();
-    void onNewVersion(QString version);
-    void onLatestVersion(QString version);
 };
 
 #endif

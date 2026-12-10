@@ -28,6 +28,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 const int kFcsSize = 4;
 
+// drone builds each packet, without the FCS, in a buffer of this size
+// (AbstractPort::kMaxPktSize): a longer frame is sent cut
+const int kMaxDronePktSize = 16384;
+
 class AbstractProtocol;
 struct FrameValueAttrib;
 class ProtocolList;
@@ -105,6 +109,14 @@ public:
 
     quint16 frameLenAvg() const;
 
+    // The longest length (FCS included) frameLen() can give
+    quint16 largestFrameLen() const;
+    // True if drone cuts some frames of the stream (see kMaxDronePktSize)
+    bool framesCutByDrone() const;
+    // The same, from the core of a stream (e.g. of a session file)
+    static quint16 largestFrameLen(const OstProto::StreamCore &core);
+    static bool framesCutByDrone(const OstProto::StreamCore &core);
+
     SendUnit sendUnit() const;
     bool setSendUnit(SendUnit sendUnit);
 
@@ -137,7 +149,7 @@ public:
     int frameSizeVariableCount() const;
     int frameVariableCount() const;
     int frameProtocolLength(int frameIndex) const;
-    int frameCount() const;
+    quint64 frameCount() const;
     int frameValue(uchar *buf, int bufMaxSize, int frameIndex,
                    FrameValueAttrib *attrib = nullptr) const;
 

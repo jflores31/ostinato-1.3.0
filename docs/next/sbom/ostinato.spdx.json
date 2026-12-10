@@ -1,0 +1,1524 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "ostinato-1.3.0-custom.dev-windows-x64",
+  "documentNamespace": "https://github.com/jflores31/ostinato-1.3.0/spdx/ostinato-1.3.0-custom.dev-windows-x64-d5f03b4d-45fa-51ef-a63e-51ce127d0f9e",
+  "creationInfo": {
+    "created": "2026-12-04T10:22:32Z",
+    "creators": [
+      "Tool: make_sbom.py"
+    ],
+    "comment": "Generated from the installed distribution (packaging/make_sbom.py). Npcap runtime is not part of it."
+  },
+  "externalDocumentRefs": [
+    {
+      "externalDocumentId": "DocumentRef-qtbase",
+      "spdxDocument": "https://qt.io/spdxdocs/qtbase-5af1a37e+HEAD-host-windows-amd64-target-windows-msvc-amd64-97ddb606-d9f5-503b-b79b-0ebcf28f512d",
+      "checksum": {
+        "algorithm": "SHA1",
+        "checksumValue": "55f05acb9cdd288dd079d212f07616a8c3832594"
+      }
+    },
+    {
+      "externalDocumentId": "DocumentRef-qtdeclarative",
+      "spdxDocument": "https://qt.io/spdxdocs/qtdeclarative-c0200bd5+HEAD-host-windows-amd64-target-windows-msvc-amd64-49c0e3c2-c358-5294-8666-c523b4442958",
+      "checksum": {
+        "algorithm": "SHA1",
+        "checksumValue": "78402ae36720fd0d057b918cfadc82f48610397c"
+      }
+    },
+    {
+      "externalDocumentId": "DocumentRef-qtsvg",
+      "spdxDocument": "https://qt.io/spdxdocs/qtsvg-ce2d978+HEAD-host-windows-amd64-target-windows-msvc-amd64-477208ec-b8e9-5107-8472-8a1a1af0fce2",
+      "checksum": {
+        "algorithm": "SHA1",
+        "checksumValue": "1147ae207b19b51ba2c7fb43fc929ee52a954f68"
+      }
+    }
+  ],
+  "hasExtractedLicensingInfos": [
+    {
+      "extractedText": "Licensees holding valid commercial Qt licenses may use this software in\naccordance with the the terms contained in a written agreement between\nyou and The Qt Company. Alternatively, the terms and conditions that were\naccepted by the licensee when buying and/or downloading the\nsoftware do apply.\n\nFor the latest licensing terms and conditions, see https://www.qt.io/terms-conditions.\nFor further information use the contact form at https://www.qt.io/contact-us.\n",
+      "licenseId": "LicenseRef-Qt-Commercial"
+    }
+  ],
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-Package-ostinato",
+      "name": "Ostinato",
+      "downloadLocation": "git+https://github.com/jflores31/ostinato-1.3.0@61c49b852dcedbe702ece28f579848677ba20457",
+      "filesAnalyzed": true,
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseDeclared": "GPL-3.0-or-later",
+      "copyrightText": "Copyright (C) 2010-2024 Srivats P.",
+      "versionInfo": "1.3.0-custom.dev",
+      "comment": "Windows x64 distribution built with Qt 6, MSVC and CMake. License: GPL \"or later\" header, e.g. client/applymsg.h:3-9.",
+      "primaryPackagePurpose": "APPLICATION",
+      "packageVerificationCode": {
+        "packageVerificationCodeValue": "44e3e98fe742d19337a2bb5fda4a894e2b57c743"
+      },
+      "hasFiles": [
+        "SPDXRef-File-COPYING",
+        "SPDXRef-File-Drone.exe",
+        "SPDXRef-File-Ostinato.exe",
+        "SPDXRef-File-bin-Qt6Core.dll",
+        "SPDXRef-File-bin-Qt6Gui.dll",
+        "SPDXRef-File-bin-Qt6Network.dll",
+        "SPDXRef-File-bin-Qt6Qml.dll",
+        "SPDXRef-File-bin-Qt6Svg.dll",
+        "SPDXRef-File-bin-Qt6Widgets.dll",
+        "SPDXRef-File-bin-concrt140.dll",
+        "SPDXRef-File-bin-drone.exe",
+        "SPDXRef-File-bin-fonts-Inter-Bold.ttf",
+        "SPDXRef-File-bin-fonts-Inter-Medium.ttf",
+        "SPDXRef-File-bin-fonts-Inter-Regular.ttf",
+        "SPDXRef-File-bin-fonts-Inter-SemiBold.ttf",
+        "SPDXRef-File-bin-fonts-OFL.txt",
+        "SPDXRef-File-bin-iconengines-qsvgicon.dll",
+        "SPDXRef-File-bin-imageformats-qgif.dll",
+        "SPDXRef-File-bin-imageformats-qico.dll",
+        "SPDXRef-File-bin-imageformats-qjpeg.dll",
+        "SPDXRef-File-bin-imageformats-qsvg.dll",
+        "SPDXRef-File-bin-msvcp140.dll",
+        "SPDXRef-File-bin-msvcp140-1.dll",
+        "SPDXRef-File-bin-msvcp140-2.dll",
+        "SPDXRef-File-bin-msvcp140-atomic-wait.dll",
+        "SPDXRef-File-bin-msvcp140-codecvt-ids.dll",
+        "SPDXRef-File-bin-networkinformation-qnetworklistmanager.dll",
+        "SPDXRef-File-bin-ostinato.exe",
+        "SPDXRef-File-bin-platforms-qwindows.dll",
+        "SPDXRef-File-bin-styles-qmodernwindowsstyle.dll",
+        "SPDXRef-File-bin-themes-fluent-dark.qss",
+        "SPDXRef-File-bin-themes-fluent-dark.rcc",
+        "SPDXRef-File-bin-themes-fluent-light.qss",
+        "SPDXRef-File-bin-themes-fluent-light.rcc",
+        "SPDXRef-File-bin-themes-material-dark.qss",
+        "SPDXRef-File-bin-themes-material-dark.rcc",
+        "SPDXRef-File-bin-themes-material-light.qss",
+        "SPDXRef-File-bin-themes-material-light.rcc",
+        "SPDXRef-File-bin-themes-qds-dark.qss",
+        "SPDXRef-File-bin-themes-qds-dark.rcc",
+        "SPDXRef-File-bin-themes-qds-light.qss",
+        "SPDXRef-File-bin-themes-qds-light.rcc",
+        "SPDXRef-File-bin-tls-qcertonlybackend.dll",
+        "SPDXRef-File-bin-tls-qschannelbackend.dll",
+        "SPDXRef-File-bin-vcruntime140.dll",
+        "SPDXRef-File-bin-vcruntime140-1.dll"
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Package-ostinato-upstream",
+      "name": "Ostinato (upstream)",
+      "downloadLocation": "git+https://github.com/pstavirs/ostinato@eb9d5eaf1ac00b446ec13fdcf605959c5d78194b",
+      "filesAnalyzed": false,
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseDeclared": "GPL-3.0-or-later",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "1.3.0",
+      "comment": "Tag v1.3.0 of pstavirs/ostinato; the first commit of this repository is that tree plus earlier local changes (see docs/next/SOURCE_PROVENANCE.md)."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-vcpkg-protobuf",
+      "name": "protobuf",
+      "downloadLocation": "git+https://github.com/protocolbuffers/protobuf@v3.21.12",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "3.21.12#4",
+      "checksums": [
+        {
+          "algorithm": "SHA512",
+          "checksumValue": "152f8441c325e808b942153c15e82fdb533d5273b50c25c28916ec568ada880f79242bb61ee332ac5fb0d20f21239ed6f8de02ef6256cc574b1fc354d002c6b0"
+        }
+      ],
+      "comment": "vcpkg port protobuf 3.21.12#4, vcpkg commit 7a874adf6e222ee14c665bd62a2b04a0d65ea1b1; statically linked"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-msvc-runtime",
+      "name": "Microsoft Visual C++ Redistributable",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "14.51.36247.0",
+      "comment": "Runtime DLLs of the MSVC redistributable (InstallRequiredSystemLibraries); all files have the same FileVersion; license not verified"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-inter",
+      "name": "Inter",
+      "downloadLocation": "https://github.com/rsms/inter",
+      "filesAnalyzed": false,
+      "licenseConcluded": "OFL-1.1",
+      "licenseDeclared": "OFL-1.1",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "4.1",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e"
+        }
+      ],
+      "comment": "SHA256 is that of Inter-4.1.zip (client/CMakeLists.txt); license text in bin/fonts/OFL.txt"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-qhexedit2",
+      "name": "qhexedit2",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "0.8.4",
+      "comment": "vendored in upstream Ostinato 1.3.0 (extra/qhexedit2); static library. extra/qhexedit2/src/VERSION.txt says 0.8.4 (qhexedit.h says 0.8.3). The license text shipped is LGPL 2.1 (extra/qhexedit2/src/license.txt) but the sources have no header saying \"only\" or \"or later\": license not verified"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-theme-material",
+      "name": "material themes (qt-material)",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "comment": "named in client/themes/material-*.qss (qt-material); license notice not shipped, see docs/next/DEPENDENCIES.md; license not verified",
+      "homepage": "https://github.com/UN-GCPDS/qt-material"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-theme-qds",
+      "name": "qds themes (QDarkStyle)",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "3.0.2",
+      "comment": "named in client/themes/qds-*.qss (QDarkStyleSheet v3.0.2); license notice not shipped, see docs/next/DEPENDENCIES.md; license not verified"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-npcap-sdk",
+      "name": "Npcap SDK",
+      "downloadLocation": "https://npcap.com/dist/npcap-sdk-1.17.zip",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "1.17",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "ab7e1a6cb8d07427e0071ec11be380bd9d2bb19ae6ab3f5ede0698c301638258"
+        }
+      ],
+      "comment": "Headers and import libraries used to build only; not distributed; license not verified (see docs/next/DEPENDENCIES.md)"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-npcap",
+      "name": "Npcap",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "comment": "not included, installed separately; license not verified"
+    }
+  ],
+  "files": [
+    {
+      "SPDXID": "SPDXRef-File-COPYING",
+      "fileName": "./COPYING",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "8624bcdae55baeef00cd11d5dfcfa60f68710a02"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+        }
+      ],
+      "fileTypes": [
+        "TEXT"
+      ],
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Ostinato"
+    },
+    {
+      "SPDXID": "SPDXRef-File-Drone.exe",
+      "fileName": "./Drone.exe",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "0ae4059ab4c550e65f80fe7f1704a3edba95ee0d"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "f6476df5743931aabf31db71e301224fbfaac17b56d5731ce467d6cab31a8de0"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Ostinato"
+    },
+    {
+      "SPDXID": "SPDXRef-File-Ostinato.exe",
+      "fileName": "./Ostinato.exe",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "c738fb84ac1f641f3c541d90c0d01048b214e17c"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "375211eebbfb95f752d649d5d6267b30132a5dfe98bffeb81f2fbf07ff311b06"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Ostinato"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-Qt6Core.dll",
+      "fileName": "./bin/Qt6Core.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "732a7bc5041703ba964d6618d3e5618da286cb31"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "3b803976495efa3f9e53b95d1dbdeec78504d6a6c9136665f119f8c6f37602a2"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./bin/Qt6Core.dll of the Qt qtbase SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in Core (DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-module-Core-aac38e9857eb)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-Qt6Gui.dll",
+      "fileName": "./bin/Qt6Gui.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "59fd7cff0e0ed7bdd69771d71d5db39d5c62968f"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "b78e2fd6e66abe4965cec8fe5d70b386aa5e54fc703b248176bc153d8b6c947f"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./bin/Qt6Gui.dll of the Qt qtbase SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in Gui (DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-module-Gui-aac38e9857eb)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-Qt6Network.dll",
+      "fileName": "./bin/Qt6Network.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "6e1798982dfee6f7a179cc1893212467d40715c4"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "33a483d772f327303c6992da5c4e6fa36d77f4f72e1d144ba1388e5fa07b2dcf"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./bin/Qt6Network.dll of the Qt qtbase SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in Network (DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-module-Network-aac38e9857eb)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-Qt6Qml.dll",
+      "fileName": "./bin/Qt6Qml.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "31123c84c433f174aaa2742a67f727271c1f98e1"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "d8597781b867360372aa10521c729b76cef00ff66d8a84a1bd6995562f0c898e"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./bin/Qt6Qml.dll of the Qt qtdeclarative SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in Qml (DocumentRef-qtdeclarative:SPDXRef-Package-qtdeclarative-qt-module-Qml-0cdcd0d50ea2)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-Qt6Svg.dll",
+      "fileName": "./bin/Qt6Svg.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "d6ad58d922baed451a8783beb731a15ee0d3a303"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "8fb5c2f56d3d181ebda9b46713cbfcd2391d283755644155db2bbbed4e6375b5"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./bin/Qt6Svg.dll of the Qt qtsvg SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in Svg (DocumentRef-qtsvg:SPDXRef-Package-qtsvg-qt-module-Svg-b6146037cc17)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-Qt6Widgets.dll",
+      "fileName": "./bin/Qt6Widgets.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "7ce80063ceaaa4bc49176a62e9ee0b279f1bf928"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "6bad5cb160b00467e2e41f30312509bc148dae259cbf4d7050ed62464f899aa9"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./bin/Qt6Widgets.dll of the Qt qtbase SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in Widgets (DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-module-Widgets-aac38e9857eb)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-concrt140.dll",
+      "fileName": "./bin/concrt140.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "e9999d2d3c0ec93c6dfcbe59f05269fb947f9973"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "54716f0738af891f283d213b5c8d11b25896bb8ee3097d301eae718560cf974e"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Microsoft Visual C++ Redistributable"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-drone.exe",
+      "fileName": "./bin/drone.exe",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "8e239b689b0b086428b4242752b8c9dbe9a3a815"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "50be97053e6d4b5c77f3cd9754b3ded132aecff2bb6735447d95fb7b74186c71"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Ostinato"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-fonts-Inter-Bold.ttf",
+      "fileName": "./bin/fonts/Inter-Bold.ttf",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "9461e7c083137c2abe6d198f784fb0d341a527a1"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "OFL-1.1",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Inter 4.1"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-fonts-Inter-Medium.ttf",
+      "fileName": "./bin/fonts/Inter-Medium.ttf",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "c1d25d8c10adb45a970e71c387bbd6380f10992d"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "97ad806f526e41546d46365bb3a393145f75b7b1568913db74549ad8b8dba872"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "OFL-1.1",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Inter 4.1"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-fonts-Inter-Regular.ttf",
+      "fileName": "./bin/fonts/Inter-Regular.ttf",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "6e3430f906a4b42b4b63fd8f33e498a43d9f8d84"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "OFL-1.1",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Inter 4.1"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-fonts-Inter-SemiBold.ttf",
+      "fileName": "./bin/fonts/Inter-SemiBold.ttf",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "b4bdaf6bdd6a479b46c452a7bbae13f5cb2079bf"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "OFL-1.1",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Inter 4.1"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-fonts-OFL.txt",
+      "fileName": "./bin/fonts/OFL.txt",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "174b037934980ddcad39144da3ce7b0f9d73546c"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a"
+        }
+      ],
+      "fileTypes": [
+        "TEXT"
+      ],
+      "licenseConcluded": "OFL-1.1",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Inter 4.1"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-iconengines-qsvgicon.dll",
+      "fileName": "./bin/iconengines/qsvgicon.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "d16705355835a2924ed9f2eff366d77d8ff3f0f6"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "3bc33eed194f27889a75e9d17e3c3c52d48688fdac5ced0482d2948f1873b85d"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./plugins/iconengines/qsvgicon.dll of the Qt qtsvg SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in QSvgIconPlugin (DocumentRef-qtsvg:SPDXRef-Package-qtsvg-qt-plugin-QSvgIconPlugin-b6146037cc17)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-imageformats-qgif.dll",
+      "fileName": "./bin/imageformats/qgif.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "73da6229f4e9a766b9874c926d75258873e7a63b"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "095227acd9df49577ba2e0822d6b71b04a5924868ed70c71554000a9d146b7b8"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./plugins/imageformats/qgif.dll of the Qt qtbase SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in QGifPlugin (DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QGifPlugin-aac38e9857eb)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-imageformats-qico.dll",
+      "fileName": "./bin/imageformats/qico.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "42777ad516cacb5b479ccdcd6c05a3381563eee3"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "22c206efc97130882ab364f8e9311913efa36edcfe56c301593f14edbf805a6f"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./plugins/imageformats/qico.dll of the Qt qtbase SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in QICOPlugin (DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QICOPlugin-aac38e9857eb)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-imageformats-qjpeg.dll",
+      "fileName": "./bin/imageformats/qjpeg.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "d3898405f27f0f6a4f93d9f2db6862863729009c"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "90ff30df6d7e5a074aad2640a6a368ed0ab1984640bd90fd2876b5a87a7f6a95"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./plugins/imageformats/qjpeg.dll of the Qt qtbase SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in QJpegPlugin (DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QJpegPlugin-aac38e9857eb)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-imageformats-qsvg.dll",
+      "fileName": "./bin/imageformats/qsvg.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "6e95ff45cb13c53475036e5e256c70ce06f57870"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "5a62f7d1cc6bd439ecb76819d34997123be035d75468210930c90c19f362126b"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./plugins/imageformats/qsvg.dll of the Qt qtsvg SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in QSvgPlugin (DocumentRef-qtsvg:SPDXRef-Package-qtsvg-qt-plugin-QSvgPlugin-b6146037cc17)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-msvcp140.dll",
+      "fileName": "./bin/msvcp140.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "480c725faafa25d2274bde6f8791bcd8b525e5e5"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "7c26614e1d733892c2deac7e245ce115504b1d80592dd0a01b08e3e5a55f89ca"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Microsoft Visual C++ Redistributable"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-msvcp140-1.dll",
+      "fileName": "./bin/msvcp140_1.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "52f87dc7563078c0b9f839ecb1f9bea11ad608df"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "206c931bf90fdad8816de3b5e2ef80b2bcaa9406c89ecc05fe6fddffe251e982"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Microsoft Visual C++ Redistributable"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-msvcp140-2.dll",
+      "fileName": "./bin/msvcp140_2.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "72d779fdd27916e918ae4c15323d8c336074dac4"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "d50d7883f20d1dc6191768d3746f52dd9cac89c346ffaed5be1f110c2f34a838"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Microsoft Visual C++ Redistributable"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-msvcp140-atomic-wait.dll",
+      "fileName": "./bin/msvcp140_atomic_wait.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "8544021005709c682ce4d2430fba88aff0fc7eb3"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "3d0cbfaa1bf3eecf5a3f4491d2960ee803cb994f30292c6adc4a07c498f60e2b"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Microsoft Visual C++ Redistributable"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-msvcp140-codecvt-ids.dll",
+      "fileName": "./bin/msvcp140_codecvt_ids.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "3bb5afd909c5271088a223191f38ca916c7d81f0"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "8a65c7596ef2e6938731f5a1058e7e40145b6d97967cc649231a076b9a608d78"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Microsoft Visual C++ Redistributable"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-networkinformation-qnetworklistmanager.dll",
+      "fileName": "./bin/networkinformation/qnetworklistmanager.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "5af3bdcc4634b1ebebfa33cc45b56d8302d658d8"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "b957054c795d11770ecb7d66da7f9b3a4c740f4f762112c16168045dbebfe93a"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./plugins/networkinformation/qnetworklistmanager.dll of the Qt qtbase SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in QNLMNIPlugin (DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QNLMNIPlugin-aac38e9857eb)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-ostinato.exe",
+      "fileName": "./bin/ostinato.exe",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "85a43eda395ecfcbb1800896ac8a8b24e451c61c"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "afc1df45382fb6625e05cff5565a9433e5c910a40161093946ad1fb6d22e838b"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Ostinato"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-platforms-qwindows.dll",
+      "fileName": "./bin/platforms/qwindows.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "9f5d5e9a2c8f7848a08e79ebbbc86eda75d825bf"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "e6c4a38afdee49baffd207ccd7001bd409141f2c61a3798720350630ae5400ee"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./plugins/platforms/qwindows.dll of the Qt qtbase SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in QWindowsIntegrationPlugin (DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QWindowsIntegrationPlugin-aac38e9857eb)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-styles-qmodernwindowsstyle.dll",
+      "fileName": "./bin/styles/qmodernwindowsstyle.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "016aaa4270c4668f89f147b5b5c8bd6a4ca259d6"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "e81cfe30cb66b36231c2dcb725e1ddfbe2934dba71510836c67d00a6a2ee730d"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./plugins/styles/qmodernwindowsstyle.dll of the Qt qtbase SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in QModernWindowsStylePlugin (DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QModernWindowsStylePlugin-aac38e9857eb)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-themes-fluent-dark.qss",
+      "fileName": "./bin/themes/fluent-dark.qss",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "3bfa94787b9749274b014808d0e3f90823cb2beb"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "bcf94a83752ca79f8dc721605a03960fd11fac4c3f6c257192c9e54b1ca62f13"
+        }
+      ],
+      "fileTypes": [
+        "TEXT"
+      ],
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Ostinato"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-themes-fluent-dark.rcc",
+      "fileName": "./bin/themes/fluent-dark.rcc",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "f287485ac30fb05053cdabee4b980414d584cbfe"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "70275d35b7c8fbac2b2bcc562886b97d45069b7a3de3654ed963a19a9d3e9144"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Ostinato"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-themes-fluent-light.qss",
+      "fileName": "./bin/themes/fluent-light.qss",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "85e59831fb912647d18b28042f94d112397c4cd5"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "cfe02a7e97b862d7f8c27fad8a9cf3dbfe081f47878d70464bdeb5386203632f"
+        }
+      ],
+      "fileTypes": [
+        "TEXT"
+      ],
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Ostinato"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-themes-fluent-light.rcc",
+      "fileName": "./bin/themes/fluent-light.rcc",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "04912313e14daf5eab85e88317c11f7fd582119b"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "963cde3a0e937470370c9bd51ca43796ffcc2616c344c4151dae20162b51226c"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Ostinato"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-themes-material-dark.qss",
+      "fileName": "./bin/themes/material-dark.qss",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "9d2387f42899f703249fc7f18147a55254fee4cb"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "66ec3259bff542ea0822f98dd103d6c21c1ab06f86fc01988176160183d211ac"
+        }
+      ],
+      "fileTypes": [
+        "TEXT"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "component not identified"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-themes-material-dark.rcc",
+      "fileName": "./bin/themes/material-dark.rcc",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "3dd6d75f8f3318d06aedbc544b21764ff428aea3"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "fe094e7622b3adf30dbd6cfab5f5fd5fd834d1e5b8b651a3ee9ab7ec9364e74a"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "component not identified"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-themes-material-light.qss",
+      "fileName": "./bin/themes/material-light.qss",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "de28e6018f8f0d9320f6daa014a848914f3e464f"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "6d68c96dc6cd47f415336be53d93dc0152fe4c144fe3565b7cc9c52e8d33e1cc"
+        }
+      ],
+      "fileTypes": [
+        "TEXT"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "component not identified"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-themes-material-light.rcc",
+      "fileName": "./bin/themes/material-light.rcc",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "254d68fc0e15d6d75d4b1d306d52c8f0632485ed"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "983802b2e3b296715a7b7bd8d003fd0cc8b4f183e498f829589f241d8d0f2b2e"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "component not identified"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-themes-qds-dark.qss",
+      "fileName": "./bin/themes/qds-dark.qss",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "ef6c32f68ec348b52434d8789378eebc368a32f8"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "876c686a50a060a6190e57cde7acfe7b991043d8ec4be86e11e8d6727e04fba1"
+        }
+      ],
+      "fileTypes": [
+        "TEXT"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "component not identified"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-themes-qds-dark.rcc",
+      "fileName": "./bin/themes/qds-dark.rcc",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "9317577e2a2fae8930fcc88aee52de5b69de6bad"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "fc30f142be53247eb2e7b0388922947f9e7476657ebcafbe3e02beaf8c203044"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "component not identified"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-themes-qds-light.qss",
+      "fileName": "./bin/themes/qds-light.qss",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "b9138c09edae9bb82562044b300fae3db82e4732"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "5a1d34f8b86590647eb1356f7e10d7dbd02c43eb499e8f488d7f3cb5cee1cdb0"
+        }
+      ],
+      "fileTypes": [
+        "TEXT"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "component not identified"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-themes-qds-light.rcc",
+      "fileName": "./bin/themes/qds-light.rcc",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "6cd027ff5dc9e8c8d689b51884c37b0571d10080"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "bc6b79dc84b913dc64a18ad2a801e009134d4348ae75e3c941df59ed75b0aed6"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "component not identified"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-tls-qcertonlybackend.dll",
+      "fileName": "./bin/tls/qcertonlybackend.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "9b41f4eef74f0b670e6c8d84375e3eb46a00e01d"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "94b8214a5895a9340505123453278fc4f1e0a1dd4b3f0fd4014c66224b625b7c"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./plugins/tls/qcertonlybackend.dll of the Qt qtbase SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in QTlsBackendCertOnlyPlugin (DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QTlsBackendCertOnlyPlugin-aac38e9857eb)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-tls-qschannelbackend.dll",
+      "fileName": "./bin/tls/qschannelbackend.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "7a4750e71d541cf3cdf9e60139a9e6ccf7f35f0e"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "fabe90f6c4d4d83b711b2c9b9d3dd9392a5ac2a224dfdd1a6260483e28680e40"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Qt file: matches ./plugins/tls/qschannelbackend.dll of the Qt qtbase SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in QSchannelBackendPlugin (DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QSchannelBackendPlugin-aac38e9857eb)"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-vcruntime140.dll",
+      "fileName": "./bin/vcruntime140.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "1098f2a834146995df7a91c78f72f210d8d2d12d"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "d1f4225df2cd877dbf130d5668a021dce3f94118455ff5ec952061c30afc9ce7"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Microsoft Visual C++ Redistributable"
+    },
+    {
+      "SPDXID": "SPDXRef-File-bin-vcruntime140-1.dll",
+      "fileName": "./bin/vcruntime140_1.dll",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "b7b4b6e7045caccc0f790e3395e1f514d01f6b2f"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "a7146c08f89fe5b04541ab507cdb59ff7b44534d4ba3c668a426c6450a03434e"
+        }
+      ],
+      "fileTypes": [
+        "BINARY"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Microsoft Visual C++ Redistributable"
+    }
+  ],
+  "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-ostinato"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-inter",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-fonts-Inter-Bold.ttf"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-inter",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-fonts-Inter-Medium.ttf"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-inter",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-fonts-Inter-Regular.ttf"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-inter",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-fonts-Inter-SemiBold.ttf"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-inter",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-fonts-OFL.txt"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-msvc-runtime",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-concrt140.dll"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-msvc-runtime",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-msvcp140-1.dll"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-msvc-runtime",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-msvcp140-2.dll"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-msvc-runtime",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-msvcp140-atomic-wait.dll"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-msvc-runtime",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-msvcp140-codecvt-ids.dll"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-msvc-runtime",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-msvcp140.dll"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-msvc-runtime",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-vcruntime140-1.dll"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-msvc-runtime",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-vcruntime140.dll"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-npcap-sdk",
+      "relationshipType": "BUILD_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-Package-ostinato"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-inter"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-msvc-runtime"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-theme-material"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-theme-qds"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-npcap"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DESCENDANT_OF",
+      "relatedSpdxElement": "SPDXRef-Package-ostinato-upstream"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-module-Core-aac38e9857eb"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-module-Gui-aac38e9857eb"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-module-Network-aac38e9857eb"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-module-Widgets-aac38e9857eb"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QGifPlugin-aac38e9857eb"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QICOPlugin-aac38e9857eb"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QJpegPlugin-aac38e9857eb"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QModernWindowsStylePlugin-aac38e9857eb"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QNLMNIPlugin-aac38e9857eb"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QSchannelBackendPlugin-aac38e9857eb"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QTlsBackendCertOnlyPlugin-aac38e9857eb"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-plugin-QWindowsIntegrationPlugin-aac38e9857eb"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtdeclarative:SPDXRef-Package-qtdeclarative-qt-module-Qml-0cdcd0d50ea2"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtsvg:SPDXRef-Package-qtsvg-qt-module-Svg-b6146037cc17"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtsvg:SPDXRef-Package-qtsvg-qt-plugin-QSvgIconPlugin-b6146037cc17"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "DocumentRef-qtsvg:SPDXRef-Package-qtsvg-qt-plugin-QSvgPlugin-b6146037cc17"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-qhexedit2"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-vcpkg-protobuf"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-theme-material",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-themes-material-dark.qss"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-theme-material",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-themes-material-dark.rcc"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-theme-material",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-themes-material-light.qss"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-theme-material",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-themes-material-light.rcc"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-theme-qds",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-themes-qds-dark.qss"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-theme-qds",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-themes-qds-dark.rcc"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-theme-qds",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-themes-qds-light.qss"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-theme-qds",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bin-themes-qds-light.rcc"
+    }
+  ]
+}

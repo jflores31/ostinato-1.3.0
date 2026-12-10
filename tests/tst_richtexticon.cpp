@@ -59,6 +59,7 @@ private slots:
     void escapedPaths_data();
     void escapedPaths();
     void otherResourcesUntouched();
+    void altText();
     void labelShowsIcon();
 
 private:
@@ -152,6 +153,19 @@ void TestRichTextIcon::otherResourcesUntouched()
     const QTextDocument::ResourceProvider provider = richTextIconProvider();
     QVERIFY(!provider(QUrl("ostinato-other:x")).isValid());
     QVERIFY(!provider(QUrl::fromLocalFile(imagePath_)).isValid());
+}
+
+// The <img> always has an alt attribute: empty when the icon is decorative,
+// escaped when it holds a quote or '<'
+void TestRichTextIcon::altText()
+{
+    QVERIFY(richTextIcon(":/icons/x.png", 16, 1.0, "Start Tx")
+            .contains("alt='Start Tx'"));
+    QVERIFY(richTextIcon(":/icons/x.png", 16, 1.0).contains("alt=''"));
+
+    const QString html = richTextIcon(":/icons/x.png", 16, 1.0, "it's <b>");
+    QVERIFY2(html.contains("alt='it&#39;s &lt;b&gt;'"), qPrintable(html));
+    QVERIFY(!html.contains("<b>"));
 }
 
 // What the Apply hint does: without the provider the label shows Qt's

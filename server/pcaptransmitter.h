@@ -44,6 +44,9 @@ public:
                             int length);
     void setPacketListLoopMode(bool loop, quint64 secDelay, quint64 nsecDelay);
     bool setPacketListTtagMarkers(QList<uint> markers, uint repeatInterval);
+    void setPacketListMemoryLimit(quint64 bytes);
+    quint64 packetListMemoryLimit() const;
+    bool packetListMemoryLimitReached() const;
 
     void setHandle(pcap_t *handle);
     void useExternalStats(AbstractPort::PortStats *stats);

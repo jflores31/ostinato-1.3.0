@@ -22,6 +22,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QStringList>
 
+#include <optional>
+
 class Params {
 public:
     Params();
@@ -29,6 +31,8 @@ public:
 
     bool optLogsDisabled();
     int servicePortNumber();
+    // No value if -a was not given; the value (maybe empty) if it was
+    std::optional<QString> rpcServerAddress() const;
 
     int argumentCount();
     QString argument(int index);
@@ -36,6 +40,7 @@ public:
 private:
     bool logsDisabled_;
     int myPort_;
+    std::optional<QString> rpcServerAddress_;
     QStringList args_;
 };
 

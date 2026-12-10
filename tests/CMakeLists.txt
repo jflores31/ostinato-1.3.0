@@ -1,5 +1,5 @@
 # Qt Test unit tests, one executable per test case, run through CTest.
-# Qt's bin dir is prepended to PATH so the tests find the Qt DLLs.
+# On Windows, Qt's bin dir is prepended to PATH so the tests find the Qt DLLs.
 
 function(ost_add_test name)
     cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES" ${ARGN})
@@ -39,6 +39,17 @@ ost_add_test(tst_thememanager
 add_dependencies(tst_thememanager ostinato_themes)
 
 ost_add_test(tst_streamrandom
+    SOURCES linkstubs.cpp
+    LIBS ostproto ostversion)
+
+ost_add_test(tst_pcapimport
+    SOURCES linkstubs.cpp
+    # pcapfileformat.h includes the uic header generated for libostprotogui
+    INCLUDES ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto ostversion Qt6::Widgets)
+
+ost_add_test(tst_sign
     SOURCES linkstubs.cpp
     LIBS ostproto ostversion)
 
@@ -88,7 +99,7 @@ ost_add_test(tst_richtexticon
 
 # Success/error text colours: AA contrast on every theme background
 ost_add_test(tst_statuscolor
-    INCLUDES ${PROJECT_SOURCE_DIR}/common
+    INCLUDES ${PROJECT_SOURCE_DIR}/common ${PROJECT_SOURCE_DIR}/client
     LIBS Qt6::Widgets)
 
 # Drone's Params (same class name as the client's, separate executable)
@@ -98,5 +109,181 @@ ost_add_test(tst_droneparams
         ${PROJECT_SOURCE_DIR}/server/pcapextra.cpp
         ${PROJECT_SOURCE_DIR}/server/turbo.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/server
-    LIBS ostversion npcap Qt6::Core)
+    LIBS ostversion ostpcap Qt6::Core Qt6::Network)
 target_compile_definitions(tst_droneparams PRIVATE WIN32_LEAN_AND_MEAN)
+
+# 64-bit time differences of drone TX loop (server/timestamp.h)
+ost_add_test(tst_timestamp
+    SOURCES linkstubs.cpp ${PROJECT_SOURCE_DIR}/server/streamtiming.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostproto ostversion)
+target_compile_definitions(tst_timestamp PRIVATE WIN32_LEAN_AND_MEAN)
+
+# Failed sends are not counted as sent, T-Tag restored (server/txpacket.h)
+ost_add_test(tst_txpacket
+    SOURCES linkstubs.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostproto ostversion)
+
+# Port stats column to port group and port, with bounds (client/portstatsdomain.h)
+ost_add_test(tst_portstatsdomain
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS Qt6::Core)
+
+# Bounded parsing of drone's network input (server/emulparse.h, rpc/rpcmsglimit.h)
+ost_add_test(tst_netinput
+    INCLUDES ${PROJECT_SOURCE_DIR}/server ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_SOURCE_DIR}/rpc)
+
+# RPC client channel: call timeout, message limit, bounded queue (rpc/pbrpcchannel.cpp)
+ost_add_test(tst_pbrpcchannel
+    LIBS pbrpc ostproto Qt6::Network)
+
+# RPC server: connection count and lastClientDisconnected() (rpc/rpcserver.cpp)
+ost_add_test(tst_rpcserver
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
+    LIBS pbrpc ostproto Qt6::Network)
+
+# Optional RPC token: comparison, setting, redaction, version check (rpc/rpctoken.h, server/versioncheck.h)
+ost_add_test(tst_rpctoken
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
+    LIBS ostprotogui ostproto pbrpc Qt6::Core)
+
+# Token dialog, prompt queue and token store of the GUI (client/tokendialog.*, tokenpromptqueue.*, rpctokenstore.h)
+ost_add_test(tst_tokenprompt
+    SOURCES
+        ${PROJECT_SOURCE_DIR}/client/tokenpromptqueue.h
+        ${PROJECT_SOURCE_DIR}/client/tokenpromptqueue.cpp
+        ${PROJECT_SOURCE_DIR}/client/tokendialog.h
+        ${PROJECT_SOURCE_DIR}/client/tokendialog.cpp
+        ${PROJECT_SOURCE_DIR}/client/rpctokenstore.h
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS Qt6::Widgets)
+
+# Packet counts of a stream sent in bursts in 64 bits, T-Tag marker positions (server/packetlistcount.h)
+ost_add_test(tst_packetlistcount
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+
+# Memory limit of the packet list of a port: sequence buffer, reservations, PacketList/MaxMemory (server/packetlistmemory.h)
+ost_add_test(tst_packetlistmemory
+    SOURCES ${PROJECT_SOURCE_DIR}/server/packetlistmemory.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+
+# Link type dependent filters of drone, compiled with libpcap (server/pcapfilters.h)
+ost_add_test(tst_pcapfilters
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostpcap Qt6::Core)
+target_compile_definitions(tst_pcapfilters PRIVATE WIN32_LEAN_AND_MEAN)
+
+# PortList of drone.ini matched against name and description (server/portlistfilter.h)
+ost_add_test(tst_portlistfilter
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+
+# Connect/Disconnect of a port group from its socket state, current index within dataChanged (client/portviewactions.h)
+ost_add_test(tst_portviewactions
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS Qt6::Network Qt6::Gui)
+
+# Validation of the port groups of a session before opening it (client/sessioncheck.h)
+ost_add_test(tst_sessioncheck
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS ostprotogui ostproto)
+
+# Length limit and bounded copy of the binary blob drone replies with (rpc/rpcblob.h)
+ost_add_test(tst_rpcblob
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc
+    LIBS Qt6::Core)
+
+# Frame length of a stream: min above max in StreamBase, validation for the stream dialog (client/framelencheck.h)
+ost_add_test(tst_framelen
+    SOURCES linkstubs.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS ostproto ostversion)
+
+# Average rate with 0 packets per burst, frameCount() in 64 bits, variable counts above 2^31 packets and saturated protocol counts (common/streambase.cpp, abstractprotocol.cpp)
+ost_add_test(tst_streamcount
+    SOURCES linkstubs.cpp
+    LIBS ostproto ostversion)
+
+# Capture file of a client Port: replaced by the next one, removed with the port (client/port.cpp)
+ost_add_test(tst_portcapture
+    SOURCES
+        ${PROJECT_SOURCE_DIR}/client/findreplace.h
+        ${PROJECT_SOURCE_DIR}/client/findreplace.cpp
+        ${PROJECT_SOURCE_DIR}/client/findreplace.ui
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.h
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.cpp
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.h
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.cpp
+        ${PROJECT_SOURCE_DIR}/client/stream.h
+        ${PROJECT_SOURCE_DIR}/client/stream.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.h
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.ui
+        ${PROJECT_SOURCE_DIR}/client/port.h
+        ${PROJECT_SOURCE_DIR}/client/port.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
+
+# Sources the Ui::StreamConfigDialog based tests share (the uic headers pull
+# in DumpView and VariableFieldsWidget, which pull in Stream and Port)
+set(OST_STREAMDIALOG_UI_SOURCES
+    ${PROJECT_SOURCE_DIR}/client/streamconfigdialog.ui
+    ${PROJECT_SOURCE_DIR}/client/dumpview.h
+    ${PROJECT_SOURCE_DIR}/client/dumpview.cpp
+    ${PROJECT_SOURCE_DIR}/client/variablefieldswidget.h
+    ${PROJECT_SOURCE_DIR}/client/variablefieldswidget.cpp
+    ${PROJECT_SOURCE_DIR}/client/variablefieldswidget.ui
+    ${PROJECT_SOURCE_DIR}/client/findreplace.h
+    ${PROJECT_SOURCE_DIR}/client/findreplace.cpp
+    ${PROJECT_SOURCE_DIR}/client/findreplace.ui
+    ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.h
+    ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.cpp
+    ${PROJECT_SOURCE_DIR}/client/fieldedit.h
+    ${PROJECT_SOURCE_DIR}/client/fieldedit.cpp
+    ${PROJECT_SOURCE_DIR}/client/stream.h
+    ${PROJECT_SOURCE_DIR}/client/stream.cpp
+    ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.h
+    ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.cpp
+    ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.ui
+    ${PROJECT_SOURCE_DIR}/client/port.h
+    ${PROJECT_SOURCE_DIR}/client/port.cpp)
+
+# Accessible names of the frame length, rate and MAC inputs, the hex dump and
+# the port rate fields, Port Configuration in English, Apply hint text,
+# preflight box (client/applyhinttext.h, preflightbox.h)
+ost_add_test(tst_accessiblenames
+    SOURCES
+        ${PROJECT_SOURCE_DIR}/client/applyhinttext.h
+        ${PROJECT_SOURCE_DIR}/client/preflightbox.h
+        ${PROJECT_SOURCE_DIR}/client/portconfigdialog.ui
+        ${PROJECT_SOURCE_DIR}/client/portwidget.ui
+        ${OST_STREAMDIALOG_UI_SOURCES}
+    INCLUDES ${PROJECT_SOURCE_DIR}/client ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
+set_target_properties(tst_accessiblenames PROPERTIES AUTOUIC_SEARCH_PATHS ${PROJECT_SOURCE_DIR}/client)
+
+# Frame length feedback of the stream dialog, Delete Streams box, exact rates,
+# packet and burst counts, port rates
+# (client/framelenfeedback.*, deletebox.h, ratecalc.h, countcheck.h,
+# portratecheck.h, fieldfeedback.*)
+ost_add_test(tst_streamdialog
+    SOURCES
+        ${PROJECT_SOURCE_DIR}/client/framelenfeedback.h
+        ${PROJECT_SOURCE_DIR}/client/framelenfeedback.cpp
+        ${PROJECT_SOURCE_DIR}/client/deletebox.h
+        ${PROJECT_SOURCE_DIR}/client/ratecalc.h
+        ${PROJECT_SOURCE_DIR}/client/countcheck.h
+        ${PROJECT_SOURCE_DIR}/client/portratecheck.h
+        ${PROJECT_SOURCE_DIR}/client/fieldfeedback.h
+        ${PROJECT_SOURCE_DIR}/client/fieldfeedback.cpp
+        ${OST_STREAMDIALOG_UI_SOURCES}
+    INCLUDES ${PROJECT_SOURCE_DIR}/client ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
+set_target_properties(tst_streamdialog PROPERTIES AUTOUIC_SEARCH_PATHS ${PROJECT_SOURCE_DIR}/client)

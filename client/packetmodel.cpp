@@ -186,7 +186,8 @@ QVariant PacketModel::data(const QModelIndex &index, int role) const
         switch(id.ws.type)
         {
         case  ITYP_PROTOCOL:
-            qDebug("*** %d/%d", id.ws.protocol, mSelectedProtocols.size());
+            qDebug("*** %d/%lld", id.ws.protocol,
+                   qlonglong(mSelectedProtocols.size()));
             return    mSelectedProtocols.at(id.ws.protocol)->
                 protocolFrameValue();
 
