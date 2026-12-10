@@ -93,6 +93,7 @@ protected:
 
 private:
     void updateThemedIcons();
+    void updateEmptyViewFonts();
     void setApplyHint(const QString &hint);
     void renderApplyHint();
     QModelIndex currentSourceIndex() const;

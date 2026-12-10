@@ -30,6 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portgrouplist.h"
 #include "portviewactions.h"
 #include "portwidget.h"
+#include "relativefont.h"
 #include "richtexticon.h"
 #include "rpctokenstore.h"
 #include "sessioncheck.h"
@@ -38,6 +39,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "streamswidget.h"
 #include "tokendialog.h"
 
+#include <QApplication>
 #include <QImage>
 #include <QInputDialog>
 #include <QMainWindow>
@@ -47,6 +49,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QTimer>
 
 extern QMainWindow *mainWindow;
+
+namespace {
+
+// Font sizes of the empty view as multiples of the application font: upstream
+// sets 14 pt and 10 pt, which are these factors at 9 pt, the default size of
+// Windows. They follow the text size of the system (WCAG 1.4.4).
+const qreal kEmptyTitleFontFactor = 14.0 / 9.0;
+const qreal kEmptyHintFontFactor = 10.0 / 9.0;
+
+} // namespace
 
 PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
     : QWidget(parent), proxyPortModel(NULL)
@@ -61,6 +73,7 @@ PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
     applyHint->setResourceProvider(richTextIconProvider());    // {transmit}
 
     emptyLogo->setAlignment(Qt::AlignCenter);
+    updateEmptyViewFonts();
     updateThemedIcons();
 
     applyMsg_ = new ApplyMessage();
@@ -170,11 +183,30 @@ void PortsWindow::updateThemedIcons()
                 ? ":/icons/apply_dark.png"      // yellow accent background
                 : ":/icons/apply_white.png"));  // dark/light accent background
 
+    // The port list shows a port with changes not applied in the error
+    // colour of this theme (light or dark variant after its background)
+    plm->getPortModel()->setDirtyColor(
+                statusColor(StatusColor::Error, tvPortList));
+
     renderApplyHint();
+}
+
+// The title and the hint of the empty view are larger than the application
+// font by a fixed factor, so they follow the text size of the system
+void PortsWindow::updateEmptyViewFonts()
+{
+    const qreal base = QApplication::font().pointSizeF();
+    emptyTitle->setStyleSheet(
+                relativeFontStyle(base, kEmptyTitleFontFactor, 600));
+    emptyHint->setStyleSheet(relativeFontStyle(base, kEmptyHintFontFactor));
 }
 
 void PortsWindow::changeEvent(QEvent *event)
 {
+    if ((event->type() == QEvent::ApplicationFontChange)
+            || (event->type() == QEvent::FontChange))
+        updateEmptyViewFonts();
+
     // ThemeManager::setTheme() changes the application style sheet, and the
     // style between a theme and none (several StyleChange events), and saves
     // the theme name only afterwards, so update once control is back in the
@@ -474,10 +506,12 @@ void PortsWindow::renderApplyHint()
     html.replace("{transmit}",
                  richTextIcon(":/icons/control_play.png",
                               applyHint->fontMetrics().height(),
-                              applyHint->devicePixelRatioF()));
+                              applyHint->devicePixelRatioF(),
+                              tr("Start Tx")));
     html.replace("{error}", statusColor(StatusColor::Error, applyHint).name());
     applyHint->setText(html);
-    // The icon is an <img> without alt text: name the hint in words
+    // The icon has alt text, but a screen reader still gets an object
+    // replacement character for it: name the hint in words
     applyHint->setAccessibleName(applyHintAccessibleText(applyHintText_));
 }
 

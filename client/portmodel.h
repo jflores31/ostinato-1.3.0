@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define _PORT_MODEL_H
 
 #include <QAbstractItemModel>
+#include <QColor>
 #include <QIcon>
 
 class PortGroupList;
@@ -52,6 +53,9 @@ public:
     quint32 portGroupId(const QModelIndex& index);
     quint32 portId(const QModelIndex& index);
 
+    // Colour of a port with changes not applied; the view's theme decides it
+    void setDirtyColor(const QColor &color);
+
 private slots:
     // FIXME: these are invoked from outside - how come they are "private"?
     void when_portGroupDataChanged(int portGroupId, int portId);
@@ -73,6 +77,7 @@ private:
             bool transmit, bool capture) const;
 
     PortGroupList    *pgl;
+    QColor dirtyColor_ = QColor(0xc4, 0x2b, 0x1c);  // light variant of statusColor()
 };
 
 #endif

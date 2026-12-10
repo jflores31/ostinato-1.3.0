@@ -99,7 +99,7 @@ ost_add_test(tst_richtexticon
 
 # Success/error text colours: AA contrast on every theme background
 ost_add_test(tst_statuscolor
-    INCLUDES ${PROJECT_SOURCE_DIR}/common
+    INCLUDES ${PROJECT_SOURCE_DIR}/common ${PROJECT_SOURCE_DIR}/client
     LIBS Qt6::Widgets)
 
 # Drone's Params (same class name as the client's, separate executable)

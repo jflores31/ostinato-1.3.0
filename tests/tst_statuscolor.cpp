@@ -4,6 +4,9 @@
 // for text (4.5:1) on every theme and Windows light/dark background.
 #include "statuscolor.h"
 
+#include "dirtyport.h"
+#include "relativefont.h"
+
 #include <QApplication>
 #include <QLabel>
 #include <QtTest>
@@ -32,6 +35,8 @@ private slots:
     void aaContrast_data();
     void aaContrast();
     void disabledWidgetKeepsColor();
+    void dirtyPortDataRoles();
+    void relativeFontStyleSizes();
 };
 
 void TestStatusColor::aaContrast_data()
@@ -97,6 +102,33 @@ void TestStatusColor::disabledWidgetKeepsColor()
     label.setEnabled(false);
     QCOMPARE(statusColor(StatusColor::Error, &label), enabled);
     QVERIFY(contrast(enabled, QColor("#202020")) >= 4.5);
+}
+
+// A port with changes not applied: its colour and a tooltip that says why
+void TestStatusColor::dirtyPortDataRoles()
+{
+    const QColor c("#c42b1c");
+
+    const QVariant brush = dirtyPortData(true, Qt::ForegroundRole, c);
+    QVERIFY(brush.canConvert<QBrush>());
+    QCOMPARE(brush.value<QBrush>().color(), c);
+
+    const QVariant tip = dirtyPortData(true, Qt::ToolTipRole, c);
+    QVERIFY(tip.toString().contains("click Apply"));
+
+    QVERIFY(!dirtyPortData(false, Qt::ForegroundRole, c).isValid());
+    QVERIFY(!dirtyPortData(false, Qt::ToolTipRole, c).isValid());
+    QVERIFY(!dirtyPortData(true, Qt::DisplayRole, c).isValid());
+}
+
+// Sizes relative to the application font, rounded to one decimal
+void TestStatusColor::relativeFontStyleSizes()
+{
+    QCOMPARE(relativeFontStyle(9, 14.0 / 9.0, 600),
+             QString("font-size: 14pt; font-weight: 600;"));
+    QCOMPARE(relativeFontStyle(9, 10.0 / 9.0), QString("font-size: 10pt;"));
+    QCOMPARE(relativeFontStyle(12, 14.0 / 9.0, 600),
+             QString("font-size: 18.7pt; font-weight: 600;"));
 }
 
 int main(int argc, char *argv[])

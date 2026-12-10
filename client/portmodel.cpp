@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
 #include "portmodel.h"
+#include "dirtyport.h"
 #include "portgrouplist.h"
 
 #include <QIcon>
@@ -175,9 +176,9 @@ QVariant PortModel::data(const QModelIndex &index, int role) const
                     port->isTransmitting(),
                     port->isCapturing());
         }
-        else if (role == Qt::ForegroundRole)
+        else if ((role == Qt::ForegroundRole) || (role == Qt::ToolTipRole))
         {
-            return port->isDirty() ? QBrush(Qt::red) : QVariant();
+            return dirtyPortData(port->isDirty(), role, dirtyColor_);
         }
         else
         {
@@ -285,6 +286,27 @@ quint32 PortModel::portGroupId(const QModelIndex& index)
 quint32 PortModel::portId(const QModelIndex& index)
 {
     return (index.internalId()) & 0xFFFF;
+}
+
+void PortModel::setDirtyColor(const QColor &color)
+{
+    if (color == dirtyColor_)
+        return;
+    dirtyColor_ = color;
+
+    // The ports of every port group are drawn in it
+    for (int pgRow = 0; pgRow < pgl->mPortGroups.size(); pgRow++) {
+        PortGroup *pg = pgl->mPortGroups.at(pgRow);
+        const int count = pg->mPorts.size();
+        if (count == 0)
+            continue;
+        const quint32 pgId = pg->id();
+        emit dataChanged(
+                createIndex(0, 0, (pgId << 16) | pg->mPorts.at(0)->id()),
+                createIndex(count - 1, 0,
+                            (pgId << 16) | pg->mPorts.at(count - 1)->id()),
+                {Qt::ForegroundRole});
+    }
 }
 
 QPixmap PortModel::statusIcon(

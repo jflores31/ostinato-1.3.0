@@ -24,9 +24,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 // Accessible name of the Apply hint of the ports window. hintTemplate is the
 // hint as PortsWindow keeps it, with {transmit} where the Start Tx icon goes
-// and {error} as the colour in a style attribute. The icon is an <img> without
-// alt text, which a screen reader gets as U+FFFC: it is named in words, and
-// the HTML is dropped.
+// and {error} as the colour in a style attribute. The icon is an <img> with
+// alt text, but a screen reader still gets it as U+FFFC: it is named in
+// words, and the HTML is dropped.
 inline QString applyHintAccessibleText(const QString &hintTemplate)
 {
     if (hintTemplate.isEmpty())

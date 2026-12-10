@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "applyhinttext.h"
 #include "macconfig.h"
 #include "preflightbox.h"
+#include "statuscolor.h"
 #include "ui_portconfigdialog.h"
 #include "ui_portwidget.h"
 #include "ui_streamconfigdialog.h"
@@ -38,6 +39,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QtTest>
+
+#include <algorithm>
 
 // Referenced by client/port.cpp, which VariableFieldsWidget (through Stream)
 // links in
@@ -69,6 +72,7 @@ private slots:
     void portWidgetNames();
     void portWidgetRateMessage();
     void packetDumpName();
+    void hexFieldColors();
 };
 
 void TestAccessibleNames::macConfigNames()
@@ -105,9 +109,28 @@ void TestAccessibleNames::streamConfigNames()
         {ui.lePacketsPerSec, "Packets/Sec"},
         {ui.leBurstsPerSec, "Bursts/Sec"},
         {ui.leBitsPerSec, "Bits/Sec"},
+        // "None" and "Other" are heard with the name of their group
+        {ui.rbL1None, "L1: None"},
+        {ui.rbFtNone, "L2: None"},
+        {ui.rbL3None, "L3: None"},
+        {ui.rbVlanNone, "VLAN: None"},
+        {ui.rbL4None, "L4: None"},
+        {ui.rbL5None, "L5: None"},
+        {ui.rbPayloadNone, "Payload: None"},
+        {ui.rbSpecialNone, "Special: None"},
+        {ui.rbTrailerNone, "Trailer: None"},
+        {ui.rbL1Other, "L1: Other"},
+        {ui.rbFtOther, "L2: Other"},
+        {ui.rbL3Other, "L3: Other"},
+        {ui.rbL4Other, "L4: Other"},
+        {ui.rbL5Other, "L5: Other"},
+        {ui.rbPayloadOther, "Payload: Other"},
+        {ui.rbTrailerOther, "Trailer: Other"},
+        {ui.tvPacketTree, "Packet fields"},
     };
     for (const auto &e : expected)
         QCOMPARE(accessibleName(e.first), e.second);
+    QVERIFY(ui.tvPacketTree->accessibleDescription().contains("hex dump"));
 
     QCOMPARE(ui.label_18->buddy(), ui.lePktLenMin);
     QCOMPARE(ui.label_19->buddy(), ui.lePktLenMax);
@@ -251,6 +274,42 @@ void TestAccessibleNames::packetDumpName()
     QCOMPARE(ui.vwPacketDump->accessibleName(), QString("Packet hex dump"));
     QVERIFY(ui.vwPacketDump->accessibleDescription()
             .contains("hexadecimal"));
+}
+
+// The hex fields of the protocols keep their lilac background whatever the
+// theme: with the text colour of a dark theme (light) they had a contrast of
+// about 1.3:1, so the style sheet sets black text on it. Qt does not show the
+// colours of a style sheet rule in the widget's palette (the background is
+// painted by the style sheet, and an explicit palette, such as a theme's,
+// wins over its text colour), so the rule is read from the style sheet of the
+// dialog.
+void TestAccessibleNames::hexFieldColors()
+{
+    QDialog dlg;
+    Ui::StreamConfigDialog ui;
+    ui.setupUi(&dlg);
+
+    // The last selector of the rule is the longest mask; its block follows
+    const QString sheet = dlg.styleSheet();
+    const int selector = sheet.indexOf("\"HH HH HH HH HH HH; \"]");
+    QVERIFY(selector >= 0);
+    const int open = sheet.indexOf('{', selector);
+    const int close = sheet.indexOf('}', open);
+    QVERIFY((open > 0) && (close > open));
+    const QString block = sheet.mid(open + 1, close - open - 1);
+
+    const QRegularExpression background("(?:^|[;\\s])background-color:\\s*(#[0-9a-fA-F]{6})");
+    const QRegularExpression color("(?:^|[;\\s])color:\\s*(#[0-9a-fA-F]{6})");
+    const QRegularExpressionMatch bg = background.match(block);
+    const QRegularExpressionMatch fg = color.match(block);
+    QVERIFY2(bg.hasMatch(), qPrintable(block));
+    QVERIFY2(fg.hasMatch(), qPrintable(block));
+    QCOMPARE(QColor(bg.captured(1)), QColor("#ccccff"));
+    QCOMPARE(QColor(fg.captured(1)), QColor("#000000"));
+
+    const double lt = relativeLuminance(QColor(fg.captured(1)));
+    const double lb = relativeLuminance(QColor(bg.captured(1)));
+    QVERIFY(((std::max)(lt, lb) + 0.05) / ((std::min)(lt, lb) + 0.05) >= 4.5);
 }
 
 int main(int argc, char *argv[])

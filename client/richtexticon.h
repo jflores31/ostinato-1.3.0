@@ -29,7 +29,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // The label showing it serves the scaled image with
 //     label->setResourceProvider(richTextIconProvider());
 // (QLabel does not ask QTextDocument's default resource provider).
-QString richTextIcon(const QString &imagePath, int size, qreal devicePixelRatio);
+//
+// alt is the text alternative of the image, always written as the alt
+// attribute: empty (the default) for a decorative icon.
+QString richTextIcon(const QString &imagePath, int size, qreal devicePixelRatio,
+                     const QString &alt = QString());
 
 // Provides the images of richTextIcon(); nothing for other names
 QTextDocument::ResourceProvider richTextIconProvider();

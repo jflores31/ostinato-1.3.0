@@ -84,7 +84,6 @@
               <property name="text"><string>Connect a port to get started</string></property>
               <property name="alignment"><set>Qt::AlignLeft|Qt::AlignVCenter</set></property>
               <property name="wordWrap"><bool>true</bool></property>
-              <property name="styleSheet"><string notr="true">font-size: 14pt; font-weight: 600;</string></property>
              </widget>
             </item>
             <item>
@@ -92,7 +91,6 @@
               <property name="text"><string>Use &lt;b&gt;File → New Port Group&lt;/b&gt; to add a port group, then select a port in the list on the left.</string></property>
               <property name="alignment"><set>Qt::AlignLeft|Qt::AlignVCenter</set></property>
               <property name="wordWrap"><bool>true</bool></property>
-              <property name="styleSheet"><string notr="true">font-size: 10pt;</string></property>
              </widget>
             </item>
             <item>

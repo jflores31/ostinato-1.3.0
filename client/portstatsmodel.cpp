@@ -220,15 +220,16 @@ QVariant PortStatsModel::data(const QModelIndex &index, int role) const
             }
             // FIXME: Ideally, the text should be vertically centered wrt icon
             // but style='vertical-align:middle for the img tag doesn't work
-            QString tooltip = QString("<img src='%1'/> Link %2")
+            // The images are decorative (alt=''): their text is beside them
+            QString tooltip = QString("<img src='%1' alt=''/> Link %2")
                                 .arg(linkIcon)
                                 .arg(LinkStateName.at(
                                             stats.state().link_state()));
             if (stats.state().is_transmit_on())
-                tooltip.prepend("<img src=':/icons/transmit_on.png'/>"
+                tooltip.prepend("<img src=':/icons/transmit_on.png' alt=''/>"
                                 " Transmit On<br/>");
             if (stats.state().is_capture_on())
-                tooltip.append("<br/><img src=':/icons/sound_none.png'/>"
+                tooltip.append("<br/><img src=':/icons/sound_none.png' alt=''/>"
                                " Capture On");
             return tooltip;
         }
