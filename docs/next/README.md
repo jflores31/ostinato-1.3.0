@@ -12,6 +12,7 @@ Each row names the document and the Plan Maestro section 16.2 row it answers.
 | [sbom/ostinato.spdx.json](sbom/ostinato.spdx.json) | SBOM in SPDX | SBOM |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | targets, data flow, threads, file formats | architecture |
 | [SECURITY_MODEL.md](SECURITY_MODEL.md) | attack surface and how to run drone safely | security model |
+| [FUZZING_REPORT.md](FUZZING_REPORT.md) | fuzzing of the capture reader `ost-capture`: targets, invariants, runs, findings | fuzzing (OST-104) |
 | [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | steps of a release | release |
 | [ADR-0001-base.md](ADR-0001-base.md) | decision: this repository is the base | ADR |
 | [ADR-0002-stack.md](ADR-0002-stack.md) | decision: the technology stack | ADR |

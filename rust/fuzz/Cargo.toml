@@ -1,0 +1,35 @@
+# Fuzz targets of ost-capture, run with cargo-fuzz on nightly (OST-104).
+# Outside the workspace (rust/Cargo.toml excludes "fuzz"): own lock file, and the
+# workspace lints and cargo-deny do not apply. Never built by CMake or shipped.
+[package]
+name = "ost-capture-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+ost-capture = { path = "../crates/ost-capture" }
+# the same as ost-capture: the Rust backend, to build gzip inputs
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "read_capture"
+path = "fuzz_targets/read_capture.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "read_gzip"
+path = "fuzz_targets/read_gzip.rs"
+test = false
+doc = false
+bench = false
