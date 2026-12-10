@@ -49,6 +49,15 @@ ost_add_test(tst_pcapimport
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto ostversion Qt6::Widgets)
 
+# Capture corpus (tests/corpus): .expect files and the references of the current importer
+ost_add_test(tst_capturecorpus
+    SOURCES linkstubs.cpp
+    # pcapfileformat.h includes the uic header generated for libostprotogui
+    INCLUDES ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto ostversion Qt6::Widgets)
+target_compile_definitions(tst_capturecorpus PRIVATE OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
+
 ost_add_test(tst_sign
     SOURCES linkstubs.cpp
     LIBS ostproto ostversion)

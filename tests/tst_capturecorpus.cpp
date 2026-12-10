@@ -1,0 +1,187 @@
+/*
+This file is part of "Ostinato"
+
+This is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <http://www.gnu.org/licenses/>
+*/
+
+// The capture corpus of tests/corpus (made by tools/capture-corpus/make_corpus.py):
+// every capture has its .expect, and the current PCAP importer still gives the
+// reference recorded in tests/corpus/legacy. The references are the baseline
+// other readers are compared with, so a difference here is a change of
+// behaviour of the importer. See tests/corpus/README.md.
+#include "corpusdump.h"
+#include "ostprotolib.h"
+#include "pcapfileformat.h"
+#include "protocolmanager.h"
+
+#include <QDir>
+#include <QStandardPaths>
+#include <QtTest>
+
+extern ProtocolManager *OstProtocolManager;
+
+#ifndef OST_CORPUS_DIR
+#error "OST_CORPUS_DIR must name tests/corpus"
+#endif
+
+namespace {
+
+// The path of a tool: the environment variable if it names a file, then the
+// PATH, then the usual install folder on Windows (empty if none has it)
+QString findTool(const char *envVar, const QString &name,
+                 const QString &windowsDir)
+{
+    const QString fromEnv = qEnvironmentVariable(envVar);
+    if (!fromEnv.isEmpty() && QFileInfo::exists(fromEnv))
+        return fromEnv;
+    QString path = QStandardPaths::findExecutable(name);
+    if (path.isEmpty())
+        path = QStandardPaths::findExecutable(name, {windowsDir});
+    return path;
+}
+
+QStringList captureNames()
+{
+    return QDir(QStringLiteral(OST_CORPUS_DIR))
+        .entryList({"*.pcap", "*.pcapng", "*.gz"}, QDir::Files, QDir::Name);
+}
+
+QString corpusPath(const QString &name)
+{
+    return QDir(QStringLiteral(OST_CORPUS_DIR)).filePath(name);
+}
+
+} // namespace
+
+class TestCaptureCorpus : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void initTestCase();
+    void allCapturesHaveExpectations();
+    void legacyMatchesReference_data();
+    void legacyMatchesReference();
+
+private:
+    QString tshark_;
+    QString gzip_;
+};
+
+void TestCaptureCorpus::initTestCase()
+{
+    OstProtocolManager = new ProtocolManager();
+
+    tshark_ = findTool("OST_TEST_TSHARK", "tshark",
+                       "C:/Program Files/Wireshark");
+    gzip_ = findTool("OST_TEST_GZIP", "gzip", "C:/Program Files/Git/usr/bin");
+    OstProtoLib::setExternalApplicationPaths(tshark_, gzip_, QString(),
+                                             QString());
+    qInfo("tshark: %s", tshark_.isEmpty() ? "not found" : qPrintable(tshark_));
+    qInfo("gzip: %s", gzip_.isEmpty() ? "not found" : qPrintable(gzip_));
+}
+
+void TestCaptureCorpus::allCapturesHaveExpectations()
+{
+    const QStringList captures = captureNames();
+    QCOMPARE(captures.size(), 44);
+
+    for (const QString &name : captures) {
+        const QString expectPath = corpusPath(name + ".expect");
+        QVERIFY2(QFile::exists(expectPath),
+                 qPrintable(name + " has no .expect"));
+
+        QFile f(expectPath);
+        QVERIFY2(f.open(QIODevice::ReadOnly), qPrintable(expectPath));
+        const QStringList lines = QString::fromUtf8(f.readAll()).split('\n');
+        QString last;
+        for (const QString &line : lines) {
+            if (!line.trimmed().isEmpty())
+                last = line;
+        }
+        QVERIFY2(last.startsWith("end "),
+                 qPrintable(name + ".expect does not end with an end line"));
+    }
+}
+
+// The tools the current importer runs for a capture: gzip for a .gz, tshark
+// for PCAPNG (inside the .gz too)
+static QString toolsOf(const QString &name)
+{
+    QStringList tools;
+    if (name.endsWith(".gz"))
+        tools << "gzip";
+    if (name.contains(".pcapng"))
+        tools << "tshark";
+    return tools.isEmpty() ? QStringLiteral("none") : tools.join(',');
+}
+
+void TestCaptureCorpus::legacyMatchesReference_data()
+{
+    QTest::addColumn<QString>("name");
+    QTest::addColumn<QString>("tools");
+
+    const QStringList names = captureNames();
+    for (const QString &name : names)
+        QTest::newRow(qPrintable(name)) << name << toolsOf(name);
+    // Qt Test aborts a test function that has no rows at all
+    if (names.isEmpty())
+        QTest::newRow("no captures") << QString() << QStringLiteral("none");
+}
+
+void TestCaptureCorpus::legacyMatchesReference()
+{
+    QFETCH(QString, name);
+    QFETCH(QString, tools);
+
+    QVERIFY2(!name.isEmpty(), "there are no captures in the corpus");
+    if (tools.contains("tshark") && tshark_.isEmpty())
+        QSKIP("tshark not found");
+    if (tools.contains("gzip") && gzip_.isEmpty())
+        QSKIP("gzip not found");
+
+    PcapFileFormat fmt;
+    fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false}});
+    OstProto::StreamConfigList streams;
+    QString error;
+    const bool ok = fmt.open(corpusPath(name), streams, error);
+    const QString actual =
+        QStringLiteral("tools %1\n").arg(tools) + dumpImport(ok, error, streams);
+
+    const QString refDir = corpusPath(QStringLiteral("legacy"));
+    const QString refPath = QDir(refDir).filePath(name + ".txt");
+
+    if (qEnvironmentVariable("OST_CORPUS_WRITE_REFERENCES") == "1") {
+        QVERIFY(QDir().mkpath(refDir));
+        QFile out(refPath);
+        QVERIFY2(out.open(QIODevice::WriteOnly | QIODevice::Truncate),
+                 qPrintable(refPath));
+        const QByteArray bytes = actual.toUtf8();
+        QCOMPARE(out.write(bytes), qint64(bytes.size()));
+        out.close();
+        qInfo("wrote %s", qPrintable(refPath));
+        return;
+    }
+
+    QVERIFY2(QFile::exists(refPath),
+             qPrintable(refPath + " is missing: run this test with "
+                        "OST_CORPUS_WRITE_REFERENCES=1 to write it"));
+    QFile in(refPath);
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    const QString reference = QString::fromUtf8(in.readAll());
+    QCOMPARE(actual, reference);
+}
+
+QTEST_GUILESS_MAIN(TestCaptureCorpus)
+#include "tst_capturecorpus.moc"

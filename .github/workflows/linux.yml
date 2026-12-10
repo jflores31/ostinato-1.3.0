@@ -37,6 +37,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check the capture corpus
+        run: python3 tools/capture-corpus/make_corpus.py --check tests/corpus
+
       - name: Install packages
         run: |
           sudo apt-get update

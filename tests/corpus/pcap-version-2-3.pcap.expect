@@ -1,0 +1,4 @@
+format pcap
+gzip no
+header version=2.3 endian=le
+end error UnsupportedVersion 0
