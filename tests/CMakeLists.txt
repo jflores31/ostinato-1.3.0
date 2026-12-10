@@ -337,3 +337,14 @@ ost_add_test(tst_pcapimportoptions
     INCLUDES ${PROJECT_SOURCE_DIR}/common
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto ostversion Qt6::Widgets)
+
+# Not a test: compares the two PCAP importers on capture files and measures their
+# time and peak memory (docs/next/IMPORT_COMPATIBILITY_REPORT.md). Build tree only.
+add_executable(captureimporttool captureimporttool.cpp linkstubs.cpp)
+target_include_directories(captureimporttool PRIVATE
+    ${PROJECT_SOURCE_DIR}/common
+    ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include)
+target_link_libraries(captureimporttool PRIVATE ostprotogui ostproto ostversion Qt6::Widgets)
+if(WIN32)
+    target_link_libraries(captureimporttool PRIVATE psapi)
+endif()

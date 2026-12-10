@@ -17,6 +17,7 @@
 
 usage: python tools/capture-corpus/make_corpus.py --out tests/corpus
        python tools/capture-corpus/make_corpus.py --check tests/corpus
+       python tools/capture-corpus/make_corpus.py --large FILE --bytes N
 
 --out DIR writes the 23 PCAP, 16 PCAPNG and 5 gzip captures and one .expect
 file for each (the truth about the capture: format, header, interfaces,
@@ -25,6 +26,10 @@ them in memory and compares them byte by byte with the files of DIR: it names
 the files that are missing, that differ and that are left over (only the
 *.pcap, *.pcapng, *.gz and *.expect files of the top level count; README.md
 and legacy/ are ignored) and exits with 1 if there is any, with 0 if not.
+--large FILE --bytes N writes a big classic PCAP for the benchmarks (not part of
+the corpus): little endian, microseconds, snaplen 65535, Ethernet, packets of
+1514 bytes 1 ms apart from 0, until the file has N bytes or more. It writes in
+blocks, never holding the file in memory, and prints packets=<n> bytes=<size>.
 
 The output is deterministic and needs only the Python standard library. The
 gzip members are written here, by hand (stored and fixed Huffman blocks of
@@ -642,13 +647,43 @@ def check(directory):
     return 0
 
 
+def write_large(path, minimum):
+    """Streams a PCAP of 1514-byte packets until it has at least `minimum` bytes."""
+    record = 16 + 1514
+    count = max(0, -(-(minimum - 24) // record))
+    block = 1 << 20
+    with open(path, "wb") as f:
+        f.write(pcap_bytes([]))
+        buf = bytearray()
+        for i in range(count):
+            data = (struct.pack("<I", i & 0xFFFFFFFF) * 379)[:1514]
+            buf += struct.pack("<IIII", i // 1000, i % 1000 * 1000, 1514, 1514)
+            buf += data
+            if len(buf) >= block:
+                f.write(buf)
+                buf.clear()
+        f.write(buf)
+    print("packets=%d bytes=%d" % (count, 24 + count * record))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--out", metavar="DIR", help="write the corpus to DIR")
     group.add_argument("--check", metavar="DIR",
                        help="compare DIR with the corpus the generator makes")
+    group.add_argument("--large", metavar="FILE",
+                       help="write a big PCAP for the benchmarks (needs --bytes)")
+    parser.add_argument("--bytes", type=int, metavar="N",
+                        help="minimum size of the --large file")
     args = parser.parse_args()
+    if args.large:
+        if not args.bytes or args.bytes < 24:
+            parser.error("--large needs --bytes N (at least 24)")
+        write_large(args.large, args.bytes)
+        return 0
+    if args.bytes is not None:
+        parser.error("--bytes is only for --large")
     return write(args.out) if args.out else check(args.check)
 
 

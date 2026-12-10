@@ -15,6 +15,14 @@ Each capture has two companion files:
   (`PcapFileFormat::open()`) makes of the capture. `tst_capturecorpus` checks
   that it still does.
 
+And for the whole corpus:
+
+- `rust/<capture>.txt`: what the Rust importer (Preview) makes of the capture,
+  in the same format as `legacy/` but without the `tools` line (it needs no
+  external tool). `tst_capturecorpus` checks it too.
+- `expected-differences.txt`: the captures where the two references differ,
+  one line each (see "The Rust references and the expected differences").
+
 ## Regenerate and check
 
 ```
@@ -92,6 +100,35 @@ The references were made on Windows with tshark 5.0.0 (Wireshark 5.0.0) and
 GNU gzip 1.15 from Git for Windows. The PCAPNG ones depend on that tshark
 version, since tshark converts them to PCAP first.
 
+## The Rust references and the expected differences
+
+`rust/<capture>.txt` is made by `dumpImport()` like the legacy ones, with
+`RustPreview` on (`PcapFileFormat` with `ViaPdml` and `DoDiff` off). The
+`error-kind` values add `corrupt-compressed`, `decompressed-limit` and
+`out-of-memory`, the categories of the Rust importer's texts (see
+`errorKind()` in `tests/corpusdump.h`).
+
+`expected-differences.txt` has one line per capture whose two references
+are not equal:
+
+```
+<capture> E1|E2|E3|E4|E5|E6 <reason>
+```
+
+Lines that start with `#` and empty lines are ignored; the file's own header
+explains the categories (E1 unknown magic, E2 PCAPNG through tshark, E3 Simple
+Packet Block without a time stamp, E4 PCAPNG with several link types, E5 gzip
+without looking at how it ended, E6 error text of another category). The test
+`referencesAgree` compares, capture by capture, the legacy reference (without
+its `tools` line) with the Rust one: if they differ the capture must be in the
+file, and if they agree it must not be. `expectedDifferencesNameCaptures`
+checks that every name is a capture of the corpus. The results of running both
+importers are in `docs/next/IMPORT_COMPATIBILITY_REPORT.md`.
+
+On a PC with tshark and gzip, `captureimporttool compare` (built in the build
+tree) prints the same comparison for any capture files:
+`captureimporttool compare tests/corpus/*.pcap`.
+
 ## Running `tst_capturecorpus`
 
 | Capture | Tool the importer runs |
@@ -109,9 +146,18 @@ for the tools in this order:
 3. `C:/Program Files/Wireshark` (tshark) and `C:/Program Files/Git/usr/bin`
    (gzip).
 
-`OST_CORPUS_WRITE_REFERENCES=1` writes `legacy/<capture>.txt` from the current
-importer instead of comparing, and every row passes. Do it only on purpose, and
+`OST_CORPUS_WRITE_REFERENCES=1` writes both `legacy/<capture>.txt` (from the
+current importer) and `rust/<capture>.txt` (from the Rust one) instead of
+comparing, and every row passes. Do it only on purpose, and
 review the diff against the `.expect` files.
+
+## Big captures for benchmarks
+
+`make_corpus.py --large FILE --bytes N` writes a big classic PCAP that is not
+part of the corpus (little endian, microseconds, snaplen 65535, Ethernet,
+packets of 1514 bytes 1 ms apart from 0) and prints `packets=<n> bytes=<size>`.
+It stops at the first packet that makes the file reach `N` bytes, and writes in
+blocks, so any size fits. Keep these files out of the repository (`out/`).
 
 ## Captures
 

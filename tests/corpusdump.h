@@ -18,14 +18,31 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // Text dump of what PcapFileFormat::open() made of a capture file: the result,
 // the kind of error and one line per stream. tst_capturecorpus compares it with
 // the references in tests/corpus/legacy; later tests reuse it to compare other
-// readers with the current importer.
+// readers with the current importer (and tests/captureimporttool.cpp, which
+// shares findTool() and errorKind()).
 #ifndef CORPUSDUMP_H
 #define CORPUSDUMP_H
 
 #include "hexdump.pb.h"
 #include "protocol.pb.h"
 
+#include <QFileInfo>
+#include <QStandardPaths>
 #include <QString>
+
+// The path of a tool: the environment variable if it names a file, then the
+// PATH, then the usual install folder on Windows (empty if none has it)
+inline QString findTool(const char *envVar, const QString &name,
+                        const QString &windowsDir)
+{
+    const QString fromEnv = qEnvironmentVariable(envVar);
+    if (!fromEnv.isEmpty() && QFileInfo::exists(fromEnv))
+        return fromEnv;
+    QString path = QStandardPaths::findExecutable(name);
+    if (path.isEmpty())
+        path = QStandardPaths::findExecutable(name, {windowsDir});
+    return path;
+}
 
 // FNV-1a 64 bits, the hash of the packet bytes in the .expect files
 inline quint64 fnv1a64(const char *data, qsizetype size)

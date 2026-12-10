@@ -22,6 +22,18 @@ cmake --install out/build/msvc-release   # distribution -> out/ostinato-windows
 
 `msvc-debug` is the Debug equivalent. Everything generated goes to `out/` (gitignored).
 
+**Rust** (`rust/`, put `%USERPROFILE%\.cargo\bin` in `PATH`). CMake builds the bridge crate through Corrosion; the checks run cargo directly:
+
+```powershell
+$env:CARGO_TARGET_DIR = 'out/cargo/windows'      # in WSL/Linux: out/cargo/linux, never the same folder for both
+cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --locked -- -D warnings
+cargo test --manifest-path rust/Cargo.toml --workspace --locked
+cargo deny --manifest-path rust/Cargo.toml check     # needs cargo-deny
+```
+
+`CARGO_TARGET_DIR` per platform: the Windows and WSL builds share the worktree through `/mnt/d`, and one target folder used by both would mix their artifacts and force rebuilds. The fuzz harness (`rust/fuzz`, nightly, Linux only) is in `docs/next/FUZZING_REPORT.md`.
+
 **CI:** `.github/workflows/windows.yml` runs configure, build and `ctest` on `windows-2022` with the `ci-windows` preset (Release; Qt and the Npcap SDK come from `QT_ROOT_DIR` and `NPCAP_SDK_DIR`). The scripts in `.github/scripts/` download Qt 6.12.1 and the Npcap SDK with pinned SHA-256 hashes; Qt and the vcpkg binaries are cached. vcpkg is the one bundled with Visual Studio, as locally (`Enter-VsDevShell` sets `VCPKG_ROOT`), so its build logs land in `vcpkg_installed/vcpkg/blds`.
 
 **Linux** (Ubuntu 24.04, also in WSL): presets `linux-release` (GCC 13), `linux-clang-release` (Clang 18) and `linux-asan` (GCC Debug with `-fsanitize=address,undefined`), each with its build and test preset (`cmake --preset linux-release`, `cmake --build --preset linux-release`, `ctest --preset linux-release`). Qt 6.12.1 comes from `bash .github/scripts/install-qt-linux.sh "$HOME/Qt"` (pinned SHA-256 hashes; installs in `~/Qt/6.12.1/gcc_64`, which the presets use). Packages: `sudo apt-get install build-essential cmake ninja-build pkg-config clang protobuf-compiler libprotobuf-dev libpcap-dev libnl-3-dev libnl-route-3-dev libgl1-mesa-dev libegl-dev libxkbcommon-dev libfontconfig1 libfreetype6 libdbus-1-3 libglib2.0-0t64 p7zip-full`. Protobuf comes from apt (3.21.12, found with CMake's `FindProtobuf`) and libpcap and libnl-3 through pkg-config. The Linux CI is `.github/workflows/linux.yml`, with the three configurations on `ubuntu-24.04`.
@@ -61,6 +73,7 @@ cmake --install out/build/msvc-release   # distribution -> out/ostinato-windows
 | VS Build Tools 2026 (MSVC 14.51, CMake, Ninja, vcpkg) | `C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools` |
 | Qt 6.12.1 `msvc2022_64` (kit of the base package `qt.qt6.6121.win64_msvc2022_64`, extracted by hand: see the note below the table; 6.8.3 stays installed beside it) | `C:\Qt\6.12.1\msvc2022_64` (`CMAKE_PREFIX_PATH` in `CMakePresets.json`) |
 | protobuf **3.21.12** | vcpkg manifest (`vcpkg.json` overrides), triplet `x64-windows-static-md`, `vcpkg_installed/` |
+| Rust 1.100.1 (rustup, `rust-toolchain.toml`) + Corrosion 0.6.1 (fetched by CMake) + cxx 1.0.206 | `%USERPROFILE%\.cargo\bin` in `PATH`; the workspace is `rust/`; cargo-deny and cargo-about only for the checks of `rust.yml` |
 | Npcap SDK 1.17 | `D:\SDK\npcap-sdk` (`NPCAP_SDK_DIR`) |
 | Npcap runtime | installed on the PC, not redistributable |
 
@@ -81,10 +94,15 @@ client/            Qt GUI (ostinato.exe)
   fonts/           Inter 4.1 (Regular/Medium/SemiBold/Bold TTF) + OFL.txt
   ostinato.rc      Windows metadata + icon
 common/            protocols, protobuf messages, protocol config widgets (*.ui)
+  capture/         C++ side of the Rust capture reader: adapter (rustcapturereader), importer (captureimport), timing rules, stream list comparison
   macedit.h        MAC address editor (mac.ui, stp.ui, client/devicegroupdialog.ui)
 rpc/               protobuf RPC layer
 server/            drone (drone.exe), drone.rc
 launcher/          Ostinato.exe / Drone.exe launchers of the distribution
+rust/              cargo workspace: crates/ost-capture (PCAP/PCAPNG/gzip reader), crates/ost-ffi (CXX bridge), fuzz/ (cargo-fuzz, outside the workspace)
+cmake/OstRust.cmake  Corrosion + the ostcapture_ffi bridge target
+tools/capture-corpus/  make_corpus.py: generates tests/corpus and big benchmark captures (--large)
+tests/corpus/      44 synthetic captures, their .expect files and the references of both importers
 packaging/         make_release.py: release zip, NuGet package, SHA256SUMS; make_sbom.py: SBOM
 .github/workflows/, .github/scripts/  Windows and Linux CI (GitHub Actions) and its download scripts
 .github/pull_request_template.md      PR checklist (gates G1-G8)
@@ -129,6 +147,8 @@ Plugins sit next to the executables (no `qt.conf`). Npcap must be installed on t
 ## Key architecture notes
 
 **Main window layout** (`mainwindow.cpp`): `portsWindow` is the `centralWidget` (NOT a dock). `statsDock` (objectName `"statsDock"`) sits in `BottomDockWidgetArea`, tabified with `logsDock_`. The default layout (`applyDefaultDockLayout()`, also View → Restore Defaults) is applied once the window is shown: port stats on top, `kDefaultStatsDockHeight` = 300 px. It goes through `arrangeBottomTabbedDocks()` (`client/docklayout.cpp`), which docks again only what is out of place: with Qt 6.8, adding a dock that is already tabified leaves an empty dock tab bar visible over the real one, which the material/qds themes paint opaque, so the dock tabs looked blank (`tst_docklayout`).
+
+**Rust capture reader (Preview)**: `PcapFileFormat::open()` goes through the Rust reader only with `RustPreview` on and `ViaPdml` off (`common/pcapfileformat.cpp`); the current importer is the default. The contract of the bridge (versions, ownership, one thread, errors as values, limits, UTF-8 paths) is `docs/next/FFI_CONTRACT.md`: change the bridge only with a version bump on both sides. The Rust code is in `ostinato.exe` only, not in `drone`. `captureimporttool` (`tests/`) compares the two importers and measures them; its results are in `docs/next/IMPORT_COMPATIBILITY_REPORT.md`.
 
 **Critical invariant**: `statsDock` with objectName `"statsDock"` MUST remain a QDockWidget in BottomDockWidgetArea — `portstatswindow.cpp` calls `mainWindow->findChild<QDockWidget*>("statsDock")` and `tabifyDockWidget(statsDock, dock)` to attach per-stream-stats docks.
 

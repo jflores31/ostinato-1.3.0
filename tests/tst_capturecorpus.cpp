@@ -29,7 +29,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QDir>
 #include <QRegularExpression>
-#include <QStandardPaths>
 #include <QtTest>
 
 extern ProtocolManager *OstProtocolManager;
@@ -39,20 +38,6 @@ extern ProtocolManager *OstProtocolManager;
 #endif
 
 namespace {
-
-// The path of a tool: the environment variable if it names a file, then the
-// PATH, then the usual install folder on Windows (empty if none has it)
-QString findTool(const char *envVar, const QString &name,
-                 const QString &windowsDir)
-{
-    const QString fromEnv = qEnvironmentVariable(envVar);
-    if (!fromEnv.isEmpty() && QFileInfo::exists(fromEnv))
-        return fromEnv;
-    QString path = QStandardPaths::findExecutable(name);
-    if (path.isEmpty())
-        path = QStandardPaths::findExecutable(name, {windowsDir});
-    return path;
-}
 
 QStringList captureNames()
 {
