@@ -270,13 +270,13 @@ set_target_properties(tst_accessiblenames PROPERTIES AUTOUIC_SEARCH_PATHS ${PROJ
 
 # Frame length feedback of the stream dialog, Delete Streams box, exact rates,
 # packet and burst counts, port rates
-# (client/framelenfeedback.*, deletestreamsbox.h, ratecalc.h, countcheck.h,
+# (client/framelenfeedback.*, deletebox.h, ratecalc.h, countcheck.h,
 # portratecheck.h, fieldfeedback.*)
 ost_add_test(tst_streamdialog
     SOURCES
         ${PROJECT_SOURCE_DIR}/client/framelenfeedback.h
         ${PROJECT_SOURCE_DIR}/client/framelenfeedback.cpp
-        ${PROJECT_SOURCE_DIR}/client/deletestreamsbox.h
+        ${PROJECT_SOURCE_DIR}/client/deletebox.h
         ${PROJECT_SOURCE_DIR}/client/ratecalc.h
         ${PROJECT_SOURCE_DIR}/client/countcheck.h
         ${PROJECT_SOURCE_DIR}/client/portratecheck.h

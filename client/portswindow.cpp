@@ -22,6 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "applyhinttext.h"
 #include "applymsg.h"
+#include "deletebox.h"
 #include "deviceswidget.h"
 #include "fileformat.pb.h"
 #include "log.h"
@@ -653,8 +654,18 @@ void PortsWindow::on_actionDelete_Port_Group_triggered()
     if (proxyPortModel)
         current = proxyPortModel->mapToSource(current);
 
-    if (current.isValid())
-        plm->removePortGroup(plm->portGroup(current));
+    if (current.isValid()) {
+        PortGroup &pg = plm->portGroup(current);
+
+        QMessageBox box(this);
+        const DeleteBoxButtons b = setupDeletePortGroupBox(box,
+                QString("[%1]:%2").arg(pg.serverName()).arg(pg.serverPort()));
+        box.exec();
+        if (box.clickedButton() != b.del)
+            return;
+
+        plm->removePortGroup(pg);
+    }
 }
 
 void PortsWindow::on_actionConnect_Port_Group_triggered()

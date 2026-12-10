@@ -20,7 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // rate arithmetic that keeps what the user typed in Bits/Sec, and the checks
 // of the packet and burst counts and of the port rates.
 #include "countcheck.h"
-#include "deletestreamsbox.h"
+#include "deletebox.h"
 #include "fieldfeedback.h"
 #include "framelenfeedback.h"
 #include "portratecheck.h"
@@ -63,6 +63,9 @@ private slots:
     void clearHides();
 
     void deleteStreamsBox();
+    void deleteDeviceGroupsBox();
+    void deletePortGroupBox();
+    void deleteShortcut();
 
     void lineBitRateRoundTrip_data();
     void lineBitRateRoundTrip();
@@ -246,7 +249,7 @@ void TestStreamDialog::deleteStreamsBox()
 {
     {
         QMessageBox box;
-        DeleteStreamsButtons b = setupDeleteStreamsBox(box, 1);
+        DeleteBoxButtons b = setupDeleteStreamsBox(box, 1);
         QCOMPARE(box.windowTitle(), QString("Delete Streams"));
         QCOMPARE(box.text(), QString("Delete the selected stream?"));
         QCOMPARE(box.informativeText(), QString("You cannot undo this."));
@@ -263,11 +266,62 @@ void TestStreamDialog::deleteStreamsBox()
     }
     {
         QMessageBox box;
-        DeleteStreamsButtons b = setupDeleteStreamsBox(box, 3);
+        DeleteBoxButtons b = setupDeleteStreamsBox(box, 3);
         QCOMPARE(box.text(), QString("Delete the 3 selected streams?"));
         QCOMPARE(box.defaultButton(), b.cancel);
         QCOMPARE(box.escapeButton(), b.cancel);
     }
+}
+
+void TestStreamDialog::deleteDeviceGroupsBox()
+{
+    {
+        QMessageBox box;
+        DeleteBoxButtons b = setupDeleteDeviceGroupsBox(box, 1);
+        QCOMPARE(box.windowTitle(), QString("Delete Device Groups"));
+        QCOMPARE(box.text(), QString("Delete the selected device group?"));
+        QCOMPARE(box.informativeText(), QString("You cannot undo this."));
+        QCOMPARE(box.icon(), QMessageBox::Warning);
+        QVERIFY(b.del);
+        QVERIFY(b.cancel);
+        QCOMPARE(box.buttonRole(b.del), QMessageBox::AcceptRole);
+        QCOMPARE(box.buttonRole(b.cancel), QMessageBox::RejectRole);
+        QCOMPARE(box.defaultButton(), b.cancel);
+        QCOMPARE(box.escapeButton(), b.cancel);
+        QCOMPARE(box.buttons().size(), 2);
+    }
+    {
+        QMessageBox box;
+        DeleteBoxButtons b = setupDeleteDeviceGroupsBox(box, 3);
+        QCOMPARE(box.text(), QString("Delete the 3 selected device groups?"));
+        QCOMPARE(box.defaultButton(), b.cancel);
+        QCOMPARE(box.escapeButton(), b.cancel);
+    }
+}
+
+void TestStreamDialog::deletePortGroupBox()
+{
+    QMessageBox box;
+    DeleteBoxButtons b = setupDeletePortGroupBox(box, "[127.0.0.1]:7878");
+    QCOMPARE(box.windowTitle(), QString("Delete Port Group"));
+    QCOMPARE(box.text(), QString("Delete the port group [127.0.0.1]:7878?"));
+    QVERIFY(box.informativeText().contains("drone keeps"));
+    QCOMPARE(box.icon(), QMessageBox::Warning);
+    QVERIFY(b.del);
+    QVERIFY(b.cancel);
+    QCOMPARE(box.buttonRole(b.del), QMessageBox::AcceptRole);
+    QCOMPARE(box.buttonRole(b.cancel), QMessageBox::RejectRole);
+    QCOMPARE(box.defaultButton(), b.cancel);
+    QCOMPARE(box.escapeButton(), b.cancel);
+    QCOMPARE(box.buttons().size(), 2);
+}
+
+void TestStreamDialog::deleteShortcut()
+{
+    QAction action;
+    setDeleteShortcut(&action);
+    QCOMPARE(action.shortcut(), QKeySequence(QKeySequence::Delete));
+    QCOMPARE(action.shortcutContext(), Qt::WidgetShortcut);
 }
 
 void TestStreamDialog::lineBitRateRoundTrip_data()

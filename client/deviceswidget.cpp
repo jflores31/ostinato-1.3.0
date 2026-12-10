@@ -20,12 +20,14 @@ along with this program. If not, see <http://www.gnu.org/licenses/>
 #include "deviceswidget.h"
 
 #include "clipboardhelper.h"
+#include "deletebox.h"
 #include "devicegroupdialog.h"
 #include "port.h"
 #include "portgrouplist.h"
 
 #include <QHeaderView>
 #include <QKeyEvent>
+#include <QMessageBox>
 
 extern ClipboardHelper *clipboardHelper;
 
@@ -49,6 +51,9 @@ DevicesWidget::DevicesWidget(QWidget *parent)
     deviceGroupList->addAction(actionNewDeviceGroup);
     deviceGroupList->addAction(actionEditDeviceGroup);
     deviceGroupList->addAction(actionDeleteDeviceGroup);
+
+    // Delete key, only with the focus on the device group list
+    setDeleteShortcut(actionDeleteDeviceGroup);
 
     // DevicesWidget's actions is an aggegate of all sub-widget's actions
     addActions(deviceGroupList->actions());
@@ -206,6 +211,17 @@ void DevicesWidget::on_actionDeleteDeviceGroup_triggered()
        return;
 
     if (deviceGroupList->selectionModel()->hasSelection()) {
+        const int count =
+            deviceGroupList->selectionModel()->selectedRows().size();
+        if (count == 0)
+            return;
+
+        QMessageBox box(this);
+        const DeleteBoxButtons b = setupDeleteDeviceGroupsBox(box, count);
+        box.exec();
+        if (box.clickedButton() != b.del)
+            return;
+
         while(deviceGroupList->selectionModel()->selectedRows().size()) {
             index = deviceGroupList->selectionModel()->selectedRows().at(0);
             portGroups_->getDeviceGroupModel()->removeRows(index.row(), 1);

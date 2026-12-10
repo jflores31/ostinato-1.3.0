@@ -21,7 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QRegularExpression>
 
 #include "clipboardhelper.h"
-#include "deletestreamsbox.h"
+#include "deletebox.h"
 #include "findreplace.h"
 #include "portgrouplist.h"
 #include "streamconfigdialog.h"
@@ -67,6 +67,9 @@ StreamsWidget::StreamsWidget(QWidget *parent)
 
     tvStreamList->addAction(actionOpen_Streams);
     tvStreamList->addAction(actionSave_Streams);
+
+    // Delete key, only with the focus on the stream list
+    setDeleteShortcut(actionDelete_Stream);
 
     // StreamWidget's actions is an aggegate of all sub-widget's actions
     addActions(tvStreamList->actions());
@@ -305,7 +308,7 @@ void StreamsWidget::on_actionDelete_Stream_triggered()
         qDebug("SelectedIndexes %d", count);
 
         QMessageBox box(this);
-        const DeleteStreamsButtons b = setupDeleteStreamsBox(box, count);
+        const DeleteBoxButtons b = setupDeleteStreamsBox(box, count);
         box.exec();
         if (box.clickedButton() != b.del)
             return;
