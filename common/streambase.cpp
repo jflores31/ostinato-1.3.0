@@ -326,6 +326,38 @@ quint16 StreamBase::frameLenAvg() const
     return avgFrameLen;
 }
 
+quint16 StreamBase::largestFrameLen() const
+{
+    return largestFrameLen(*mCore);
+}
+
+bool StreamBase::framesCutByDrone() const
+{
+    return framesCutByDrone(*mCore);
+}
+
+quint16 StreamBase::largestFrameLen(const OstProto::StreamCore &core)
+{
+    switch (core.len_mode()) {
+    case OstProto::StreamCore::e_fl_fixed:
+        return saturateToQuint16(core.frame_len());
+    case OstProto::StreamCore::e_fl_inc:
+    case OstProto::StreamCore::e_fl_dec:
+    case OstProto::StreamCore::e_fl_random:
+        return qMax(saturateToQuint16(core.frame_len_min()),
+                    saturateToQuint16(core.frame_len_max()));
+    case OstProto::StreamCore::e_fl_imix:
+        return 1518; // the largest of the pattern of frameLen()
+    default:
+        return 64; // what frameLen() gives for an unknown mode
+    }
+}
+
+bool StreamBase::framesCutByDrone(const OstProto::StreamCore &core)
+{
+    return largestFrameLen(core) - kFcsSize > kMaxDronePktSize;
+}
+
 StreamBase::SendUnit StreamBase::sendUnit() const
 {
     return (StreamBase::SendUnit) mControl->unit();

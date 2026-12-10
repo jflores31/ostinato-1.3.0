@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // zero or give a count below 1 (common/streambase.cpp), and the stream dialog
 // refuses an out of range length or a minimum above the maximum
 // (checkFrameLengthInput(), client/framelencheck.h).
+#include "framecutwarning.h"
 #include "framelencheck.h"
 
 #include "protocolmanager.h"
@@ -60,6 +61,15 @@ private slots:
 
     void fieldsEnabledPerMode_data();
     void fieldsEnabledPerMode();
+
+    void largestFrameLen_data();
+    void largestFrameLen();
+    void framesCutByDrone_data();
+    void framesCutByDrone();
+    void cutMatchesFrameValue_data();
+    void cutMatchesFrameValue();
+    void frameCutWarning();
+    void frameCutWarningOfProtos();
 };
 
 // The proto fields are uint32 but the setters take quint16: set them through
@@ -356,6 +366,176 @@ void TestFrameLen::fieldsEnabledPerMode()
     QCOMPARE(e.len, len);
     QCOMPARE(e.min, min);
     QCOMPARE(e.max, max);
+}
+
+static OstProto::StreamCore makeCore(int mode, quint32 len, quint32 min,
+        quint32 max)
+{
+    OstProto::StreamCore core;
+    core.set_len_mode(OstProto::StreamCore::FrameLengthMode(mode));
+    core.set_frame_len(len);
+    core.set_frame_len_min(min);
+    core.set_frame_len_max(max);
+    return core;
+}
+
+void TestFrameLen::largestFrameLen_data()
+{
+    QTest::addColumn<int>("mode");
+    QTest::addColumn<quint32>("len");
+    QTest::addColumn<quint32>("min");
+    QTest::addColumn<quint32>("max");
+    QTest::addColumn<quint16>("expected");
+
+    using S = StreamBase;
+    QTest::newRow("fixed 20000")
+        << int(S::e_fl_fixed) << 20000u << 0u << 0u << quint16(20000);
+    QTest::newRow("fixed 70000")
+        << int(S::e_fl_fixed) << 70000u << 0u << 0u << quint16(65535);
+    QTest::newRow("increment 64..20000")
+        << int(S::e_fl_inc) << 0u << 64u << 20000u << quint16(20000);
+    QTest::newRow("decrement 64..20000")
+        << int(S::e_fl_dec) << 0u << 64u << 20000u << quint16(20000);
+    QTest::newRow("random 100..17000")
+        << int(S::e_fl_random) << 0u << 100u << 17000u << quint16(17000);
+    QTest::newRow("increment min 20000 max 100")
+        << int(S::e_fl_inc) << 0u << 20000u << 100u << quint16(20000);
+    QTest::newRow("imix")
+        << int(S::e_fl_imix) << 0u << 0u << 0u << quint16(1518);
+}
+
+void TestFrameLen::largestFrameLen()
+{
+    QFETCH(int, mode);
+    QFETCH(quint32, len);
+    QFETCH(quint32, min);
+    QFETCH(quint32, max);
+    QFETCH(quint16, expected);
+
+    StreamBase stream;
+    setLengths(stream, OstProto::StreamCore::FrameLengthMode(mode),
+            len, min, max);
+    QCOMPARE(stream.largestFrameLen(), expected);
+    QCOMPARE(StreamBase::largestFrameLen(
+                     makeCore(mode, len, min, max)), expected);
+}
+
+void TestFrameLen::framesCutByDrone_data()
+{
+    QTest::addColumn<int>("mode");
+    QTest::addColumn<quint32>("len");
+    QTest::addColumn<quint32>("min");
+    QTest::addColumn<quint32>("max");
+    QTest::addColumn<bool>("cut");
+
+    using S = StreamBase;
+    QTest::newRow("fixed 16384")
+        << int(S::e_fl_fixed) << 16384u << 0u << 0u << false;
+    QTest::newRow("fixed 16388")
+        << int(S::e_fl_fixed) << 16388u << 0u << 0u << false;
+    QTest::newRow("fixed 16389")
+        << int(S::e_fl_fixed) << 16389u << 0u << 0u << true;
+    QTest::newRow("fixed 70000")
+        << int(S::e_fl_fixed) << 70000u << 0u << 0u << true;
+    QTest::newRow("increment 64..16388")
+        << int(S::e_fl_inc) << 0u << 64u << 16388u << false;
+    QTest::newRow("increment 64..16389")
+        << int(S::e_fl_inc) << 0u << 64u << 16389u << true;
+    QTest::newRow("random 64..16389")
+        << int(S::e_fl_random) << 0u << 64u << 16389u << true;
+    QTest::newRow("decrement min 16389 max 64")
+        << int(S::e_fl_dec) << 0u << 16389u << 64u << true;
+    QTest::newRow("imix")
+        << int(S::e_fl_imix) << 0u << 0u << 0u << false;
+}
+
+void TestFrameLen::framesCutByDrone()
+{
+    QFETCH(int, mode);
+    QFETCH(quint32, len);
+    QFETCH(quint32, min);
+    QFETCH(quint32, max);
+    QFETCH(bool, cut);
+
+    StreamBase stream;
+    setLengths(stream, OstProto::StreamCore::FrameLengthMode(mode),
+            len, min, max);
+    QCOMPARE(stream.framesCutByDrone(), cut);
+    QCOMPARE(StreamBase::framesCutByDrone(makeCore(mode, len, min, max)), cut);
+}
+
+void TestFrameLen::cutMatchesFrameValue_data()
+{
+    QTest::addColumn<quint32>("len");
+    QTest::addColumn<bool>("cut");
+    QTest::newRow("16388 fits") << 16388u << false;
+    QTest::newRow("16389 is cut") << 16389u << true;
+}
+
+// framesCutByDrone() agrees with what frameValue() does with the buffer of
+// drone (kMaxDronePktSize bytes)
+void TestFrameLen::cutMatchesFrameValue()
+{
+    QFETCH(quint32, len);
+    QFETCH(bool, cut);
+
+    StreamBase stream;
+    setLengths(stream, OstProto::StreamCore::e_fl_fixed, len, 0, 0);
+    QByteArray buf(kMaxDronePktSize, 0);
+    const int n = stream.frameValue(reinterpret_cast<uchar *>(buf.data()),
+            buf.size(), 0);
+    QCOMPARE(n, kMaxDronePktSize);
+    QCOMPARE(stream.framesCutByDrone(), cut);
+    QCOMPARE(n < stream.frameLen(0) - kFcsSize, cut);
+}
+
+void TestFrameLen::frameCutWarning()
+{
+    QVERIFY(::frameCutWarning(QList<const StreamBase*>()).isEmpty());
+
+    StreamBase a, b, c;
+    setLengths(a, OstProto::StreamCore::e_fl_fixed, 64, 0, 0);
+    setLengths(b, OstProto::StreamCore::e_fl_fixed, 1518, 0, 0);
+    setLengths(c, OstProto::StreamCore::e_fl_fixed, 16388, 0, 0);
+    a.setEnabled(true);
+    b.setEnabled(true);
+    c.setEnabled(true);
+    QVERIFY(::frameCutWarning({&a, &b, &c}).isEmpty());
+
+    StreamBase longA, shortB, longC;
+    setLengths(longA, OstProto::StreamCore::e_fl_fixed, 20000, 0, 0);
+    setLengths(shortB, OstProto::StreamCore::e_fl_fixed, 64, 0, 0);
+    setLengths(longC, OstProto::StreamCore::e_fl_fixed, 30000, 0, 0);
+    longA.setEnabled(true);
+    shortB.setEnabled(true);
+    longC.setEnabled(false);
+    const QString warning = ::frameCutWarning({&longA, &shortB, &longC});
+    QVERIFY2(warning.contains("16388"), qPrintable(warning));
+    QVERIFY2(warning.contains("1 of 2"), qPrintable(warning));
+
+    longA.setEnabled(false);
+    QVERIFY(::frameCutWarning({&longA, &shortB, &longC}).isEmpty());
+}
+
+void TestFrameLen::frameCutWarningOfProtos()
+{
+    OstProto::StreamConfigList list;
+    QVERIFY(::frameCutWarning(list.stream()).isEmpty());
+
+    const quint32 lens[] = {20000, 64, 30000};
+    const bool enabled[] = {true, true, false};
+    for (int i = 0; i < 3; i++) {
+        OstProto::Stream *s = list.add_stream();
+        s->mutable_core()->set_is_enabled(enabled[i]);
+        s->mutable_core()->set_len_mode(OstProto::StreamCore::e_fl_fixed);
+        s->mutable_core()->set_frame_len(lens[i]);
+    }
+    const QString warning = ::frameCutWarning(list.stream());
+    QVERIFY2(warning.contains("16388"), qPrintable(warning));
+    QVERIFY2(warning.contains("1 of 2"), qPrintable(warning));
+
+    list.mutable_stream(0)->mutable_core()->set_is_enabled(false);
+    QVERIFY(::frameCutWarning(list.stream()).isEmpty());
 }
 
 QTEST_GUILESS_MAIN(TestFrameLen)

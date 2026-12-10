@@ -34,6 +34,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <limits.h>
 #include <math.h>
 
+// The client warns about frames longer than this (StreamBase::framesCutByDrone())
+static_assert(AbstractPort::kMaxPktSize == kMaxDronePktSize,
+        "kMaxDronePktSize must match the packet buffer of drone");
+
 AbstractPort::AbstractPort(int id, const char *device)
 {
     isUsable_ = true;

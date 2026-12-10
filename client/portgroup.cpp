@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "portgroup.h"
 
+#include "framecutwarning.h"
 #include "jumpurl.h"
 #include "log.h"
 #include "rpctokenstore.h"
@@ -701,6 +702,13 @@ void PortGroup::when_configApply(int portIndex)
     streamConfigList->mutable_port_id()->set_id(mPorts[portIndex]->id());
     mPorts[portIndex]->getModifiedStreamsSinceLastSync(*streamConfigList);
     if (streamConfigList->stream_size()) {
+        QList<const StreamBase*> portStreams;
+        for (int i = 0; i < mPorts[portIndex]->numStreams(); i++)
+            portStreams.append(mPorts[portIndex]->streamByIndex(i));
+        const QString cutWarning = frameCutWarning(portStreams);
+        if (!cutWarning.isEmpty())
+            logWarn(id(), mPorts[portIndex]->id(), cutWarning);
+
         logInfo(id(), mPorts[portIndex]->id(),
                 QString("Modifying changed Streams"));
         ack = new OstProto::Ack;
@@ -1267,6 +1275,11 @@ void PortGroup::processStreamIdList(int portIndex, PbRpcController *controller)
                 streamIdList->add_stream_id()->set_id(s.stream_id().id());
                 streamConfigList->add_stream()->CopyFrom(s);
             }
+
+            const QString cutWarning =
+                    frameCutWarning(newPortContent->streams());
+            if (!cutWarning.isEmpty())
+                logWarn(id(), portId, cutWarning);
 
             OstProto::Ack *ack = new OstProto::Ack;
             controller = new PbRpcController(streamIdList, ack);
