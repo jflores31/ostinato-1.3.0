@@ -9,6 +9,7 @@ on:
     paths:
       - 'rust/**'
       - 'rust-toolchain.toml'
+      - 'tests/corpus/**'
       - '.github/workflows/rust.yml'
       - '.github/scripts/install-cargo-deny.sh'
   pull_request:
@@ -16,6 +17,7 @@ on:
     paths:
       - 'rust/**'
       - 'rust-toolchain.toml'
+      - 'tests/corpus/**'
       - '.github/workflows/rust.yml'
       - '.github/scripts/install-cargo-deny.sh'
   workflow_dispatch:
