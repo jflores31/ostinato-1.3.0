@@ -13,6 +13,8 @@ doctest = false
 
 [dependencies]
 cxx.workspace = true
+# The version is only there for cargo-deny's `wildcards = "deny"`: it must match the workspace's.
+ost-capture = { path = "../ost-capture", version = "0.1.0" }
 
 [lints]
 workspace = true

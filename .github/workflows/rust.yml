@@ -1,7 +1,8 @@
 # Rust CI: rustfmt, clippy, unit tests and cargo-deny of the workspace in rust/.
 # The C++ side (CMake + Corrosion) is built by the Windows and Linux workflows.
-# The toolchain is the one of rust-toolchain.toml; cargo-deny is the official
-# binary, checked against a SHA-256 pinned in .github/scripts. No secrets are used.
+# The toolchain is the one of rust-toolchain.toml; cargo-deny and cargo-about are
+# the official binaries, checked against a SHA-256 pinned in .github/scripts.
+# rust/THIRD-PARTY-NOTICES.txt must be what cargo-about generates. No secrets are used.
 name: Rust
 
 on:
@@ -12,6 +13,7 @@ on:
       - 'tests/corpus/**'
       - '.github/workflows/rust.yml'
       - '.github/scripts/install-cargo-deny.sh'
+      - '.github/scripts/install-cargo-about.sh'
   pull_request:
     branches: [main]
     paths:
@@ -20,6 +22,7 @@ on:
       - 'tests/corpus/**'
       - '.github/workflows/rust.yml'
       - '.github/scripts/install-cargo-deny.sh'
+      - '.github/scripts/install-cargo-about.sh'
   workflow_dispatch:
 
 permissions:
@@ -71,6 +74,15 @@ jobs:
 
       - name: cargo-deny
         run: cargo deny --manifest-path rust/Cargo.toml check
+
+      - name: Install cargo-about
+        run: bash .github/scripts/install-cargo-about.sh "$HOME/.local/bin"
+
+      # The registry is cached by the steps above: the crates are read offline.
+      - name: Third-party notices are up to date
+        run: |
+          cargo about generate -m rust/crates/ost-ffi/Cargo.toml -c rust/about.toml --locked --offline rust/about.hbs -o rust/THIRD-PARTY-NOTICES.txt
+          git diff --exit-code -- rust/THIRD-PARTY-NOTICES.txt
 
       - name: Save cargo cache
         if: steps.restore-cargo.outputs.cache-hit != 'true'

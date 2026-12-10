@@ -57,7 +57,7 @@ if(WIN32)
     add_subdirectory(launcher)
 
     install(TARGETS ostinato drone RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-    install(FILES COPYING DESTINATION .)
+    install(FILES COPYING rust/THIRD-PARTY-NOTICES.txt DESTINATION .)
 
     # windeployqt, with the plugins next to the executables (bin/platforms/
     # and so on: no qt.conf needed). The compiler runtime comes from

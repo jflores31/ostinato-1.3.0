@@ -213,6 +213,7 @@ name = "ost-ffi"
 version = "0.1.0"
 dependencies = [
  "cxx",
+ "ost-capture",
 ]
 
 [[package]]

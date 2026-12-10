@@ -15,16 +15,20 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
-// Smoke test of the CXX bridge of rust/crates/ost-ffi: version, a Vec of
-// shared structs inside a shared struct, and Result -> rust::Error.
-
+// The CXX bridge of rust/crates/ost-ffi used directly, without the Qt adapter
+// of common/capture: the version and a whole capture read through it.
+#include <QDir>
 #include <QtTest>
 
 #include "ostcapture_ffi/lib.h"
 #include "rust/cxx.h"
 
 #include <cstdint>
-#include <exception>
+#include <string>
+
+#ifndef OST_CORPUS_DIR
+#error "OST_CORPUS_DIR must name tests/corpus"
+#endif
 
 class TestRustFfi : public QObject
 {
@@ -32,9 +36,7 @@ class TestRustFfi : public QObject
 
 private slots:
     void versionIsOne();
-    void vecOfSharedStructsCrossesBridge();
-    void countIsClamped();
-    void errorBecomesRustError();
+    void rawBridgeReadsAPcap();
 };
 
 void TestRustFfi::versionIsOne()
@@ -42,38 +44,27 @@ void TestRustFfi::versionIsOne()
     QCOMPARE(ostinato::capture::ffi_version(), 1u);
 }
 
-void TestRustFfi::vecOfSharedStructsCrossesBridge()
+void TestRustFfi::rawBridgeReadsAPcap()
 {
-    const ostinato::capture::SmokeBatch batch =
-        ostinato::capture::smoke_batch(3);
+    using namespace ostinato::capture;
 
-    QCOMPARE(batch.items.size(), std::size_t(3));
-    QCOMPARE(batch.items[2].index, std::uint32_t(2));
-    QCOMPARE(batch.items[2].value, std::uint64_t(6));
-    QCOMPARE(batch.data.size(), std::size_t(3));
-    QCOMPARE(batch.data[1], std::uint8_t(1));
-}
+    const std::string path = QDir(QStringLiteral(OST_CORPUS_DIR))
+                                 .filePath("pcap-le-usec.pcap")
+                                 .toUtf8()
+                                 .toStdString();
+    const OpenOptions options{262144u, 4294967296ULL};
+    rust::Box<CaptureReader> reader = open(rust::Str(path), options);
 
-void TestRustFfi::countIsClamped()
-{
-    const ostinato::capture::SmokeBatch batch =
-        ostinato::capture::smoke_batch(100000);
+    PacketBatch batch = next_batch(*reader, 65536, 0);
+    QCOMPARE(batch.packets.size(), std::size_t(3));
+    std::size_t total = 0;
+    for (const PacketMeta &p : batch.packets)
+        total += p.captured_len;
+    QCOMPARE(batch.data.size(), total);
 
-    QCOMPARE(batch.items.size(), std::size_t(1024));
-}
-
-void TestRustFfi::errorBecomesRustError()
-{
-    QCOMPARE(ostinato::capture::smoke_checked(false), std::uint32_t(42));
-
-    try {
-        ostinato::capture::smoke_checked(true);
-    } catch (const rust::Error &e) {
-        QVERIFY2(QString::fromUtf8(e.what()).contains("smoke failure"),
-                 e.what());
-        return;
-    }
-    QFAIL("smoke_checked(true) did not throw rust::Error");
+    batch = next_batch(*reader, 65536, 0);
+    QVERIFY(batch.status == BatchStatus::Eof);
+    QCOMPARE(batch.packets.size(), std::size_t(0));
 }
 
 QTEST_GUILESS_MAIN(TestRustFfi)

@@ -297,5 +297,12 @@ ost_add_test(tst_streamdialog
     LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
 set_target_properties(tst_streamdialog PROPERTIES AUTOUIC_SEARCH_PATHS ${PROJECT_SOURCE_DIR}/client)
 
-# Rust: smoke test of the CXX bridge of rust/crates/ost-ffi (cmake/OstRust.cmake)
+# Rust: the CXX bridge of rust/crates/ost-ffi used directly (cmake/OstRust.cmake)
 ost_add_test(tst_rustffi LIBS ostcapture_ffi)
+target_compile_definitions(tst_rustffi PRIVATE OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
+
+# Qt adapter of the Rust capture reader (common/capture/) against the corpus
+ost_add_test(tst_rustcapturereader
+    SOURCES linkstubs.cpp
+    LIBS ostprotogui ostproto ostversion ostcapture_ffi Qt6::Widgets)
+target_compile_definitions(tst_rustcapturereader PRIVATE OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")

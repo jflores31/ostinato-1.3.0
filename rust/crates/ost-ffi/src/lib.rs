@@ -13,13 +13,21 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>
 
+//! Bridge between `ost-capture` and C++ (CXX), contract version 1.
+//!
+//! `Err` (`rust::Error` in C++) only ever means a panic that was caught: errors
+//! of the capture travel as values (`CaptureError`, `BatchStatus::Failed`). After
+//! a panic the reader is poisoned and every later call on it fails.
+
+use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 
-/// Version of the bridge contract; C++ checks it before using the reader (OST-105).
+use ost_capture as oc;
+
+/// Version of the bridge contract; C++ checks it before using the reader.
 pub const CAPTURE_FFI_VERSION: u32 = 1;
-
-/// Most items `smoke_batch` returns, whatever the caller asks for.
-const SMOKE_MAX_ITEMS: u32 = 1024;
 
 // The code #[cxx::bridge] generates uses #[unsafe(export_name)] and raw
 // pointers, which the workspace's unsafe_code = "deny" rejects. Allowed only
@@ -27,93 +35,489 @@ const SMOKE_MAX_ITEMS: u32 = 1024;
 #[allow(unsafe_code)]
 #[cxx::bridge(namespace = "ostinato::capture")]
 mod ffi {
-    // Smoke types of OST-101: OST-105 replaces them with the capture contract.
-    struct SmokeItem {
-        index: u32,
-        value: u64,
+    // NoError and not None: the X11 headers define a macro called None.
+    #[repr(u32)]
+    enum CaptureFormat {
+        Unknown = 0,
+        Pcap = 1,
+        PcapNg = 2,
     }
 
-    struct SmokeBatch {
-        items: Vec<SmokeItem>,
+    // The numbers are part of the contract; 13 (Internal) is only produced on
+    // the C++ side.
+    #[repr(u32)]
+    enum ErrorCode {
+        NoError = 0,
+        Io = 1,
+        NoMagic = 2,
+        TruncatedFileHeader = 3,
+        NotACapture = 4,
+        UnsupportedVersion = 5,
+        TruncatedPacketHeader = 6,
+        TruncatedPacketData = 7,
+        PacketTooLarge = 8,
+        CapturedAboveSnapLen = 9,
+        MalformedBlock = 10,
+        DecompressedLimit = 11,
+        CorruptCompressed = 12,
+        Internal = 13,
+        OutOfMemory = 14,
+    }
+
+    #[repr(u32)]
+    enum BatchStatus {
+        More = 0,
+        Eof = 1,
+        Failed = 2,
+    }
+
+    struct CaptureError {
+        code: ErrorCode,
+        message: String,
+        packet_index: u64,
+        byte_offset: u64,
+    }
+
+    struct OpenOptions {
+        max_packet_bytes: u32,
+        max_decompressed_bytes: u64,
+    }
+
+    struct CaptureInfo {
+        api_version: u32,
+        format: CaptureFormat,
+        gzip: bool,
+        file_size: u64,
+        has_header: bool,
+        version_major: u16,
+        version_minor: u16,
+        big_endian: bool,
+        section_count: u32,
+        interface_count: u32,
+        packet_count: u64,
+        error: CaptureError,
+    }
+
+    struct InterfaceInfo {
+        section_index: u32,
+        interface_id: u32,
+        link_type: u32,
+        snaplen: u32,
+        ts_base: u8,
+        ts_exponent: u8,
+        ts_offset_seconds: i64,
+        /// -1 when the file does not declare it.
+        fcs_len: i16,
+        name: String,
+    }
+
+    struct PacketMeta {
+        packet_index: u64,
+        section_index: u32,
+        interface_id: u32,
+        captured_len: u32,
+        original_len: u32,
+        /// false for a Simple Packet Block; the three fields below are 0 then.
+        timestamp_present: bool,
+        ts_ticks: u64,
+        ts_seconds: i64,
+        ts_nanos: u32,
+        /// Where the packet starts in `PacketBatch::data`.
+        data_offset: u32,
+    }
+
+    struct PacketBatch {
+        status: BatchStatus,
+        error: CaptureError,
         data: Vec<u8>,
+        packets: Vec<PacketMeta>,
+        new_interfaces: Vec<InterfaceInfo>,
+        file_offset: u64,
     }
 
     extern "Rust" {
+        type CaptureReader;
+
         fn ffi_version() -> u32;
-        fn smoke_batch(count: u32) -> SmokeBatch;
-        fn smoke_checked(fail: bool) -> Result<u32>;
+        fn open(path_utf8: &str, options: &OpenOptions) -> Result<Box<CaptureReader>>;
+        fn info(reader: &CaptureReader) -> Result<CaptureInfo>;
+        fn next_batch(
+            reader: &mut CaptureReader,
+            max_packets: u32,
+            max_bytes: u32,
+        ) -> Result<PacketBatch>;
     }
 }
 
-use ffi::{SmokeBatch, SmokeItem};
-
-/// Error of `smoke_checked`; C++ receives it as `rust::Error`.
+/// A caught panic; C++ receives it as `rust::Error`.
 #[derive(Debug)]
-struct SmokeError;
+struct InternalError(String);
 
-impl fmt::Display for SmokeError {
+impl fmt::Display for InternalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("smoke failure")
+        f.write_str(&self.0)
     }
 }
 
-impl std::error::Error for SmokeError {}
+impl std::error::Error for InternalError {}
+
+/// Runs `f`, turning a panic into an `InternalError`.
+fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, InternalError> {
+    catch_unwind(AssertUnwindSafe(f)).map_err(|payload| {
+        let what = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_string());
+        InternalError(format!("internal error in the capture library: {what}"))
+    })
+}
+
+enum State {
+    Open(Box<oc::CaptureReader>),
+    /// The file could not be opened: every call reports this error.
+    Failed(oc::CaptureError),
+}
+
+/// The opaque type C++ holds through a `rust::Box`.
+pub struct CaptureReader {
+    state: RefCell<State>,
+    /// Set after a panic: the reader may be half updated.
+    poisoned: Cell<bool>,
+}
+
+/// Runs `f` on a reader that has not panicked before; a panic poisons it.
+fn with_reader<T>(
+    r: &CaptureReader,
+    f: impl FnOnce(&CaptureReader) -> T,
+) -> Result<T, InternalError> {
+    if r.poisoned.get() {
+        return Err(InternalError(
+            "internal error in the capture library: the reader had panicked".to_string(),
+        ));
+    }
+    let result = guarded(|| f(r));
+    if result.is_err() {
+        r.poisoned.set(true);
+    }
+    result
+}
 
 fn ffi_version() -> u32 {
     CAPTURE_FFI_VERSION
 }
 
-/// A batch of `min(count, 1024)` items: `index` is `i`, `value` is `3 * i`,
-/// and `data[i]` is `i mod 256`.
-fn smoke_batch(count: u32) -> SmokeBatch {
-    let n = count.min(SMOKE_MAX_ITEMS);
-    let items = (0..n)
-        .map(|i| SmokeItem {
-            index: i,
-            value: u64::from(i).saturating_mul(3),
-        })
-        .collect();
-    let data = (0..n)
-        .map(|i| u8::try_from(i % 256).unwrap_or_default())
-        .collect();
-    SmokeBatch { items, data }
+// An exhaustive match, with no `_`: a code added to ost-capture breaks the build
+// until it has a number here.
+fn map_code(code: oc::ErrorCode) -> ffi::ErrorCode {
+    match code {
+        oc::ErrorCode::Io => ffi::ErrorCode::Io,
+        oc::ErrorCode::NoMagic => ffi::ErrorCode::NoMagic,
+        oc::ErrorCode::TruncatedFileHeader => ffi::ErrorCode::TruncatedFileHeader,
+        oc::ErrorCode::NotACapture => ffi::ErrorCode::NotACapture,
+        oc::ErrorCode::UnsupportedVersion => ffi::ErrorCode::UnsupportedVersion,
+        oc::ErrorCode::TruncatedPacketHeader => ffi::ErrorCode::TruncatedPacketHeader,
+        oc::ErrorCode::TruncatedPacketData => ffi::ErrorCode::TruncatedPacketData,
+        oc::ErrorCode::PacketTooLarge => ffi::ErrorCode::PacketTooLarge,
+        oc::ErrorCode::CapturedAboveSnapLen => ffi::ErrorCode::CapturedAboveSnapLen,
+        oc::ErrorCode::MalformedBlock => ffi::ErrorCode::MalformedBlock,
+        oc::ErrorCode::DecompressedLimit => ffi::ErrorCode::DecompressedLimit,
+        oc::ErrorCode::CorruptCompressed => ffi::ErrorCode::CorruptCompressed,
+        oc::ErrorCode::OutOfMemory => ffi::ErrorCode::OutOfMemory,
+    }
 }
 
-fn smoke_checked(fail: bool) -> Result<u32, SmokeError> {
-    if fail { Err(SmokeError) } else { Ok(42) }
+fn map_error(e: &oc::CaptureError) -> ffi::CaptureError {
+    ffi::CaptureError {
+        code: map_code(e.code),
+        message: e.message.clone(),
+        packet_index: e.packet_index,
+        byte_offset: e.byte_offset,
+    }
+}
+
+fn no_error() -> ffi::CaptureError {
+    ffi::CaptureError {
+        code: ffi::ErrorCode::NoError,
+        message: String::new(),
+        packet_index: 0,
+        byte_offset: 0,
+    }
+}
+
+fn map_interface(i: oc::Interface) -> ffi::InterfaceInfo {
+    ffi::InterfaceInfo {
+        section_index: i.section_index,
+        interface_id: i.interface_id,
+        link_type: i.link_type,
+        snaplen: i.snaplen,
+        ts_base: i.ts_base,
+        ts_exponent: i.ts_exponent,
+        ts_offset_seconds: i.ts_offset_seconds,
+        fcs_len: i.fcs_len.map_or(-1, i16::from),
+        name: i.name,
+    }
+}
+
+fn map_packet(p: &oc::PacketMeta) -> ffi::PacketMeta {
+    let (ts_ticks, ts_seconds, ts_nanos) = p
+        .timestamp
+        .map_or((0, 0, 0), |t| (t.ticks, t.seconds, t.nanos));
+    ffi::PacketMeta {
+        packet_index: p.packet_index,
+        section_index: p.section_index,
+        interface_id: p.interface_id,
+        captured_len: p.captured_len,
+        original_len: p.original_len,
+        timestamp_present: p.timestamp.is_some(),
+        ts_ticks,
+        ts_seconds,
+        ts_nanos,
+        data_offset: p.data_offset,
+    }
+}
+
+fn map_info(state: &State) -> ffi::CaptureInfo {
+    let mut out = ffi::CaptureInfo {
+        api_version: CAPTURE_FFI_VERSION,
+        format: ffi::CaptureFormat::Unknown,
+        gzip: false,
+        file_size: 0,
+        has_header: false,
+        version_major: 0,
+        version_minor: 0,
+        big_endian: false,
+        section_count: 0,
+        interface_count: 0,
+        packet_count: 0,
+        error: no_error(),
+    };
+    match state {
+        State::Failed(e) => out.error = map_error(e),
+        State::Open(r) => {
+            let info = r.info();
+            let counts = r.counts();
+            out.format = match info.format {
+                oc::Format::Unknown => ffi::CaptureFormat::Unknown,
+                oc::Format::Pcap => ffi::CaptureFormat::Pcap,
+                oc::Format::PcapNg => ffi::CaptureFormat::PcapNg,
+            };
+            out.gzip = info.gzip;
+            out.file_size = info.file_size;
+            if let Some(h) = &info.header {
+                out.has_header = true;
+                out.version_major = h.version_major;
+                out.version_minor = h.version_minor;
+                out.big_endian = h.big_endian;
+            }
+            out.section_count = counts.sections;
+            out.interface_count = counts.interfaces;
+            out.packet_count = counts.packets;
+            if let Some(e) = r.error() {
+                out.error = map_error(e);
+            }
+        }
+    }
+    out
+}
+
+fn map_batch(b: oc::Batch) -> ffi::PacketBatch {
+    let (status, error) = match &b.end {
+        oc::BatchEnd::More => (ffi::BatchStatus::More, no_error()),
+        oc::BatchEnd::Eof => (ffi::BatchStatus::Eof, no_error()),
+        oc::BatchEnd::Failed(e) => (ffi::BatchStatus::Failed, map_error(e)),
+    };
+    ffi::PacketBatch {
+        status,
+        error,
+        packets: b.packets.iter().map(map_packet).collect(),
+        new_interfaces: b.new_interfaces.into_iter().map(map_interface).collect(),
+        data: b.data,
+        file_offset: b.file_offset,
+    }
+}
+
+/// Opens `path_utf8`. A file that cannot be opened is not an `Err`: the reader
+/// comes back in the `Failed` state, with the `Io` error in `info()`.
+fn open(path_utf8: &str, options: &ffi::OpenOptions) -> Result<Box<CaptureReader>, InternalError> {
+    guarded(|| {
+        let opts = oc::OpenOptions {
+            max_packet_bytes: options.max_packet_bytes,
+            max_decompressed_bytes: options.max_decompressed_bytes,
+        };
+        let state = match oc::CaptureReader::open(Path::new(path_utf8), opts) {
+            Ok(r) => State::Open(Box::new(r)),
+            Err(e) => State::Failed(e),
+        };
+        Box::new(CaptureReader {
+            state: RefCell::new(state),
+            poisoned: Cell::new(false),
+        })
+    })
+}
+
+fn info(reader: &CaptureReader) -> Result<ffi::CaptureInfo, InternalError> {
+    with_reader(reader, |r| map_info(&r.state.borrow()))
+}
+
+fn next_batch(
+    reader: &mut CaptureReader,
+    max_packets: u32,
+    max_bytes: u32,
+) -> Result<ffi::PacketBatch, InternalError> {
+    with_reader(reader, |r| match &mut *r.state.borrow_mut() {
+        State::Open(reader) => map_batch(reader.next_batch(max_packets, max_bytes)),
+        State::Failed(e) => ffi::PacketBatch {
+            status: ffi::BatchStatus::Failed,
+            error: map_error(e),
+            data: Vec::new(),
+            packets: Vec::new(),
+            new_interfaces: Vec::new(),
+            file_offset: 0,
+        },
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn corpus(name: &str) -> String {
+        format!(
+            "{}/../../../tests/corpus/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    fn options() -> ffi::OpenOptions {
+        ffi::OpenOptions {
+            max_packet_bytes: 262_144,
+            max_decompressed_bytes: 4 << 30,
+        }
+    }
+
+    fn open_corpus(name: &str) -> Box<CaptureReader> {
+        open(&corpus(name), &options()).unwrap()
+    }
+
     #[test]
-    fn ffi_version_is_one() {
+    fn version_is_one() {
         assert_eq!(ffi_version(), 1);
     }
 
     #[test]
-    fn smoke_batch_fills_items_and_data() {
-        let batch = smoke_batch(3);
-        assert_eq!(batch.items.len(), 3);
-        assert_eq!(batch.items[2].index, 2);
-        assert_eq!(batch.items[2].value, 6);
-        assert_eq!(batch.data, vec![0, 1, 2]);
+    fn guard_turns_panic_into_error() {
+        let err = guarded(|| -> u32 { panic!("boom") }).unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("internal error"), "{text}");
+        assert!(text.contains("boom"), "{text}");
     }
 
     #[test]
-    fn smoke_batch_clamps_to_1024() {
-        let batch = smoke_batch(100_000);
-        assert_eq!(batch.items.len(), 1024);
-        assert_eq!(batch.data.len(), 1024);
-        assert_eq!(batch.data[255], 255);
-        assert_eq!(batch.data[256], 0);
+    fn panic_poisons_the_reader() {
+        let mut r = open_corpus("pcap-le-usec.pcap");
+        assert!(info(&r).is_ok());
+        assert!(with_reader(&r, |_| -> u32 { panic!("boom") }).is_err());
+        assert!(info(&r).is_err());
+        assert!(next_batch(&mut r, 10, 0).is_err());
     }
 
     #[test]
-    fn smoke_checked_reports_error() {
-        assert_eq!(smoke_checked(false).unwrap(), 42);
-        let err = smoke_checked(true).unwrap_err();
-        assert_eq!(err.to_string(), "smoke failure");
+    fn open_missing_file_reports_io() {
+        let mut r = open_corpus("does-not-exist.pcap");
+        let i = info(&r).unwrap();
+        assert!(i.error.code == ffi::ErrorCode::Io);
+        assert!(i.format == ffi::CaptureFormat::Unknown);
+        assert_eq!(i.file_size, 0);
+        for _ in 0..2 {
+            let b = next_batch(&mut r, 10, 0).unwrap();
+            assert!(b.status == ffi::BatchStatus::Failed);
+            assert!(b.error.code == ffi::ErrorCode::Io);
+            assert!(b.packets.is_empty());
+        }
+    }
+
+    #[test]
+    fn maps_a_pcap() {
+        let mut r = open_corpus("pcap-le-usec.pcap");
+        let i = info(&r).unwrap();
+        assert_eq!(i.api_version, CAPTURE_FFI_VERSION);
+        assert!(i.format == ffi::CaptureFormat::Pcap);
+        assert!(i.has_header);
+        assert_eq!((i.version_major, i.version_minor), (2, 4));
+        assert!(i.error.code == ffi::ErrorCode::NoError);
+        assert!(i.error.message.is_empty());
+
+        let b = next_batch(&mut r, 2, 0).unwrap();
+        assert!(b.status == ffi::BatchStatus::More);
+        assert_eq!(b.packets.len(), 2);
+        assert_eq!(b.new_interfaces.len(), 1);
+        let iface = &b.new_interfaces[0];
+        assert_eq!(iface.link_type, 1);
+        assert_eq!((iface.ts_base, iface.ts_exponent), (10, 6));
+        assert_eq!(iface.fcs_len, -1);
+        let p = &b.packets[0];
+        assert!(p.timestamp_present);
+        assert_eq!(p.ts_ticks, 1_700_000_000_000_000);
+        assert_eq!(p.ts_seconds, 1_700_000_000);
+        assert_eq!(p.ts_nanos, 0);
+        assert_eq!(p.data_offset, 0);
+
+        let b = next_batch(&mut r, 2, 0).unwrap();
+        assert_eq!(b.packets.len(), 1);
+        assert!(b.status == ffi::BatchStatus::Eof);
+        assert_eq!(info(&r).unwrap().packet_count, 3);
+    }
+
+    #[test]
+    fn spb_has_no_timestamp() {
+        let mut r = open_corpus("pcapng-spb.pcapng");
+        let b = next_batch(&mut r, 10, 0).unwrap();
+        assert!(!b.packets.is_empty());
+        let p = &b.packets[0];
+        assert!(!p.timestamp_present);
+        assert_eq!((p.ts_ticks, p.ts_seconds, p.ts_nanos), (0, 0, 0));
+    }
+
+    #[test]
+    fn failed_reader_stays_failed() {
+        let mut r = open_corpus("pcap-trunc-packet-data.pcap");
+        let b = next_batch(&mut r, 10, 0).unwrap();
+        assert!(b.status == ffi::BatchStatus::Failed);
+        assert_eq!(b.packets.len(), 1);
+        assert!(b.error.code == ffi::ErrorCode::TruncatedPacketData);
+        assert_eq!(b.error.packet_index, 1);
+
+        let b = next_batch(&mut r, 10, 0).unwrap();
+        assert!(b.status == ffi::BatchStatus::Failed);
+        assert!(b.packets.is_empty());
+        assert!(b.error.code == ffi::ErrorCode::TruncatedPacketData);
+        assert_eq!(b.error.packet_index, 1);
+    }
+
+    #[test]
+    fn error_codes_keep_their_numbers() {
+        use ost_capture::ErrorCode as E;
+        let all = [
+            (E::Io, 1),
+            (E::NoMagic, 2),
+            (E::TruncatedFileHeader, 3),
+            (E::NotACapture, 4),
+            (E::UnsupportedVersion, 5),
+            (E::TruncatedPacketHeader, 6),
+            (E::TruncatedPacketData, 7),
+            (E::PacketTooLarge, 8),
+            (E::CapturedAboveSnapLen, 9),
+            (E::MalformedBlock, 10),
+            (E::DecompressedLimit, 11),
+            (E::CorruptCompressed, 12),
+            (E::OutOfMemory, 14),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for (code, number) in all {
+            assert_eq!(map_code(code).repr, number);
+            assert!(seen.insert(number));
+        }
+        assert_eq!(seen.len(), 13);
     }
 }
