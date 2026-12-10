@@ -1,6 +1,6 @@
 # Fuzzing report: `ost-capture` (OST-104)
 
-Status: harness and short runs, 2026-12-10. Long run: pending.
+Status: harness, short runs and the long run (24 CPU-hours), 2026-12-10. No crash, no out-of-memory; five timeouts that do not reproduce (see "Findings").
 
 ## Scope
 
@@ -68,11 +68,29 @@ Seeds, from the top level of `tests/corpus/` (without the `.expect` files and `l
 
 ## Long run
 
-Pending. Plan: 24 hours of CPU in a copy on the WSL ext4 disk, both targets at once, each `-fork=2 -max_total_time=21600` (2 targets x 2 processes x 6 h). A failure stops the run. Opus fills in this section with the raw data of the logs: `cov`, `ft`, corpus, CPU hours and peak memory.
+2026-12-10, from 16:09:59 to 22:11:33 UTC, in a copy on the WSL ext4 disk (Ubuntu 24.04, 12 logical CPUs, Intel i5-10400). Reader of commit `7a3a83b` (unchanged since: `git log -1 -- rust/crates/ost-capture/src/reader.rs`), harness of commit `383af61`. Both targets at once, each `cargo +nightly-2026-12-09 fuzz run <target> --fuzz-dir rust/fuzz -- -fork=2 -max_total_time=21600 -max_len=1048576 -rss_limit_mb=2048 -timeout=30` under `/usr/bin/time -v`, seeded as above. In fork mode libFuzzer keeps going after a timeout or an out-of-memory (`-ignore_timeouts` and `-ignore_ooms` default to 1 there) and stops at a crash. **[observed]** in the logs of the run.
+
+| Target | Last status line | Corpus at the end | Wall time | CPU (user + system) | Peak RSS of one process | Exit |
+|---|---|---|---|---|---|---|
+| `read_capture` | `#34312726: cov: 1677 ft: 6879 corp: 733 exec/s: 416 oom/timeout/crash: 0/4/0 time: 21693s job: 296` | 742 files, 7.7 MB | 6:01:33 | 41 948 s + 1 397 s = 12.0 h | 684 052 KB | 0 |
+| `read_gzip` | `#10175608: cov: 2351 ft: 8481 corp: 822 exec/s: 204 oom/timeout/crash: 0/1/0 time: 21688s job: 293` | 828 files, 39 MB | 6:01:28 | 42 381 s + 950 s = 12.0 h | 680 008 KB | 0 |
+
+24.1 CPU-hours in all, 44.5 million executions. Coverage grew little in the last hours: `read_capture` was at `cov: 1669 ft: 6858` at 16 736 s and `read_gzip` at `cov: 2315 ft: 8231` at 13 622 s. (`cov` and `ft` are libFuzzer's counters of edges and features; the corpus is the `rust/fuzz/corpus/<target>/` of the copy, seeds included.)
 
 ## Findings
 
-None so far (short runs). A finding is minimised with `cargo fuzz tmin`, its input goes to `rust/crates/ost-capture/tests/fuzz-regressions/<id>.bin`, and a test of `tests/fuzz_regressions.rs` checks that it gives an error, not a panic.
+**No crash and no out-of-memory** in the short runs and the long run: no broken invariant, no panic.
+
+**Five timeouts, none reproducible.** The long run saved five `timeout-*` inputs: four of `read_capture` (64, 94, 386 and 2 237 bytes) and one of `read_gzip` (126 bytes), written at 20:00, 20:52, 21:55, 21:56 and 22:01 UTC. Triage, on the same build after the run:
+
+- each input run 100 times by the fuzz binary with `-runs=100 -timeout=5`: no timeout; 19.6 s to 35.2 s for the 100 runs, so 0.2 to 0.35 s per run under AddressSanitizer;
+- each input read by the release build of `examples/scan` (`out/cargo/linux/release/examples/scan`): 0.01 s, at most 18 304 KB of RSS, and the expected error at the end (exit code 1).
+
+A run near 0.3 s cannot pass the 30 s limit by itself; the cause of the five timeouts is **[not verified]**: most likely stalls of the WSL virtual machine on a PC that was doing other work at the same time. They are not counted as findings, and no regression input was added.
+
+They are still the slowest inputs found, and the reason is a property of the reader: a PCAPNG block header can declare up to `MAX_BLOCK_BYTES` (16 MiB), and the reader sizes its buffer to the declared length, zero-filled, before it reads the body (`rust/crates/ost-capture/src/reader.rs:460`, `:516`, `size_buf()` at `:250-256`). The 64-byte input declares a block of 16 121 876 bytes (15.4 MiB), so it costs an allocation of that size before the reader finds the file short, and the fuzz checker reads every input twice. The cost is bounded by the limit and paid once per block that the file declares, so it is not a defect of the design; growing the buffer with the bytes that really arrive would remove it (Phase 2b, optional). **[observed]** by reading the code and by the measurements above.
+
+A future finding is minimised with `cargo fuzz tmin`, its input goes to `rust/crates/ost-capture/tests/fuzz-regressions/<id>.bin`, and a test of `tests/fuzz_regressions.rs` checks that it gives an error, not a panic.
 
 ## `simd-adler32`
 
