@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = ["crates/ost-ffi"]
+# Built with cargo fuzz, on nightly, outside the workspace
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+publish = false
+repository = "https://github.com/jflores31/ostinato-1.3.0"
+
+[workspace.dependencies]
+cxx = "=1.0.206"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+panic = "deny"
+
+# panic = "unwind" is the default, stated here so nobody switches it: the
+# bridge catches panics with catch_unwind (OST-105), which does nothing with "abort".
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

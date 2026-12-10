@@ -1,0 +1,18 @@
+[package]
+name = "ost-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+doctest = false
+
+[dependencies]
+cxx.workspace = true
+
+[lints]
+workspace = true

@@ -41,6 +41,7 @@ cscope.out
 release/
 debug/
 out/
+/rust/target/
 build/
 vcpkg_installed/
 CMakeUserPresets.json

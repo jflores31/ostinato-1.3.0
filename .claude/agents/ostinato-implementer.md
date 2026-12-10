@@ -25,6 +25,10 @@ You are the implementation agent for this repository (Ostinato 1.3.0 ported to Q
 - Tests go in `tests/tst_<name>.cpp`, registered with `ost_add_test()` in `tests/CMakeLists.txt`, running on the `offscreen` platform.
 - TDD (`superpowers:test-driven-development`): write the test, watch it fail, implement, watch it pass.
 - No new compiler warnings.
+- Rust toolchain: the one of `rust-toolchain.toml`, with `%USERPROFILE%\.cargo\bin` (or `~/.cargo/bin`) in `PATH`.
+- Cargo commands: always with `--manifest-path rust/Cargo.toml` and `--locked`, and with `CARGO_TARGET_DIR=out/cargo/windows` on Windows or `out/cargo/linux` in WSL. Both systems share the worktree: never `rust/target`.
+- Before reporting a Rust change: `cargo fmt --check`, clippy with `-D warnings`, `cargo test` and `cargo deny check`.
+- Outside tests: no `unsafe`, `unwrap`, `expect`, unchecked indexing or unchecked arithmetic.
 
 ## Git
 - Never run `git add`, commit, push, tag, rebase, reset, stash or switch branches. Opus commits.

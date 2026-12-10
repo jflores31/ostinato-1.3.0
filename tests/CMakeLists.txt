@@ -296,3 +296,6 @@ ost_add_test(tst_streamdialog
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
 set_target_properties(tst_streamdialog PROPERTIES AUTOUIC_SEARCH_PATHS ${PROJECT_SOURCE_DIR}/client)
+
+# Rust: smoke test of the CXX bridge of rust/crates/ost-ffi (cmake/OstRust.cmake)
+ost_add_test(tst_rustffi LIBS ostcapture_ffi)

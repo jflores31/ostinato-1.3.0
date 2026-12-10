@@ -31,6 +31,10 @@ if(MSVC)
     add_compile_definitions(NOMINMAX _CRT_SECURE_NO_WARNINGS)
 endif()
 
+# Rust (rust/): Corrosion and the CXX bridge target ostcapture_ffi. After the
+# MSVC options above, so the bridge's C++ gets /permissive- /utf-8 and NOMINMAX.
+include(cmake/OstRust.cmake)
+
 add_subdirectory(extra/qhexedit2)
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_subdirectory(extra/modeltest)

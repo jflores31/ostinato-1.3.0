@@ -48,11 +48,20 @@
 - [ ] Un test que nunca se ejecutó no cuenta como pasado.
 - [ ] La entrada en `.claude/orchestrator-log.md` está hecha.
 
+## Rust y CXX
+- [ ] Versiones fijadas, `Cargo.lock` versionado y órdenes con `--locked`.
+- [ ] `cargo fmt --check`, clippy con `-D warnings`, `cargo test` y `cargo deny check`, con su salida real.
+- [ ] Nada de `unsafe` nuevo, o justificado solo donde lo exige la macro de CXX.
+- [ ] Nada de `unwrap`, `expect`, indexación ni aritmética sin comprobar fuera de los tests.
+- [ ] Ningún pánico cruza el bridge: lo que puede fallar devuelve `Result`, y C++ captura `rust::Error`.
+- [ ] Por el bridge no cruzan tipos Qt ni Protobuf ni punteros crudos, y se hace una llamada por lote.
+- [ ] Windows Debug sin LNK2038 ni LNK4098, y `drone.exe` sin Rust.
+- [ ] `ecc:rust-review` ejecutada.
+- [ ] Licencias de los crates en `docs/next/DEPENDENCIES.md`.
+
 ## Veredicto
 - [ ] PASS
 - [ ] FAIL — correcciones devueltas al implementer
 - [ ] BLOCKED — falta toolchain, hardware, aprobación o evidencia
 
 Evidencia y riesgos sin resolver:
-
-> Nota: la sección de Rust y CXX se añade en la Fase 2.

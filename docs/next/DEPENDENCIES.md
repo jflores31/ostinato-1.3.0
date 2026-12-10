@@ -1,6 +1,6 @@
 # Dependencies and licenses
 
-Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04.
+Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04. Rust rows added in Phase 2 (OST-101), 2026-12-10.
 
 Inventory of what the Windows x64 distribution contains, links to or is built with (Plan Maestro section 16.2). Evidence tags: **[observed]** checked in this repository or on this build machine, **[documented]** taken from a public document or the project notes, **[not verified]** not checked. No license is written here that was not seen in the repository or in an SBOM file: otherwise the cell says `NOASSERTION` and "not verified".
 
@@ -25,6 +25,10 @@ Link: static (inside an executable), dynamic (DLL next to the executables), bund
 | Npcap runtime (`wpcap.dll`, `Packet.dll`) | the one installed on the PC | direct (run time) | not distributed | NOASSERTION (not verified; the project notes say it is not redistributable) | npcap.com, installed separately | Windows x64 | packet capture and injection in drone | medium: drone fails without it | **[observed]** `CMakeLists.txt:51` ("Npcap is not redistributable"); **[documented]** `CLAUDE.md` "Toolchain" |
 | modeltest | -- | direct (Debug builds only) | build-only | NOASSERTION (not verified) | vendored in `extra/modeltest` | all | model tests | low | **[observed]** `client/CMakeLists.txt:88-90` |
 | libpcap, libnl-3, libnl-route-3 | distro package | direct | not distributed (no Linux package is published) | not verified | Ubuntu 24.04 apt | Linux | capture in drone | low | **[observed]** package list in `.github/workflows/linux.yml:43-49` |
+| `cxx` (with `cxxbridge-macro` and `cxxbridge-flags`) | 1.0.206 (pinned `=1.0.206`) | direct | static (for now only in the test `tst_rustffi`: neither `ostinato.exe` nor `drone.exe` link the crate until OST-105) | MIT OR Apache-2.0 | crates.io, checksum in `rust/Cargo.lock` | all | CXX bridge between the Rust capture core and C++ | medium: new language and toolchain in the build | **[observed]** `rust/Cargo.toml:16`; `rust/Cargo.lock` (`cargo metadata --locked` license field); `cargo deny check` passes |
+| `foldhash` | 0.2.0 | transitive (of `cxx`) | static (as `cxx`) | Zlib | crates.io, checksum in `rust/Cargo.lock` | all | hasher used by `cxx` | low | **[observed]** `rust/Cargo.lock`; license from `cargo metadata --locked` |
+| `link-cplusplus` | 1.0.12 | transitive (of `cxx`) | static (as `cxx`) | MIT OR Apache-2.0 | crates.io, checksum in `rust/Cargo.lock` | all | links the C++ standard library into the Rust static library | low | **[observed]** `rust/Cargo.lock`; license from `cargo metadata --locked` |
+| Corrosion | 0.6.1 | direct (build) | build-only | MIT | `https://github.com/corrosion-rs/corrosion/archive/refs/tags/v0.6.1.tar.gz`, SHA-256 `e9e95b1ee2bad52681f347993fb1a5af5cce458c5ce8a2636c9e476e4babf8e3` (checked by `FetchContent`) | all | builds the Rust crate from CMake and generates the CXX bridge target | low | **[observed]** `cmake/OstRust.cmake:23-24` |
 
 ## Build tools
 
@@ -40,6 +44,10 @@ Not distributed. Versions are those found on the build machine on 2026-12-04.
 | Python | 3.14.7 here; standard library only | **[observed]** `python --version`; used by `packaging/make_release.py` and `packaging/make_sbom.py` |
 | GCC 13, Clang 18 | Ubuntu 24.04 packages | **[documented]** `CLAUDE.md` "Linux" |
 | 7-Zip | any (CI and the Qt installer scripts) | **[observed]** `.github/scripts/install-qt.ps1:27-30` |
+| Rust (rustc, cargo, rustfmt, clippy; installed by rustup) | 1.100.1 | **[observed]** `rust-toolchain.toml:2`; `rustc --version` in the build log (found by CMake as `1.100.1`); MIT OR Apache-2.0, from static.rust-lang.org through rustup |
+| `cxxbridge-cmd` | 1.0.206 (the version of `cxx`), MIT OR Apache-2.0 | **[observed]** `cxxbridge --version`; Corrosion looks for it in `PATH` or `~/.cargo/bin` and otherwise builds it with `cargo install --locked` (the CI does the latter) |
+| cargo-deny | 0.22.3, MIT OR Apache-2.0 | **[observed]** `cargo deny --version`; CI: the official musl binary, SHA-256 `f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c` pinned in `.github/scripts/install-cargo-deny.sh` |
+| Build-time crates of `cxx` (proc-macro and build scripts, not shipped) | `cc` 1.13.0, `find-msvc-tools` 0.1.17, `shlex` 2.0.1, `proc-macro2` 1.0.107, `quote` 1.0.47, `syn` 3.0.10, `indexmap` 2.14.2, `equivalent` 1.0.3, `hashbrown` 0.17.2: MIT OR Apache-2.0 (`equivalent` and `indexmap`: Apache-2.0 OR MIT); `unicode-ident` 1.0.27: (MIT OR Apache-2.0) AND Unicode-3.0 | **[observed]** `cargo tree --manifest-path rust/Cargo.toml --locked -e normal,build --prefix none --format '{p} {l}'` and `cargo metadata --locked` of `rust/Cargo.lock`. The lockfile has 33 packages: 17 of them (among them `cxx-build`, `cxxbridge-cmd`, `clap`, `serde`, `windows-sys`) hang from `cfg(any())` dependencies of `cxx`, are never built and are not in this graph |
 
 ## GitHub Actions used by the CI
 
