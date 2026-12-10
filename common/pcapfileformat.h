@@ -62,8 +62,8 @@ public:
     // Wireshark
     static constexpr quint32 kMaxImportSnapLen = 262144;
 
-    // Replaces the import options (keys "ViaPdml" and "DoDiff", the same
-    // ones set by openOptionsDialog())
+    // Replaces the import options (keys "ViaPdml", "DoDiff", "RustPreview" and
+    // "CompareWithLegacy", the same ones set by openOptionsDialog())
     // open() reads the options on the worker thread, so call this only with
     // the thread stopped (before openAsync())
     void setImportOptions(const QVariantMap &options);
@@ -90,6 +90,8 @@ private:
                                QString &error);
     bool readPacket(PcapPacketHeader &pktHdr, QByteArray &pktBuf,
                     QString *error = nullptr);
+    bool openWithRust(const QString &fileName,
+                      OstProto::StreamConfigList &streams, QString &error);
 
     QDataStream fd_;
     QVariantMap importOptions_;

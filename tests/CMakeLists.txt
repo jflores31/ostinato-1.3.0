@@ -72,8 +72,20 @@ ost_add_test(tst_proxyfilters
     LIBS Qt6::Gui)
 
 # Connections to signals removed in Qt 6 (widgets created offscreen)
+# client/port.cpp logs through client/log.h (appLogs, defined by mainwindow.cpp
+# in the application): the tests that build port.cpp get the LogsModel and a
+# null appLogs, made at configure time in the build folder
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/applogs_stub.cpp
+    CONTENT "#include \"logsmodel.h\"\nLogsModel *appLogs = nullptr;\n"
+    NEWLINE_STYLE UNIX)
+set(OST_PORT_LOG_SOURCES
+    ${PROJECT_SOURCE_DIR}/client/logsmodel.h
+    ${PROJECT_SOURCE_DIR}/client/logsmodel.cpp
+    ${CMAKE_CURRENT_BINARY_DIR}/applogs_stub.cpp)
+
 ost_add_test(tst_signalconnections
     SOURCES
+        ${OST_PORT_LOG_SOURCES}
         # client/stream.cpp provides getDeviceMacAddress() & co., no stubs
         ${PROJECT_SOURCE_DIR}/client/findreplace.h
         ${PROJECT_SOURCE_DIR}/client/findreplace.cpp
@@ -220,6 +232,7 @@ ost_add_test(tst_streamcount
 # Capture file of a client Port: replaced by the next one, removed with the port (client/port.cpp)
 ost_add_test(tst_portcapture
     SOURCES
+        ${OST_PORT_LOG_SOURCES}
         ${PROJECT_SOURCE_DIR}/client/findreplace.h
         ${PROJECT_SOURCE_DIR}/client/findreplace.cpp
         ${PROJECT_SOURCE_DIR}/client/findreplace.ui
@@ -241,6 +254,7 @@ ost_add_test(tst_portcapture
 # Sources the Ui::StreamConfigDialog based tests share (the uic headers pull
 # in DumpView and VariableFieldsWidget, which pull in Stream and Port)
 set(OST_STREAMDIALOG_UI_SOURCES
+    ${OST_PORT_LOG_SOURCES}
     ${PROJECT_SOURCE_DIR}/client/streamconfigdialog.ui
     ${PROJECT_SOURCE_DIR}/client/dumpview.h
     ${PROJECT_SOURCE_DIR}/client/dumpview.cpp
@@ -306,3 +320,20 @@ ost_add_test(tst_rustcapturereader
     SOURCES linkstubs.cpp
     LIBS ostprotogui ostproto ostversion ostcapture_ffi Qt6::Widgets)
 target_compile_definitions(tst_rustcapturereader PRIVATE OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
+
+# The Rust importer of the capture Preview, the rate rule it shares with the current importer, the comparison of stream lists (common/capture/captureimport.*, capturetiming.h, streamlistdiff.*)
+ost_add_test(tst_captureimport
+    SOURCES linkstubs.cpp
+    # pcapfileformat.h includes the uic header generated for libostprotogui
+    INCLUDES ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto ostversion Qt6::Widgets)
+target_compile_definitions(tst_captureimport PRIVATE OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
+
+# PCAP import options dialog: the Rust Preview and comparison check boxes and their states (common/pcapfileformat.*, pcapfileimport.ui)
+ost_add_test(tst_pcapimportoptions
+    SOURCES linkstubs.cpp
+    # pcapfileformat.h includes the uic header generated for libostprotogui
+    INCLUDES ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto ostversion Qt6::Widgets)

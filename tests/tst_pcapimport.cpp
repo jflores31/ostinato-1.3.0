@@ -37,6 +37,7 @@ class TestPcapImport : public QObject
     Q_OBJECT
 
 private slots:
+    void initTestCase_data();
     void initTestCase();
 
     void validLittleEndianUsec();
@@ -67,6 +68,14 @@ private:
 
     QTemporaryDir dir_;
 };
+
+// Every test runs with the current importer and with the Rust one (Preview)
+void TestPcapImport::initTestCase_data()
+{
+    QTest::addColumn<bool>("rustPreview");
+    QTest::newRow("legacy") << false;
+    QTest::newRow("rust") << true;
+}
 
 void TestPcapImport::initTestCase()
 {
@@ -111,7 +120,9 @@ bool TestPcapImport::importFile(PcapFileFormat &fmt, const QString &path,
                                 OstProto::StreamConfigList &streams,
                                 QString &error)
 {
-    fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false}});
+    QFETCH_GLOBAL(bool, rustPreview);
+    fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false},
+                          {"RustPreview", rustPreview}});
     return fmt.open(path, streams, error);
 }
 

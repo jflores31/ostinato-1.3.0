@@ -62,6 +62,10 @@ inline QString errorKind(const QString &error)
         {"Truncated packet data", "packet-data"},
         {"exceeds the maximum", "too-large"},
         {"snapshot length", "above-snaplen"},
+        // texts of the Rust importer: before "gzip", the first is about gzip
+        {"Corrupt gzip data", "corrupt-compressed"},
+        {"Decompressed data exceeds", "decompressed-limit"},
+        {"Out of memory", "out-of-memory"},
         {"gzip", "tool-missing"},
         {"tshark", "tool-missing"},
         {"awk", "tool-missing"},

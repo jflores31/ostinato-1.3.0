@@ -20,6 +20,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "port.h"
 
 #include "emulation.h"
+#include "framecutwarning.h"
+#include "log.h"
 #include "streamfileformat.h"
 
 #include <QApplication>
@@ -673,6 +675,13 @@ bool Port::openStreams(QString fileName, bool append, QString &error)
             qApp->processEvents();
     }
     setDirty(true);
+
+    // D38: whatever file they came from, tell about the frames drone cuts
+    {
+        const QString cut = frameCutWarning(streams.stream());
+        if (!cut.isEmpty())
+            logWarn(mPortGroupId, mPortId, cut);
+    }
 
 _user_cancel:
     emit streamListChanged(mPortGroupId, mPortId);

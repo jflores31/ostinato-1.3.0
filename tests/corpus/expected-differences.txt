@@ -1,0 +1,26 @@
+# Captures where the Rust importer (Preview, tests/corpus/rust) and the current
+# importer (tests/corpus/legacy) give a different result, and why.
+# tst_capturecorpus (referencesAgree) fails for a capture that differs and is
+# not listed, and for a listed one that no longer differs.
+#
+# <capture> <category> <reason>
+#
+# E1  unknown magic: the current importer tries tshark on it
+# E2  PCAPNG: the current importer needs tshark, which tolerates or loses blocks
+# E3  Simple Packet Block without timestamp
+# E4  PCAPNG with several link types
+# E5  gzip: the current importer runs an external gzip and does not look at how it ended
+# E6  error text of a different category
+#
+# Each reason was checked against the .expect of the capture, the truth the
+# generator writes (tools/capture-corpus/make_corpus.py).
+
+bad-crc.pcap.gz E5 The gzip CRC is wrong (.expect: CorruptCompressed after 3 packets); gzip -d -c leaves the whole output and its failure is not checked, so the current importer reads 3 streams while Rust fails with Corrupt gzip data
+trunc.pcap.gz E5 The gzip member is cut (.expect: CorruptCompressed after 3 packets); the current importer reads the partial output as 3 streams, Rust fails with Corrupt gzip data
+pcapng-not-a-capture.pcapng E1 The magic is unknown (.expect: NotACapture); the current importer tries tshark and ends with "is too short", Rust says it is not a valid PCAP or PCAPNG file
+pcapng-bad-block-length.pcapng E2 A block has a bad length after packet 1 (.expect: MalformedBlock); tshark tolerates it and the current importer reads 1 stream, Rust fails
+pcapng-trunc-block.pcapng E2 The last block is cut (.expect: TruncatedPacketData after 1 packet); tshark tolerates it and the current importer reads 1 stream, Rust fails
+pcapng-unknown-interface.pcapng E2 A packet names an interface that was never described (.expect: MalformedBlock after 1 packet); tshark tolerates it and the current importer reads 1 stream, Rust fails
+pcapng-unknown-blocks.pcapng E2 A statistics block and two blocks of unknown type sit between the 2 packets and the file ends cleanly (.expect); the current importer, through tshark, reads only the first packet (1 stream), Rust reads the 2 of the file
+pcapng-linktype-105-unused.pcapng E4 Interface 1 has link type 105 but no packet uses it (.expect: 3 packets, all on interface 0); the current importer fails with "is too short", Rust reads the 3 streams
+pcapng-linktype-105-used.pcapng E4 Packet 2 is on the link type 105 interface (.expect); the current importer fails with "is too short", Rust fails naming the link type

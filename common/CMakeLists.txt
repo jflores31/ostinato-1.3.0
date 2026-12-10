@@ -256,6 +256,11 @@ add_library(ostprotogui STATIC
     textprotopdml.cpp
     samplepdml.cpp
     capture/capturetypes.h
+    capture/capturetiming.h
+    capture/captureimport.h
+    capture/captureimport.cpp
+    capture/streamlistdiff.h
+    capture/streamlistdiff.cpp
     capture/rustcapturereader.h
     capture/rustcapturereader.cpp
 )
