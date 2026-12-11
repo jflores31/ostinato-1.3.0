@@ -1,0 +1,5 @@
+format pcap
+gzip no
+header version=2.4 endian=le
+interface 0 0 link=1 snaplen=65535 ts=10^6 offset=0 fcs=-1
+end eof

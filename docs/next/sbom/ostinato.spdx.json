@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "ostinato-1.3.0-custom.dev-windows-x64",
-  "documentNamespace": "https://github.com/jflores31/ostinato-1.3.0/spdx/ostinato-1.3.0-custom.dev-windows-x64-d5f03b4d-45fa-51ef-a63e-51ce127d0f9e",
+  "documentNamespace": "https://github.com/jflores31/ostinato-1.3.0/spdx/ostinato-1.3.0-custom.dev-windows-x64-afbc43d0-a078-5871-a12d-a56c20e38029",
   "creationInfo": {
-    "created": "2026-12-04T10:22:32Z",
+    "created": "2026-12-10T20:01:11Z",
     "creators": [
       "Tool: make_sbom.py"
     ],
@@ -47,7 +47,7 @@
     {
       "SPDXID": "SPDXRef-Package-ostinato",
       "name": "Ostinato",
-      "downloadLocation": "git+https://github.com/jflores31/ostinato-1.3.0@61c49b852dcedbe702ece28f579848677ba20457",
+      "downloadLocation": "git+https://github.com/jflores31/ostinato-1.3.0@9c6ab43e2f354c3bf5417817439e9dadf5af7ea8",
       "filesAnalyzed": true,
       "licenseConcluded": "GPL-3.0-or-later",
       "licenseDeclared": "GPL-3.0-or-later",
@@ -56,12 +56,13 @@
       "comment": "Windows x64 distribution built with Qt 6, MSVC and CMake. License: GPL \"or later\" header, e.g. client/applymsg.h:3-9.",
       "primaryPackagePurpose": "APPLICATION",
       "packageVerificationCode": {
-        "packageVerificationCodeValue": "44e3e98fe742d19337a2bb5fda4a894e2b57c743"
+        "packageVerificationCodeValue": "736a33c2c463791f14e299bd562c0ee8452d1740"
       },
       "hasFiles": [
         "SPDXRef-File-COPYING",
         "SPDXRef-File-Drone.exe",
         "SPDXRef-File-Ostinato.exe",
+        "SPDXRef-File-THIRD-PARTY-NOTICES.txt",
         "SPDXRef-File-bin-Qt6Core.dll",
         "SPDXRef-File-bin-Qt6Gui.dll",
         "SPDXRef-File-bin-Qt6Network.dll",
@@ -134,6 +135,222 @@
         }
       ],
       "comment": "vcpkg port protobuf 3.21.12#4, vcpkg commit 7a874adf6e222ee14c665bd62a2b04a0d65ea1b1; statically linked"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-cargo-adler2-2.0.1",
+      "name": "adler2",
+      "downloadLocation": "https://crates.io/api/v1/crates/adler2/2.0.1/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "0BSD OR MIT OR Apache-2.0",
+      "licenseDeclared": "0BSD OR MIT OR Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "2.0.1",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+        }
+      ],
+      "comment": "Rust crate of the dependencies of rust/crates/ost-ffi; statically linked",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/adler2@2.0.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Package-cargo-cfg-if-1.0.5",
+      "name": "cfg-if",
+      "downloadLocation": "https://crates.io/api/v1/crates/cfg-if/1.0.5/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "1.0.5",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+        }
+      ],
+      "comment": "Rust crate of the dependencies of rust/crates/ost-ffi; statically linked",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/cfg-if@1.0.5"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Package-cargo-crc32fast-1.5.6",
+      "name": "crc32fast",
+      "downloadLocation": "https://crates.io/api/v1/crates/crc32fast/1.5.6/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "1.5.6",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
+        }
+      ],
+      "comment": "Rust crate of the dependencies of rust/crates/ost-ffi; statically linked",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/crc32fast@1.5.6"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Package-cargo-cxx-1.0.206",
+      "name": "cxx",
+      "downloadLocation": "https://crates.io/api/v1/crates/cxx/1.0.206/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "1.0.206",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "e19ec635c6449d7e7eb7cd21c5ffe4d500a5197e7c3458914313375e298712e7"
+        }
+      ],
+      "comment": "Rust crate of the dependencies of rust/crates/ost-ffi; statically linked",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/cxx@1.0.206"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Package-cargo-flate2-1.1.11",
+      "name": "flate2",
+      "downloadLocation": "https://crates.io/api/v1/crates/flate2/1.1.11/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "1.1.11",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+        }
+      ],
+      "comment": "Rust crate of the dependencies of rust/crates/ost-ffi; statically linked",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/flate2@1.1.11"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Package-cargo-foldhash-0.2.0",
+      "name": "foldhash",
+      "downloadLocation": "https://crates.io/api/v1/crates/foldhash/0.2.0/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Zlib",
+      "licenseDeclared": "Zlib",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "0.2.0",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+        }
+      ],
+      "comment": "Rust crate of the dependencies of rust/crates/ost-ffi; statically linked",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/foldhash@0.2.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Package-cargo-link-cplusplus-1.0.12",
+      "name": "link-cplusplus",
+      "downloadLocation": "https://crates.io/api/v1/crates/link-cplusplus/1.0.12/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "1.0.12",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "7f78c730aaa7d0b9336a299029ea49f9ee53b0ed06e9202e8cb7db9bae7b8c82"
+        }
+      ],
+      "comment": "Rust crate of the dependencies of rust/crates/ost-ffi; statically linked",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/link-cplusplus@1.0.12"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Package-cargo-miniz-oxide-0.9.1",
+      "name": "miniz_oxide",
+      "downloadLocation": "https://crates.io/api/v1/crates/miniz_oxide/0.9.1/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Zlib OR Apache-2.0",
+      "licenseDeclared": "MIT OR Zlib OR Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "0.9.1",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
+        }
+      ],
+      "comment": "Rust crate of the dependencies of rust/crates/ost-ffi; statically linked",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/miniz_oxide@0.9.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Package-cargo-simd-adler32-0.3.10",
+      "name": "simd-adler32",
+      "downloadLocation": "https://crates.io/api/v1/crates/simd-adler32/0.3.10/download",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "0.3.10",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+        }
+      ],
+      "comment": "Rust crate of the dependencies of rust/crates/ost-ffi; statically linked",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/simd-adler32@0.3.10"
+        }
+      ]
     },
     {
       "SPDXID": "SPDXRef-Package-msvc-runtime",
@@ -254,11 +471,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "0ae4059ab4c550e65f80fe7f1704a3edba95ee0d"
+          "checksumValue": "7faee9a467a467abcb3c09962822bd5bfb570b48"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "f6476df5743931aabf31db71e301224fbfaac17b56d5731ce467d6cab31a8de0"
+          "checksumValue": "b255a3cc0f9fafadc53d44b1b8b0ab7a1699a9b184849084bf0869c23d495cc5"
         }
       ],
       "fileTypes": [
@@ -277,11 +494,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "c738fb84ac1f641f3c541d90c0d01048b214e17c"
+          "checksumValue": "8d7b1df2d2ed47ce9b821a353dfe2626baf70f75"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "375211eebbfb95f752d649d5d6267b30132a5dfe98bffeb81f2fbf07ff311b06"
+          "checksumValue": "dca24fe3c563df5dba9afff304cbf2e595415108005c4464379ee9ef1fa20a57"
         }
       ],
       "fileTypes": [
@@ -293,6 +510,29 @@
       ],
       "copyrightText": "NOASSERTION",
       "comment": "Ostinato"
+    },
+    {
+      "SPDXID": "SPDXRef-File-THIRD-PARTY-NOTICES.txt",
+      "fileName": "./THIRD-PARTY-NOTICES.txt",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "6930093ee81ce58f854fb155a82e61de61d72db9"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "9b5e3d7fcd981ca7d7a1f3e5f52f307333d786f824a2fdae836ba7d93bb73df3"
+        }
+      ],
+      "fileTypes": [
+        "TEXT"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "Licenses of the Rust crates linked into Ostinato (rust/THIRD-PARTY-NOTICES.txt, generated by cargo-about)"
     },
     {
       "SPDXID": "SPDXRef-File-bin-Qt6Core.dll",
@@ -461,11 +701,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "8e239b689b0b086428b4242752b8c9dbe9a3a815"
+          "checksumValue": "15ec72ca33abf8eda84957196c12f43a00e75f4c"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "50be97053e6d4b5c77f3cd9754b3ded132aecff2bb6735447d95fb7b74186c71"
+          "checksumValue": "d22fce63a179b2881b65f8743591ca748878e092078b7ec06f31715bf94a71af"
         }
       ],
       "fileTypes": [
@@ -852,11 +1092,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "85a43eda395ecfcbb1800896ac8a8b24e451c61c"
+          "checksumValue": "2ca7cd7006726c92053fc4aaa7a0af80173be5c6"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "afc1df45382fb6625e05cff5565a9433e5c910a40161093946ad1fb6d22e838b"
+          "checksumValue": "60c5ce927902ba073471cdbdd7fdfb6dbbbdf2812c9d3a7b3f50aeb0db3385c6"
         }
       ],
       "fileTypes": [
@@ -944,11 +1184,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "f287485ac30fb05053cdabee4b980414d584cbfe"
+          "checksumValue": "76365bbc0120b323eacc8c37b00c8f2717b632da"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "70275d35b7c8fbac2b2bcc562886b97d45069b7a3de3654ed963a19a9d3e9144"
+          "checksumValue": "2e1a0042750a67dd202cc06438008a54937b5f8b101753459bca78d22622b211"
         }
       ],
       "fileTypes": [
@@ -990,11 +1230,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "04912313e14daf5eab85e88317c11f7fd582119b"
+          "checksumValue": "1ba229624059241d4b70e25f88777ec0ddbc826a"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "963cde3a0e937470370c9bd51ca43796ffcc2616c344c4151dae20162b51226c"
+          "checksumValue": "989dc3148505b3bee6f73f3b63f94160ffb76fe29fb42445f133a5d7de69122b"
         }
       ],
       "fileTypes": [
@@ -1469,6 +1709,51 @@
       "spdxElementId": "SPDXRef-Package-ostinato",
       "relationshipType": "DYNAMIC_LINK",
       "relatedSpdxElement": "DocumentRef-qtsvg:SPDXRef-Package-qtsvg-qt-plugin-QSvgPlugin-b6146037cc17"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-cargo-adler2-2.0.1"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-cargo-cfg-if-1.0.5"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-cargo-crc32fast-1.5.6"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-cargo-cxx-1.0.206"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-cargo-flate2-1.1.11"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-cargo-foldhash-0.2.0"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-cargo-link-cplusplus-1.0.12"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-cargo-miniz-oxide-0.9.1"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-cargo-simd-adler32-0.3.10"
     },
     {
       "spdxElementId": "SPDXRef-Package-ostinato",

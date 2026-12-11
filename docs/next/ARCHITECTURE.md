@@ -1,6 +1,6 @@
 # Architecture of the current code
 
-Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04.
+Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04; "Build targets", "File formats", "Build and CI", "Tasks already applied" and "Target architecture" updated in OST-107 (Phase 2).
 
 Evidence tags: **[observed]** checked in this repository with a `path:line`; **[documented]** from the Plan Maestro (section 16.2) or `CLAUDE.md`; **[not verified]**.
 
@@ -11,14 +11,16 @@ Evidence tags: **[observed]** checked in this repository with a `path:line`; **[
 | `pbrpc` | library | `rpc/CMakeLists.txt:2` | RPC channel; links protobuf and Qt6::Network (`rpc/CMakeLists.txt:18`) |
 | `ostversion` | library | `common/CMakeLists.txt:3` | version strings |
 | `ostproto` | library | `common/CMakeLists.txt:47` | protocols, messages, file formats; link list at `common/CMakeLists.txt:125-131` |
-| `ostprotogui` | library | `common/CMakeLists.txt:133` | protocol widgets; link list at `common/CMakeLists.txt:265-271` |
+| `ostprotogui` | library | `common/CMakeLists.txt:133` | protocol widgets; link list at `common/CMakeLists.txt:265-271`; links `ostcapture_ffi` PRIVATE (`common/CMakeLists.txt:278-281`) |
+| `ostcapture_ffi` | static library | `cmake/OstRust.cmake:39` | the CXX bridge to the Rust crate `ost-ffi` (`rust/`), built by Corrosion; it reaches `ostinato.exe` through `ostprotogui` and is **not** in `drone` (`server/CMakeLists.txt:62-70`); see [FFI_CONTRACT.md](FFI_CONTRACT.md) |
 | `qhexedit2` | library | `extra/qhexedit2/CMakeLists.txt:3` | bundled hex editor |
 | `modeltest` | library | `extra/modeltest/CMakeLists.txt:2` | Debug builds only (`CMakeLists.txt:35-37`) |
 | `ostinato` | GUI executable | `client/CMakeLists.txt:6` | link list at `client/CMakeLists.txt:76-87` |
 | `ostpcap` | INTERFACE library | `server/CMakeLists.txt:3` | libpcap or Npcap SDK |
 | `drone` | agent executable | `server/CMakeLists.txt:31` | link list at `server/CMakeLists.txt:62-70`; libnl on Linux at `server/CMakeLists.txt:80-83` |
 | launchers | executables | `launcher/CMakeLists.txt:5-6` | Windows only |
-| tests | one executable each | `tests/CMakeLists.txt:4-12` (`ost_add_test`) | 18 tests, run by CTest |
+| tests | one executable each | `tests/CMakeLists.txt:4-12` (`ost_add_test`) | 40 tests, run by CTest |
+| `captureimporttool` | executable | `tests/CMakeLists.txt` (last block) | compares the two PCAP importers and measures them; not a test, build tree only (OST-107) |
 
 The root `CMakeLists.txt:34-44,53` adds the subdirectories.
 
@@ -75,7 +77,7 @@ All are `QThread` subclasses **[observed]**:
 | Format | Code | Notes |
 |---|---|---|
 | `.ossn` session, `.ostm` streams (native, protobuf) | `common/ossnfileformat.cpp`, `common/ostmfileformat.cpp`, `common/nativefileformat.cpp` | magic at `common/nativefileformat.cpp:30`; metadata message in `common/fileformat.proto` |
-| PCAP import and export | `common/pcapfileformat.cpp` | direct reading of classic PCAP Ethernet; others through TShark (see F-01 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md)) |
+| PCAP import and export | `common/pcapfileformat.cpp` | default: direct reading of classic PCAP Ethernet; others through TShark (see F-01 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md)). Preview (option "Read with the Rust importer"): PCAP, PCAPNG and gzip through the Rust reader, no external process (`common/pcapfileformat.cpp:162-164`, `common/capture/captureimport.cpp`); formats in [CAPTURE_FORMAT_SUPPORT.md](CAPTURE_FORMAT_SUPPORT.md) |
 | PDML | `common/pdmlfileformat.cpp`, `common/pdmlreader.cpp` | produced by TShark |
 | Python export | `common/pythonfileformat.cpp` | |
 
@@ -89,7 +91,7 @@ External processes used by the import are listed in [SECURITY_MODEL.md](SECURITY
 
 ## Build and CI
 
-Linux presets `linux-release`, `linux-clang-release` and `linux-asan` are in `CMakePresets.json:45-80` (`linux-asan` at :74), and the CI matrix is at `.github/workflows/linux.yml:33`; the Windows job is `.github/workflows/windows.yml`. **[observed]**
+Linux presets `linux-release`, `linux-clang-release` and `linux-asan` are in `CMakePresets.json:45-80` (`linux-asan` at :74), and the CI matrix is at `.github/workflows/linux.yml:33`; the Windows job is `.github/workflows/windows.yml`. Since Phase 2 there are two more workflows: `.github/workflows/rust.yml` (rustfmt, clippy, tests and cargo-deny of `rust/`, on `ubuntu-24.04`) and `.github/workflows/fuzz.yml` (a daily cargo-fuzz run, 10 minutes per target, cron at `.github/workflows/fuzz.yml:9`). **[observed]**
 
 ## Decisions
 
@@ -98,8 +100,12 @@ Linux presets `linux-release`, `linux-clang-release` and `linux-asan` are in `CM
 
 ## Tasks already applied
 
-OST-002 `6be5dab`, OST-003 `7d77fde`, OST-004 `474157d`, OST-005 `7ffd90f`, OST-005b `4dec910`, OST-006 `d57e307`, OST-007 `5ba6842`, OST-008 `33a34e5`, OST-009 `6dfbddb`, OST-011 `8c924fe`, QJSEngine port `907649e`. See [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) for what each one fixed. **[observed]** in the git history.
+OST-002 `6be5dab`, OST-003 `7d77fde`, OST-004 `474157d`, OST-005 `7ffd90f`, OST-005b `4dec910`, OST-006 `d57e307`, OST-007 `5ba6842`, OST-008 `33a34e5`, OST-009 `6dfbddb`, OST-011 `8c924fe`, QJSEngine port `907649e`; Phase 2: OST-102 `159674b` (capture corpus), OST-101 `7317a68` (Rust toolchain, workspace, CXX smoke test), OST-103 `7a3a83b` (`ost-capture` reader), OST-104 `383af61` (fuzz harness), OST-105 `a212c69` (CXX bridge, C++ adapter), OST-106 `9c6ab43` (Preview import with comparison). See [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) for what each one fixed. **[observed]** in the git history.
 
 ## Target architecture
 
-The Plan Maestro describes a target with a Rust capture core, a C++ engine and sandboxed scripts (sections 10, 16.2 and 17.2). None of that exists yet; this document describes only the code as it is. **[documented]**
+The Plan Maestro describes a target with a Rust capture core, a C++ engine and sandboxed scripts (sections 10, 16.2 and 17.2). **[documented]**
+
+Of that target, the **Rust capture core exists, in Preview mode**: `rust/crates/ost-capture` reads PCAP, PCAPNG and gzip in bounded batches, `rust/crates/ost-ffi` is its CXX bridge (contract v1, [FFI_CONTRACT.md](FFI_CONTRACT.md)), and `common/capture/` is the C++ adapter and the importer that turns packets into streams. The GUI uses it only when the user ticks "Read with the Rust importer (Preview)" in the import options; the current importer stays the default until Phase 2b decides otherwise ([IMPORT_COMPATIBILITY_REPORT.md](IMPORT_COMPATIBILITY_REPORT.md)). **[observed]** `common/pcapfileformat.cpp:105`, `:162-164`.
+
+Still only a target: the C++ engine and the sandboxed scripts, and a Rust reader inside `drone`. Everything else in this document describes the code as it is.

@@ -41,6 +41,11 @@ cscope.out
 release/
 debug/
 out/
+/rust/target/
+/rust/fuzz/target/
+/rust/fuzz/corpus/
+/rust/fuzz/artifacts/
+/rust/fuzz/coverage/
 build/
 vcpkg_installed/
 CMakeUserPresets.json

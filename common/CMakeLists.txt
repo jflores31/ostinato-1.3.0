@@ -255,6 +255,14 @@ add_library(ostprotogui STATIC
     udppdml.cpp
     textprotopdml.cpp
     samplepdml.cpp
+    capture/capturetypes.h
+    capture/capturetiming.h
+    capture/captureimport.h
+    capture/captureimport.cpp
+    capture/streamlistdiff.h
+    capture/streamlistdiff.cpp
+    capture/rustcapturereader.h
+    capture/rustcapturereader.cpp
 )
 protobuf_generate(TARGET ostprotogui LANGUAGE cpp
     IMPORT_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
@@ -267,3 +275,7 @@ target_link_libraries(ostprotogui PUBLIC
     Qt6::Network
     Qt6::Xml
     )
+# The Rust capture reader (cmake/OstRust.cmake). PRIVATE: for a static library
+# CMake still links it into whatever links ostprotogui, without exposing the
+# generated header. ostinato.exe gets no Rust code until something references it.
+target_link_libraries(ostprotogui PRIVATE ostcapture_ffi)

@@ -31,6 +31,10 @@ if(MSVC)
     add_compile_definitions(NOMINMAX _CRT_SECURE_NO_WARNINGS)
 endif()
 
+# Rust (rust/): Corrosion and the CXX bridge target ostcapture_ffi. After the
+# MSVC options above, so the bridge's C++ gets /permissive- /utf-8 and NOMINMAX.
+include(cmake/OstRust.cmake)
+
 add_subdirectory(extra/qhexedit2)
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_subdirectory(extra/modeltest)
@@ -53,7 +57,7 @@ if(WIN32)
     add_subdirectory(launcher)
 
     install(TARGETS ostinato drone RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-    install(FILES COPYING DESTINATION .)
+    install(FILES COPYING rust/THIRD-PARTY-NOTICES.txt DESTINATION .)
 
     # windeployqt, with the plugins next to the executables (bin/platforms/
     # and so on: no qt.conf needed). The compiler runtime comes from

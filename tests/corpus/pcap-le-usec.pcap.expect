@@ -1,0 +1,8 @@
+format pcap
+gzip no
+header version=2.4 endian=le
+interface 0 0 link=1 snaplen=65535 ts=10^6 offset=0 fcs=-1
+packet 0 0 0 caplen=60 origlen=60 ts=1700000000000000 sec=1700000000 ns=0 fnv=34cce86660d16704
+packet 1 0 0 caplen=70 origlen=70 ts=1700000000001000 sec=1700000000 ns=1000000 fnv=6d2bd6f8a60a10cf
+packet 2 0 0 caplen=1514 origlen=1514 ts=1700000000003000 sec=1700000000 ns=3000000 fnv=e2b8a9b2195d4fcf
+end eof

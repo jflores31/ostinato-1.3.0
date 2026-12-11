@@ -1,0 +1,27 @@
+# cargo-deny 0.22 policy of the Rust workspace (cargo deny --manifest-path rust/Cargo.toml check).
+# The licences listed are the only ones allowed: Unicode-3.0 is here for
+# unicode-ident, which cxx's proc-macro uses at build time (not shipped).
+
+[graph]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Zlib", "Unicode-3.0"]
+confidence-threshold = 0.93
+
+# The crates of this workspace (publish = false) are not checked.
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

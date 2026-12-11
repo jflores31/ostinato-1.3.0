@@ -1,0 +1,3 @@
+tools none
+result fail
+error-kind version

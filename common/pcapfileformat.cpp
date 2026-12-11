@@ -19,6 +19,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "pcapfileformat.h"
 
+#include "capture/captureimport.h"
+#include "capture/capturetiming.h"
+#include "capture/streamlistdiff.h"
 #include "pdmlreader.h"
 #include "ostprotolib.h"
 #include "streambase.h"
@@ -57,6 +60,25 @@ PcapImportOptionsDialog::PcapImportOptionsDialog(QVariantMap *options)
                         options_->value("RecalculateCksums", QVariant(true))
                                     .toBool());
     doDiff->setChecked(options_->value("DoDiff").toBool());
+    rustPreview->setChecked(options_->value("RustPreview").toBool());
+    compareWithLegacy->setChecked(options_->value("CompareWithLegacy").toBool());
+
+    // The Rust Preview replaces the direct path, so it excludes the PDML
+    // import; the comparison needs the Preview. The class has no Q_OBJECT,
+    // hence lambdas instead of slots
+    const auto updateRustStates = [this]() {
+        const bool pdml = viaPdml->isChecked();
+        if (pdml)
+            rustPreview->setChecked(false);
+        rustPreview->setEnabled(!pdml);
+        if (!rustPreview->isChecked())
+            compareWithLegacy->setChecked(false);
+        compareWithLegacy->setEnabled(rustPreview->isEnabled()
+                                      && rustPreview->isChecked());
+    };
+    connect(viaPdml, &QCheckBox::toggled, this, updateRustStates);
+    connect(rustPreview, &QCheckBox::toggled, this, updateRustStates);
+    updateRustStates();
 
     connect(buttonBox, SIGNAL(accepted()), this, SLOT(accept()));
 }
@@ -70,6 +92,8 @@ void PcapImportOptionsDialog::accept()
     options_->insert("ViaPdml", viaPdml->isChecked());
     options_->insert("RecalculateCksums", recalculateCksums->isChecked());
     options_->insert("DoDiff", doDiff->isChecked());
+    options_->insert("RustPreview", rustPreview->isChecked());
+    options_->insert("CompareWithLegacy", compareWithLegacy->isChecked());
 
     QDialog::accept();
 }
@@ -78,6 +102,8 @@ PcapFileFormat::PcapFileFormat()
 {
     importOptions_.insert("ViaPdml", true);
     importOptions_.insert("DoDiff", true);
+    importOptions_.insert("RustPreview", false);
+    importOptions_.insert("CompareWithLegacy", false);
 }
 
 PcapFileFormat::~PcapFileFormat()
@@ -89,9 +115,54 @@ void PcapFileFormat::setImportOptions(const QVariantMap &options)
     importOptions_ = options;
 }
 
+// The Preview import: PCAP, PCAPNG and gzip through the Rust reader, no tshark
+// or gzip. With CompareWithLegacy the file is read again with the current
+// importer and the streams that differ are reported in `error` (the import
+// itself stays a success, so the GUI shows it as a warning).
+bool PcapFileFormat::openWithRust(const QString &fileName,
+        OstProto::StreamConfigList &streams, QString &error)
+{
+    emit status(tr("Reading packets (Rust Preview)..."));
+    emit target(100);  // in percentage
+
+    if (!OstCapture::importCapture(fileName, OstCapture::OpenOptions(),
+                streams, error, &stop_,
+                [this](int percent) { emit progress(percent); }))
+        return false;
+
+    if (stop_ || !importOptions_.value("CompareWithLegacy").toBool())
+        return true;
+
+    emit status(tr("Comparing with the current importer..."));
+
+    // Only its open() is called, on this thread: the QThread is never started
+    PcapFileFormat legacy;
+    legacy.setImportOptions({{"ViaPdml", false}, {"DoDiff", false},
+                             {"RustPreview", false}});
+    OstProto::StreamConfigList legacyStreams;
+    QString legacyError;
+    if (!legacy.open(fileName, legacyStreams, legacyError)) {
+        error.append(tr("<p>The current importer could not read this file: "
+                        "%1</p>").arg(legacyError.toHtmlEscaped()));
+        return true;
+    }
+
+    const StreamListDiff diff = compareStreamLists(streams, legacyStreams);
+    if (diff.differing > 0)
+        error.append(tr("<p>The Rust importer (Preview) and the current "
+                        "importer differ in %1 of %2 streams.</p>")
+                         .arg(diff.differing).arg(diff.compared)
+                     + "\n\n\n\n" + diff.details);
+    return true;
+}
+
 bool PcapFileFormat::open(const QString fileName,
             OstProto::StreamConfigList &streams, QString &error)
 {
+    if (importOptions_.value("RustPreview").toBool()
+            && !importOptions_.value("ViaPdml").toBool())
+        return openWithRust(fileName, streams, error);
+
     bool isOk = false;
     QFile file(fileName);
     QTemporaryFile file2;
@@ -512,7 +583,8 @@ _non_pdml:
 
         stream->mutable_stream_id()->set_id(pktCount);
         stream->mutable_core()->set_is_enabled(true);
-        stream->mutable_core()->set_frame_len(pktHdr.inclLen+4); // FCS
+        stream->mutable_core()->set_frame_len(
+                OstCapture::importedFrameLen(pktHdr.inclLen)); // FCS
 
         stream->mutable_control()->set_num_packets(1);
 

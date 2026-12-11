@@ -17,6 +17,8 @@ Enter the VS Build Tools x64 developer shell in the PowerShell session that will
 
 It prints `"vswhere.exe" no se reconoce...` - harmless. Paths it relies on, all in `CMakePresets.json`: Qt 6.12.1 `msvc2022_64` in `C:\Qt\6.12.1\msvc2022_64`, Npcap SDK in `D:\SDK\npcap-sdk`, vcpkg from Build Tools. On another machine override them in a gitignored `CMakeUserPresets.json` rather than editing the presets.
 
+Rust: rustup with the toolchain of `rust-toolchain.toml` (1.100.1); put `$env:USERPROFILE\.cargo\bin` in `PATH` in the same command (CMake runs `cargo` through Corrosion, and `make_sbom.py` runs `cargo metadata`). Corrosion 0.6.1 is fetched by CMake (a hash is pinned).
+
 ## 2. Build and test loop
 
 ```powershell
@@ -25,6 +27,7 @@ cmake --build --preset msvc-release
 ctest --preset msvc-release --timeout 60     # all Qt Test executables
 ```
 
+- Rust checks, from the repository root (use `$env:CARGO_TARGET_DIR = 'out/cargo/windows'`): `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`, `cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --locked -- -D warnings`, `cargo test --manifest-path rust/Cargo.toml --workspace --locked`. The CMake build also builds the bridge crate (the `ost_ffi` step runs in every build).
 - Builds are incremental (Ninja); CMake reconfigures by itself when a `CMakeLists.txt`, a `.qss`, a fluent template or token file changes.
 - One test: `out\build\msvc-release\tst_macedit.exe -o result.txt,txt` (Qt bin dir in `PATH`), or `ctest --preset msvc-release -R tst_macedit`. Widget tests use the `offscreen` platform; it has no system fonts unless `QT_QPA_FONTDIR=C:/Windows/Fonts`.
 - New test: `tests/tst_<name>.cpp` with its own `main()`, registered with `ost_add_test()` in `tests/CMakeLists.txt` (see the existing ones for sources, include dirs and libs). Write the test first and watch it fail against the old code: several tests here exist because a "fix" was wrong the first time.
@@ -76,6 +79,7 @@ Only when the user asks; each publish, tag push and package push is outward-faci
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| cargo rebuilds everything, or fails on files of the other OS, after using the same worktree from Windows and WSL | one `target` folder shared by both | `CARGO_TARGET_DIR=out/cargo/windows` on Windows and `out/cargo/linux` in WSL, never the same one; CMake's own cargo build keeps its target inside the build folder |
 | protobuf errors after "updating" vcpkg, abseil appears | protobuf newer than 3.21.12 | Keep the `vcpkg.json` override: 3.21.12 is the last one without abseil and with `cc_generic_services`, which `rpc/` needs |
 | `LNK2001` on `version`/`revision` | a `char *` declaration somewhere | MSVC decorates the type: declare them only through `common/version.h` (`extern const char *`) |
 | drone fails to start, `STATUS_DLL_NOT_FOUND`, or finds no interfaces | old WinPcap in `System32` loaded first, or Npcap missing | drone delay-loads `wpcap.dll`/`Packet.dll` from `System32\Npcap` (`SetDllDirectoryW`); install Npcap |

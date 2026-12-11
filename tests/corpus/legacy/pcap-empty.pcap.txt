@@ -1,0 +1,3 @@
+tools none
+result ok
+error-kind none

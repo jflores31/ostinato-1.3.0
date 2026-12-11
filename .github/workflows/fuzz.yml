@@ -1,0 +1,82 @@
+# Daily fuzzing of ost-capture (OST-104): 10 minutes per target with cargo-fuzz
+# on a pinned nightly. The crate is rust/fuzz (outside the workspace, own
+# Cargo.lock). A finding fails the job and its input is uploaded as an artifact.
+# No secrets are used.
+name: Fuzz
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NIGHTLY: nightly-2026-12-09
+  CARGO_FUZZ_VERSION: 0.13.2
+  # same options as docs/next/FUZZING_REPORT.md
+  LIBFUZZER_OPTIONS: -max_len=1048576 -rss_limit_mb=2048 -timeout=30
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the nightly toolchain
+        run: rustup toolchain install "$NIGHTLY" --profile minimal
+
+      - name: Restore cargo-fuzz
+        id: restore-cargo-fuzz
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2-${{ runner.os }}
+
+      - name: Install cargo-fuzz
+        if: steps.restore-cargo-fuzz.outputs.cache-hit != 'true'
+        run: cargo "+$NIGHTLY" install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
+
+      - name: Save cargo-fuzz
+        if: steps.restore-cargo-fuzz.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: ${{ steps.restore-cargo-fuzz.outputs.cache-primary-key }}
+
+      # Fails if rust/fuzz/Cargo.lock is not up to date.
+      - name: Fetch the fuzz dependencies
+        run: cargo "+$NIGHTLY" fetch --locked --manifest-path rust/fuzz/Cargo.toml
+
+      - name: Seed corpus
+        run: |
+          mkdir -p rust/fuzz/corpus/read_capture rust/fuzz/corpus/read_gzip
+          for f in tests/corpus/*.pcap tests/corpus/*.pcapng; do
+            cp "$f" rust/fuzz/corpus/read_capture/
+          done
+          for f in tests/corpus/*.pcap tests/corpus/*.pcapng tests/corpus/*.gz; do
+            cp "$f" rust/fuzz/corpus/read_gzip/
+          done
+
+      - name: Fuzz read_capture
+        run: cargo "+$NIGHTLY" fuzz run read_capture --fuzz-dir rust/fuzz -- -max_total_time=600 $LIBFUZZER_OPTIONS
+
+      - name: Fuzz read_gzip
+        run: cargo "+$NIGHTLY" fuzz run read_gzip --fuzz-dir rust/fuzz -- -max_total_time=600 $LIBFUZZER_OPTIONS
+
+      - name: Upload the findings
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: rust/fuzz/artifacts/
+          if-no-files-found: ignore

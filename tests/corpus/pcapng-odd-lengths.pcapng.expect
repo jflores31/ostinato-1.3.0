@@ -1,0 +1,7 @@
+format pcapng
+gzip no
+header version=1.0 endian=le
+interface 0 0 link=1 snaplen=0 ts=10^6 offset=0 fcs=-1
+packet 0 0 0 caplen=61 origlen=61 ts=1700000000000000 sec=1700000000 ns=0 fnv=899647f683d2ab86
+packet 1 0 0 caplen=63 origlen=63 ts=1700000000001000 sec=1700000000 ns=1000000 fnv=b395faec8452781e
+end eof
