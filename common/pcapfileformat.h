@@ -38,10 +38,10 @@ private:
     QVariantMap *options_;
 };
 
-class PdmlReader;
+class LegacyPacketSource;
 class PcapFileFormat : public StreamFileFormat
 {
-    friend class PdmlReader;
+    friend class LegacyPacketSource;
 
 public:
     PcapFileFormat();
@@ -92,6 +92,23 @@ private:
                     QString *error = nullptr);
     bool openWithRust(const QString &fileName,
                       OstProto::StreamConfigList &streams, QString &error);
+    // The PDML import with the Rust reader giving the packet bytes
+    bool openPdmlWithRust(const QString &fileName,
+                          OstProto::StreamConfigList &streams, QString &error);
+    // Runs tshark with args and its stdout in outputFile. Checks stop_ every
+    // 100 ms and kills tshark when it is set. False when tshark cannot start,
+    // is cancelled (error empty) or ends with an error without writing
+    // anything to outputFile. When it ends with an error after writing
+    // something the result is true and error has the warning (exit code and
+    // the first 20 lines of its stderr): tshark exits with 14 on a truncated
+    // capture, after writing the PDML of the packets it could read
+    bool runTshark(const QStringList &args, const QString &outputFile,
+                   QString &error);
+    // The DoDiff step: the diff of the original file and the imported streams
+    // goes to error. False, with the reason in error, if a step fails
+    bool diffWithOriginal(const QString &fileName,
+                          const OstProto::StreamConfigList &streams,
+                          QString &error);
 
     QDataStream fd_;
     QVariantMap importOptions_;

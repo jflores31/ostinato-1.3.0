@@ -20,8 +20,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pdmlreader.h"
 
 #include "abstractprotocol.h"
+#include "capture/packetsource.h"
 #include "hexdump.pb.h"
-#include "pcapfileformat.h"
 #include "streambase.h"
 
 #include "pdmlprotocols.h"
@@ -47,7 +47,7 @@ PdmlReader::PdmlReader(OstProto::StreamConfigList *streams,
                        const QVariantMap &options)
 {
     //gPdmlReader = this;
-    pcap_ = NULL;
+    source_ = nullptr;
     streams_ = streams;
 
     recalculateCksums_ = options.value("RecalculateCksums").toBool();
@@ -90,10 +90,11 @@ PdmlReader::~PdmlReader()
 {
 }
 
-bool PdmlReader::read(QIODevice *device, PcapFileFormat *pcap, bool *stop)
+bool PdmlReader::read(QIODevice *device, OstCapture::PacketSource *source,
+        const std::atomic_bool *stop)
 {
     setDevice(device);
-    pcap_ = pcap;
+    source_ = source;
     stop_ = stop;
 
     while (!atEnd())
@@ -214,11 +215,21 @@ void PdmlReader::readPdml()
 
 void PdmlReader::readPacket()
 {
-    PcapFileFormat::PcapPacketHeader pktHdr;
-
     Q_ASSERT(isStartElement() && name() == "packet");
 
     qDebug("%s: packetNum = %d", __FUNCTION__, packetCount_);
+
+    // The bytes of this packet: a missing one or a bad one is an error, not
+    // something to go on with
+    if (source_ && !source_->next(pktBuf_))
+    {
+        const QString sourceError = source_->error();
+        raiseError(sourceError.isEmpty()
+                ? tr("packet %1 of the PDML is not in the capture")
+                      .arg(packetCount_)
+                : sourceError);
+        return;
+    }
 
     skipUntilEnd_ = false;
 
@@ -232,9 +243,6 @@ void PdmlReader::readPacket()
     currentStream_->mutable_core()->set_frame_len(16384); // FIXME: Hard coding!
 
     expPos_ = 0;
-
-    if (pcap_)
-        pcap_->readPacket(pktHdr, pktBuf_);
 
     while (!atEnd())
     {
@@ -259,7 +267,7 @@ void PdmlReader::readPacket()
     currentStream_->mutable_core()->set_name(""); // FIXME
 
     // If trailing bytes are missing, add those from the pcap 
-    if ((expPos_ < pktBuf_.size()) && pcap_)
+    if ((expPos_ < pktBuf_.size()) && source_)
     {
         OstProto::Protocol *proto = currentStream_->add_protocol();
         OstProto::HexDump *hexDump = proto->MutableExtension(
@@ -323,14 +331,14 @@ void PdmlReader::readProto()
 
     // if we detect a gap between subsequent protocols, we "fill-in"
     // with a "hexdump" from the pcap
-    if (pos > expPos_ && pcap_)
+    if (pos > expPos_ && source_)
     {
         appendHexDumpProto(expPos_, pos - expPos_);
         expPos_ = pos;
     }
 
     // for unknown protocol, read a hexdump from the pcap
-    if (!factory_.contains(protoName) && pcap_)
+    if (!factory_.contains(protoName) && source_)
     {
         int size = -1;
 

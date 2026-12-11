@@ -338,6 +338,21 @@ ost_add_test(tst_pcapimportoptions
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto ostversion Qt6::Widgets)
 
+# Not a test: a tshark that sleeps or fails, for tst_pdmlimport (FAKE_TSHARK_MODE)
+add_executable(faketshark faketshark.cpp)
+
+# The PDML import: PacketSource, the Rust path and runTshark() (common/pdmlreader.*, common/capture/packetsource.*, common/pcapfileformat.*)
+ost_add_test(tst_pdmlimport
+    SOURCES linkstubs.cpp
+    # pcapfileformat.h includes the uic header generated for libostprotogui
+    INCLUDES ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto ostversion Qt6::Widgets)
+target_compile_definitions(tst_pdmlimport PRIVATE
+    OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus"
+    FAKE_TSHARK="$<TARGET_FILE:faketshark>")
+add_dependencies(tst_pdmlimport faketshark)
+
 # Not a test: compares the two PCAP importers on capture files and measures their
 # time and peak memory (docs/next/IMPORT_COMPATIBILITY_REPORT.md). Build tree only.
 add_executable(captureimporttool captureimporttool.cpp linkstubs.cpp)

@@ -31,6 +31,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <atomic>
 #include <limits>
 
 #ifndef OST_CORPUS_DIR
@@ -113,12 +114,12 @@ private slots:
 
     void compareWithLegacyIsQuietWhenEqual();
     void compareWithLegacyReportsLegacyFailure();
-    void pdmlWinsOverRust();
+    void pdmlWithRustFallsBackWithoutTshark();
 
 private:
     QString writeFile(const QString &name, const QByteArray &bytes);
     bool import(const QString &path, OstProto::StreamConfigList &streams,
-                QString &error, const bool *stop = nullptr,
+                QString &error, const std::atomic_bool *stop = nullptr,
                 const std::function<void(int)> &progress = {});
 
     QTemporaryDir dir_;
@@ -142,7 +143,7 @@ QString TestCaptureImport::writeFile(const QString &name, const QByteArray &byte
 
 bool TestCaptureImport::import(const QString &path,
                                OstProto::StreamConfigList &streams,
-                               QString &error, const bool *stop,
+                               QString &error, const std::atomic_bool *stop,
                                const std::function<void(int)> &progress)
 {
     return importCapture(path, OpenOptions(), streams, error, stop,
@@ -238,7 +239,7 @@ void TestCaptureImport::cancelStopsBetweenBatches()
     const QString path = writeFile("many.pcap", pcapBytes(5000, 60));
     OstProto::StreamConfigList streams;
     QString error;
-    bool stop = false;
+    std::atomic_bool stop{false};
     QVERIFY2(import(path, streams, error, &stop, [&](int) { stop = true; }),
              qPrintable(error));
     QCOMPARE(streams.stream_size(), 1024);
@@ -438,15 +439,23 @@ void TestCaptureImport::compareWithLegacyReportsLegacyFailure()
              qPrintable(error));
 }
 
-void TestCaptureImport::pdmlWinsOverRust()
+// With the PDML import and the Preview, a tshark that does not start leaves
+// the Rust direct path to import the capture
+void TestCaptureImport::pdmlWithRustFallsBackWithoutTshark()
 {
+    // not the tshark of the PATH, if there is one
+    OstProtoLib::setExternalApplicationPaths(QStringLiteral("no-such-tshark"),
+                                             QString(), QString(), QString());
+
     PcapFileFormat fmt;
-    fmt.setImportOptions({{"ViaPdml", true}, {"RustPreview", true}});
+    fmt.setImportOptions(
+        {{"ViaPdml", true}, {"RustPreview", true}, {"DoDiff", false}});
     OstProto::StreamConfigList streams;
     QString error;
-    fmt.open(corpusPath("pcap-le-usec.pcap"), streams, error);
+    QVERIFY2(fmt.open(corpusPath("pcap-le-usec.pcap"), streams, error),
+             qPrintable(error));
+    QCOMPARE(streams.stream_size(), 3);
     QVERIFY2(error.contains("Unable to start tshark"), qPrintable(error));
-    QVERIFY2(!error.contains("Rust"), qPrintable(error));
 }
 
 QTEST_GUILESS_MAIN(TestCaptureImport)

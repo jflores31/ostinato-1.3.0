@@ -26,6 +26,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QThread>
 #include <QString>
 
+#include <atomic>
+
 class QDialog;
 
 class SessionFileFormat : public QThread
@@ -71,7 +73,8 @@ public slots:
 protected:
     void run();
 
-    bool stop_;
+    // set by cancel() on the thread of the GUI, read by the worker thread
+    std::atomic_bool stop_;
 
 private:
     QString fileName_;

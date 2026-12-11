@@ -60,7 +60,7 @@
    <item row="3" column="0" colspan="2">
     <widget class="QCheckBox" name="rustPreview">
      <property name="toolTip">
-      <string>Reads PCAP, PCAPNG and gzip files without tshark or gzip. The current importer stays the default. Available when Intelligent Import is off.</string>
+      <string>Reads PCAP, PCAPNG and gzip files with the Rust reader instead of the current importer. With Intelligent Import off it needs no tshark or gzip. With Intelligent Import on, tshark still dissects the packets and the Rust reader only reads their bytes. The current importer stays the default.</string>
      </property>
      <property name="text">
       <string>Read with the Rust importer (Preview)</string>

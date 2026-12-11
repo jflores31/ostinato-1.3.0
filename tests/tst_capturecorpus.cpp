@@ -128,6 +128,8 @@ private slots:
     void legacyMatchesReference();
     void rustMatchesReference_data();
     void rustMatchesReference();
+    void pdmlRustMatchesLegacy_data();
+    void pdmlRustMatchesLegacy();
     void referencesAgree_data();
     void referencesAgree();
     void expectedDifferencesNameCaptures();
@@ -246,6 +248,67 @@ void TestCaptureCorpus::rustMatchesReference()
 
     checkReference(QStringLiteral("rust"), name,
                    dumpImport(ok, error, streams));
+}
+
+void TestCaptureCorpus::pdmlRustMatchesLegacy_data()
+{
+    QTest::addColumn<QString>("name");
+
+    // the captures that need no tool for the current importer and that it
+    // reads (the PDML path needs the packets of a capture it can read)
+    int rows = 0;
+    for (const QString &name : captureNames()) {
+        if (toolsOf(name) != "none")
+            continue;
+        if (!readText(corpusPath("legacy/" + name + ".txt"))
+                 .contains("\nresult ok\n"))
+            continue;
+        QTest::newRow(qPrintable(name)) << name;
+        rows++;
+    }
+    if (rows == 0)
+        QTest::newRow("no captures") << QString();
+}
+
+// With Intelligent Import, the Rust reader only gives the bytes of the packets
+// to the PDML reader (RustPreview), and the result is the one of the current
+// importer. dumpImport() hashes the first protocol of a stream, which for a
+// PDML stream is not a hex dump: the streams are compared as well.
+void TestCaptureCorpus::pdmlRustMatchesLegacy()
+{
+    QFETCH(QString, name);
+    QVERIFY2(!name.isEmpty(), "there are no captures in the corpus");
+    if (tshark_.isEmpty())
+        QSKIP("tshark not found");
+
+    QString dumps[2];
+    std::string bytes[2];
+    int count[2];
+    for (int i = 0; i < 2; i++) {
+        PcapFileFormat fmt;
+        fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false},
+                              {"RustPreview", i == 1}});
+        OstProto::StreamConfigList streams;
+        QString error;
+        const bool ok = fmt.open(corpusPath(name), streams, error);
+        QVERIFY2(ok, qPrintable(error));
+
+        // dumpImport() reads protocol(0) of every stream: a PDML stream may
+        // have none (a zero-length packet)
+        bool dumpable = true;
+        for (int s = 0; s < streams.stream_size(); s++)
+            dumpable = dumpable && streams.stream(s).protocol_size() > 0;
+        if (dumpable)
+            dumps[i] = dumpImport(ok, error, streams);
+        count[i] = streams.stream_size();
+        // partial: the list has no port_id, a required field
+        bytes[i] = streams.SerializePartialAsString();
+    }
+
+    QCOMPARE(dumps[1], dumps[0]);
+    QCOMPARE(count[1], count[0]);
+    QVERIFY2(bytes[1] == bytes[0],
+             "the streams differ between RustPreview off and on");
 }
 
 void TestCaptureCorpus::referencesAgree_data()

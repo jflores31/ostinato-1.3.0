@@ -38,7 +38,13 @@ QString tr(const char *text)
     return QCoreApplication::translate("PcapFileFormat", text);
 }
 
-// The same texts the current importer gives where it has one
+quint64 interfaceKey(quint32 section, quint32 id)
+{
+    return (quint64(section) << 32) | id;
+}
+
+} // namespace
+
 QString openErrorText(const QString &fileName, const Info &info,
                       const Error &error)
 {
@@ -64,16 +70,58 @@ QString openErrorText(const QString &fileName, const Info &info,
     }
 }
 
-quint64 interfaceKey(quint32 section, quint32 id)
+QString batchFailedText(const QString &shortName, const Error &error)
 {
-    return (quint64(section) << 32) | id;
+    return QStringLiteral("%1: packet %2: %3")
+        .arg(shortName)
+        .arg(error.packetIndex + 1)
+        .arg(error.message);
 }
 
-} // namespace
+PacketChecker::PacketChecker(Format format, const QString &shortName)
+    : format_(format), shortName_(shortName)
+{
+}
+
+QString PacketChecker::addInterfaces(const QList<Interface> &interfaces)
+{
+    for (const Interface &i : interfaces)
+        linkTypes_.insert(interfaceKey(i.section, i.id), i.linkType);
+
+    if (format_ == Format::Pcap && !pcapChecked_ && !interfaces.isEmpty()) {
+        pcapChecked_ = true;
+        const quint32 linkType = interfaces.first().linkType;
+        if (linkType != kDltEthernet)
+            return tr("%1 has non-ethernet encapsulation (%2) which is not "
+                      "supported - Sorry!")
+                .arg(shortName_)
+                .arg(linkType);
+    }
+    return QString();
+}
+
+QString PacketChecker::checkPacket(const PacketMeta &p, qsizetype dataSize) const
+{
+    if (format_ == Format::PcapNg) {
+        const auto it =
+            linkTypes_.constFind(interfaceKey(p.section, p.interfaceId));
+        if (it != linkTypes_.constEnd() && it.value() != kDltEthernet)
+            return tr("%1: packet %2 has link type %3, which is not "
+                      "supported (only Ethernet, 1)")
+                .arg(shortName_)
+                .arg(p.index + 1)
+                .arg(it.value());
+    }
+
+    if (quint64(p.dataOffset) + p.capturedLen > quint64(dataSize))
+        return tr("%1: internal error in the capture data").arg(shortName_);
+    return QString();
+}
 
 bool importCapture(const QString &fileName, const OpenOptions &options,
                    OstProto::StreamConfigList &streams, QString &error,
-                   const bool *stop, const std::function<void(int)> &progress)
+                   const std::atomic_bool *stop,
+                   const std::function<void(int)> &progress)
 {
     const QString shortName = QFileInfo(fileName).fileName();
 
@@ -85,8 +133,7 @@ bool importCapture(const QString &fileName, const OpenOptions &options,
     }
     const Info info = reader.info();
 
-    QHash<quint64, quint32> linkTypes; // (section, id) -> link type, PCAPNG
-    bool pcapChecked = false;
+    PacketChecker checker(info.format, shortName);
     std::optional<PacketMeta> prevPacket;
     OstProto::Stream *prevStream = nullptr;
     quint32 streamId = 1;
@@ -95,43 +142,17 @@ bool importCapture(const QString &fileName, const OpenOptions &options,
         const Batch batch =
             reader.nextBatch(kImportBatchPackets, kImportBatchBytes);
 
-        for (const Interface &i : batch.newInterfaces)
-            linkTypes.insert(interfaceKey(i.section, i.id), i.linkType);
-
-        // Like the current importer, the link type of a PCAP is checked before
-        // any packet, even if there are none
-        if (info.format == Format::Pcap && !pcapChecked
-                && !batch.newInterfaces.isEmpty()) {
-            pcapChecked = true;
-            const quint32 linkType = batch.newInterfaces.first().linkType;
-            if (linkType != kDltEthernet) {
-                error = tr("%1 has non-ethernet encapsulation (%2) which is "
-                           "not supported - Sorry!")
-                            .arg(shortName)
-                            .arg(linkType);
-                return false;
-            }
+        // error keeps what it had unless the import fails
+        if (const QString text = checker.addInterfaces(batch.newInterfaces);
+                !text.isEmpty()) {
+            error = text;
+            return false;
         }
 
         for (const PacketMeta &p : batch.packets) {
-            if (info.format == Format::PcapNg) {
-                const auto it =
-                    linkTypes.constFind(interfaceKey(p.section, p.interfaceId));
-                if (it != linkTypes.constEnd() && it.value() != kDltEthernet) {
-                    error = tr("%1: packet %2 has link type %3, which is not "
-                               "supported (only Ethernet, 1)")
-                                .arg(shortName)
-                                .arg(p.index + 1)
-                                .arg(it.value());
-                    return false;
-                }
-            }
-
-            // the reader is fuzzed, but this code does not trust it
-            if (quint64(p.dataOffset) + p.capturedLen
-                    > quint64(batch.data.size())) {
-                error = tr("%1: internal error in the capture data")
-                            .arg(shortName);
+            if (const QString text = checker.checkPacket(p, batch.data.size());
+                    !text.isEmpty()) {
+                error = text;
                 return false;
             }
 
@@ -170,10 +191,7 @@ bool importCapture(const QString &fileName, const OpenOptions &options,
         }
 
         if (batch.status == BatchStatus::Failed) {
-            error = QStringLiteral("%1: packet %2: %3")
-                        .arg(shortName)
-                        .arg(batch.error.packetIndex + 1)
-                        .arg(batch.error.message);
+            error = batchFailedText(shortName, batch.error);
             return false;
         }
 

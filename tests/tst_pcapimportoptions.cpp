@@ -30,7 +30,7 @@ class TestPcapImportOptions : public QObject
 private slots:
     void rustPreviewOffByDefault();
     void uncheckingPdmlEnablesRust();
-    void pdmlDisablesRust();
+    void pdmlKeepsRustPreviewEnabled();
     void uncheckingRustDisablesCompare();
     void acceptStoresOptions();
 };
@@ -53,7 +53,7 @@ void TestPcapImportOptions::rustPreviewOffByDefault()
 
     QVERIFY(dialog.viaPdml->isChecked());
     QVERIFY(!dialog.rustPreview->isChecked());
-    QVERIFY(!dialog.rustPreview->isEnabled());
+    QVERIFY(dialog.rustPreview->isEnabled());
     QVERIFY(!dialog.compareWithLegacy->isChecked());
     QVERIFY(!dialog.compareWithLegacy->isEnabled());
 }
@@ -74,7 +74,9 @@ void TestPcapImportOptions::uncheckingPdmlEnablesRust()
     QVERIFY(dialog.compareWithLegacy->isEnabled());
 }
 
-void TestPcapImportOptions::pdmlDisablesRust()
+// With Intelligent Import tshark dissects and Rust only reads the bytes, so
+// the Preview stays available; the comparison is for the direct path only
+void TestPcapImportOptions::pdmlKeepsRustPreviewEnabled()
 {
     QVariantMap options{{"ViaPdml", false},
                         {"RustPreview", true},
@@ -86,8 +88,8 @@ void TestPcapImportOptions::pdmlDisablesRust()
     QVERIFY(dialog.compareWithLegacy->isEnabled());
 
     dialog.viaPdml->setChecked(true);
-    QVERIFY(!dialog.rustPreview->isChecked());
-    QVERIFY(!dialog.rustPreview->isEnabled());
+    QVERIFY(dialog.rustPreview->isChecked());
+    QVERIFY(dialog.rustPreview->isEnabled());
     QVERIFY(!dialog.compareWithLegacy->isChecked());
     QVERIFY(!dialog.compareWithLegacy->isEnabled());
 }
@@ -120,6 +122,14 @@ void TestPcapImportOptions::acceptStoresOptions()
     QCOMPARE(options.value("RustPreview").toBool(), true);
     QCOMPARE(options.value("CompareWithLegacy").toBool(), true);
     QCOMPARE(options.value("ViaPdml").toBool(), false);
+
+    // both at once: the Rust reader gives tshark its bytes
+    dialog.viaPdml->setChecked(true);
+    static_cast<QDialog *>(&dialog)->accept();
+
+    QCOMPARE(options.value("RustPreview").toBool(), true);
+    QCOMPARE(options.value("CompareWithLegacy").toBool(), false);
+    QCOMPARE(options.value("ViaPdml").toBool(), true);
 }
 
 int main(int argc, char *argv[])
