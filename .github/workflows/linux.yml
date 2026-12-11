@@ -5,7 +5,9 @@
 name: Linux
 
 on:
+  # Pushes to other branches get their CI from the pull request: one run per commit
   push:
+    branches: [main]
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
