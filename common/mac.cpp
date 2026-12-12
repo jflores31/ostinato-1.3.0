@@ -382,10 +382,10 @@ QByteArray MacProtocol::protocolFrameValue(int streamIndex, bool /*forCksum*/,
     quint64 srcMac = fieldData(mac_srcAddr, FieldValue, streamIndex)
                         .toULongLong();
     char *p = ba.data();
-    *(quint32*)(p     ) =  qToBigEndian(quint32(dstMac >> 16));
-    *(quint16*)(p +  4) =  qToBigEndian(quint16(dstMac & 0xffff));
-    *(quint32*)(p +  6) =  qToBigEndian(quint32(srcMac >> 16));
-    *(quint16*)(p + 10) =  qToBigEndian(quint16(srcMac & 0xffff));
+    qToBigEndian(quint32(dstMac >> 16), p);
+    qToBigEndian(quint16(dstMac & 0xffff), p + 4);
+    qToBigEndian(quint32(srcMac >> 16), p + 6);
+    qToBigEndian(quint16(srcMac & 0xffff), p + 10);
 
     if (attrib) {
         if (!dstMac && data.dst_mac_mode() == OstProto::Mac::e_mm_resolve)
