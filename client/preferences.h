@@ -40,8 +40,6 @@ private slots:
     void on_wiresharkPathButton_clicked();
     void on_tsharkPathButton_clicked();
     void on_gzipPathButton_clicked();
-    void on_diffPathButton_clicked();
-    void on_awkPathButton_clicked();
 };
 
 #endif

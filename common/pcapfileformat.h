@@ -115,9 +115,10 @@ private:
     // capture, after writing the PDML of the packets it could read
     bool runTshark(const QStringList &args, const QString &outputFile,
                    QString &error);
-    // The DoDiff step: the diff of the original file and the imported streams
-    // goes to error. False, with the reason in error, if a step fails
-    bool diffWithOriginal(const QString &fileName,
+    // The DoDiff step: what differs between the capture in bytesFile and the
+    // imported streams goes to error. False, with the reason in error, if the
+    // capture cannot be read again
+    bool diffWithOriginal(const QString &bytesFile,
                           const OstProto::StreamConfigList &streams,
                           QString &error);
 

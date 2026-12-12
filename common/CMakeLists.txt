@@ -263,6 +263,8 @@ add_library(ostprotogui STATIC
     capture/packetsource.cpp
     capture/streamlistdiff.h
     capture/streamlistdiff.cpp
+    capture/framediff.h
+    capture/framediff.cpp
     capture/rustcapturereader.h
     capture/rustcapturereader.cpp
 )

@@ -130,6 +130,8 @@ private slots:
     void rustMatchesReference();
     void pdmlRustMatchesLegacy_data();
     void pdmlRustMatchesLegacy();
+    void pdmlDiffIsQuiet_data();
+    void pdmlDiffIsQuiet();
     void referencesAgree_data();
     void referencesAgree();
     void expectedDifferencesNameCaptures();
@@ -146,8 +148,7 @@ void TestCaptureCorpus::initTestCase()
     tshark_ = findTool("OST_TEST_TSHARK", "tshark",
                        "C:/Program Files/Wireshark");
     gzip_ = findTool("OST_TEST_GZIP", "gzip", "C:/Program Files/Git/usr/bin");
-    OstProtoLib::setExternalApplicationPaths(tshark_, gzip_, QString(),
-                                             QString());
+    OstProtoLib::setExternalApplicationPaths(tshark_, gzip_);
     qInfo("tshark: %s", tshark_.isEmpty() ? "not found" : qPrintable(tshark_));
     qInfo("gzip: %s", gzip_.isEmpty() ? "not found" : qPrintable(gzip_));
 }
@@ -313,6 +314,40 @@ void TestCaptureCorpus::pdmlRustMatchesLegacy()
     QCOMPARE(count[1], count[0]);
     QVERIFY2(bytes[1] == bytes[0],
              "the streams differ between the previous importer and Rust");
+}
+
+void TestCaptureCorpus::pdmlDiffIsQuiet_data()
+{
+    QTest::addColumn<bool>("rust");
+    QTest::addColumn<QString>("name");
+
+    // the PCAPNG goes through the conversion by tshark on the previous path,
+    // and the diff reads the converted file again
+    for (const QString &name :
+         {QStringLiteral("pcap-le-usec.pcap"),
+          QStringLiteral("pcapng-le-single.pcapng")}) {
+        QTest::newRow(qPrintable("rust " + name)) << true << name;
+        QTest::newRow(qPrintable("legacy " + name)) << false << name;
+    }
+}
+
+// "Do a diff after import" with the real tshark: what it describes of a
+// capture it dissects whole is the capture, byte for byte
+void TestCaptureCorpus::pdmlDiffIsQuiet()
+{
+    QFETCH(bool, rust);
+    QFETCH(QString, name);
+    if (tshark_.isEmpty())
+        QSKIP("tshark not found");
+
+    PcapFileFormat fmt;
+    fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", true},
+                          {"UseLegacyImporter", !rust}});
+    OstProto::StreamConfigList streams;
+    QString error;
+    const bool ok = fmt.open(corpusPath(name), streams, error);
+    QVERIFY2(ok, qPrintable(error));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
 }
 
 void TestCaptureCorpus::referencesAgree_data()

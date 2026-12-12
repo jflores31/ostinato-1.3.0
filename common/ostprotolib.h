@@ -25,18 +25,14 @@ class OstProtoLib
 {
 public:
     static void setExternalApplicationPaths(QString tsharkPath,
-            QString gzipPath, QString diffPath, QString awkPath);
+            QString gzipPath);
 
     static QString tsharkPath();
     static QString gzipPath();
-    static QString diffPath();
-    static QString awkPath();
 
 private:
     static QString tsharkPath_;
     static QString gzipPath_;
-    static QString diffPath_;
-    static QString awkPath_;
 };
 
 #endif

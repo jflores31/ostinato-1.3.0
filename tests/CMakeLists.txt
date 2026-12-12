@@ -330,6 +330,15 @@ ost_add_test(tst_captureimport
     LIBS ostprotogui ostproto ostversion Qt6::Widgets)
 target_compile_definitions(tst_captureimport PRIVATE OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
 
+# "Do a diff after import": captured bytes against the frames of the imported streams (common/capture/framediff.*)
+ost_add_test(tst_framediff
+    SOURCES linkstubs.cpp
+    # pcapfileformat.h includes the uic header generated for libostprotogui
+    INCLUDES ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto ostversion Qt6::Widgets)
+target_compile_definitions(tst_framediff PRIVATE OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
+
 # PCAP import options dialog: the Rust Preview and comparison check boxes and their states (common/pcapfileformat.*, pcapfileimport.ui)
 ost_add_test(tst_pcapimportoptions
     SOURCES linkstubs.cpp

@@ -116,9 +116,7 @@ int main(int argc, char* argv[])
 
     OstProtoLib::setExternalApplicationPaths(
         appSettings->value(kTsharkPathKey, kTsharkPathDefaultValue).toString(),
-        appSettings->value(kGzipPathKey, kGzipPathDefaultValue).toString(),
-        appSettings->value(kDiffPathKey, kDiffPathDefaultValue).toString(),
-        appSettings->value(kAwkPathKey, kAwkPathDefaultValue).toString());
+        appSettings->value(kGzipPathKey, kGzipPathDefaultValue).toString());
 
     ThemeManager::instance()->setTheme(appSettings->value(kThemeKey).toString());
 

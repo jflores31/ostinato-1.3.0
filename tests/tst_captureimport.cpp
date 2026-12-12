@@ -508,7 +508,7 @@ void TestCaptureImport::pdmlWithRustFallsBackWithoutTshark()
 {
     // not the tshark of the PATH, if there is one
     OstProtoLib::setExternalApplicationPaths(QStringLiteral("no-such-tshark"),
-                                             QString(), QString(), QString());
+                                             QString());
 
     PcapFileFormat fmt;
     fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false}});
@@ -525,7 +525,7 @@ void TestCaptureImport::pdmlWithRustFallsBackWithoutTshark()
 void TestCaptureImport::unknownFormatWithoutTsharkSaysWhy()
 {
     OstProtoLib::setExternalApplicationPaths(QStringLiteral("no-such-tshark"),
-                                             QString(), QString(), QString());
+                                             QString());
 
     for (const bool viaPdml : {false, true}) {
         PcapFileFormat fmt;
@@ -546,7 +546,7 @@ void TestCaptureImport::unknownFormatWithoutTsharkSaysWhy()
 void TestCaptureImport::previousImporterWithoutTsharkCannotConvert()
 {
     OstProtoLib::setExternalApplicationPaths(QStringLiteral("no-such-tshark"),
-                                             QString(), QString(), QString());
+                                             QString());
 
     PcapFileFormat fmt;
     fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false},
@@ -563,8 +563,7 @@ void TestCaptureImport::unknownFormatConvertedByTshark()
                                     "C:/Program Files/Wireshark");
     if (tshark.isEmpty())
         QSKIP("tshark not found");
-    OstProtoLib::setExternalApplicationPaths(tshark, QString(), QString(),
-                                             QString());
+    OstProtoLib::setExternalApplicationPaths(tshark, QString());
 
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());

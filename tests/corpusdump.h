@@ -85,7 +85,6 @@ inline QString errorKind(const QString &error)
         {"Out of memory", "out-of-memory"},
         {"gzip", "tool-missing"},
         {"tshark", "tool-missing"},
-        {"awk", "tool-missing"},
         {"Unable to convert", "tool-missing"},
     };
     for (const Kind &k : kinds) {

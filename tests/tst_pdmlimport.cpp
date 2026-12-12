@@ -152,6 +152,10 @@ private slots:
     void tsharkWarningKeepsPdml();
     void truncatedCaptureKeepsPdmlPackets_data();
     void truncatedCaptureKeepsPdmlPackets();
+    void doDiffQuietWhenEqual_data();
+    void doDiffQuietWhenEqual();
+    void doDiffReportsChangedByte_data();
+    void doDiffReportsChangedByte();
 
 private:
     // A copy of a file of the corpus cut to its first `size` bytes
@@ -177,8 +181,7 @@ void TestPdmlImport::cleanup()
 {
     qunsetenv("FAKE_TSHARK_MODE");
     qunsetenv("FAKE_TSHARK_PDML");
-    OstProtoLib::setExternalApplicationPaths(tshark_, QString(), QString(),
-                                             QString());
+    OstProtoLib::setExternalApplicationPaths(tshark_, QString());
 }
 
 QString TestPdmlImport::truncatedCopy(const QString &name, qint64 size)
@@ -239,8 +242,7 @@ void TestPdmlImport::pdmlRustSourceMatchesLegacy()
 void TestPdmlImport::pdmlGzipMatchesPlain()
 {
     OstProtoLib::setExternalApplicationPaths(QString(),
-                                             QStringLiteral("no-such-gzip"),
-                                             QString(), QString());
+                                             QStringLiteral("no-such-gzip"));
 
     OstProto::StreamConfigList plain;
     OstProto::StreamConfigList gzipped;
@@ -322,7 +324,7 @@ void TestPdmlImport::cancelStopsTshark()
 
     qputenv("FAKE_TSHARK_MODE", "sleep");
     OstProtoLib::setExternalApplicationPaths(QStringLiteral(FAKE_TSHARK),
-                                             QString(), QString(), QString());
+                                             QString());
 
     PcapFileFormat fmt;
     fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false},
@@ -352,7 +354,7 @@ void TestPdmlImport::tsharkFailureIsReported()
 
     qputenv("FAKE_TSHARK_MODE", "fail");
     OstProtoLib::setExternalApplicationPaths(QStringLiteral(FAKE_TSHARK),
-                                             QString(), QString(), QString());
+                                             QString());
 
     PcapFileFormat fmt;
     fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false},
@@ -382,7 +384,7 @@ void TestPdmlImport::tsharkWarningKeepsPdml()
     qputenv("FAKE_TSHARK_PDML",
             QFile::encodeName(corpusPath("pdml/pcap-le-usec.pcap.pdml")));
     OstProtoLib::setExternalApplicationPaths(QStringLiteral(FAKE_TSHARK),
-                                             QString(), QString(), QString());
+                                             QString());
 
     PcapFileFormat fmt;
     fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false},
@@ -431,6 +433,84 @@ void TestPdmlImport::truncatedCaptureKeepsPdmlPackets()
     qInfo().noquote() << "import error text [" + error + "]";
 
     QCOMPARE(streams.stream_size(), before);
+}
+
+void TestPdmlImport::doDiffQuietWhenEqual_data()
+{
+    cancelStopsTshark_data();
+}
+
+// The PDML import of a capture that tshark describes whole gives the bytes of
+// the capture back: the DoDiff step has nothing to say. tshark is the fake one
+// (the PDML of the corpus), so the test runs without the real tshark.
+void TestPdmlImport::doDiffQuietWhenEqual()
+{
+    QFETCH(bool, rust);
+
+    qputenv("FAKE_TSHARK_MODE", "partial");
+    qputenv("FAKE_TSHARK_PDML",
+            QFile::encodeName(corpusPath("pdml/pcap-le-usec.pcap.pdml")));
+    OstProtoLib::setExternalApplicationPaths(QStringLiteral(FAKE_TSHARK),
+                                             QString());
+
+    PcapFileFormat fmt;
+    fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", true},
+                          {"UseLegacyImporter", !rust}});
+    OstProto::StreamConfigList streams;
+    QString error;
+    QVERIFY2(fmt.open(corpusPath("pcap-le-usec.pcap"), streams, error),
+             qPrintable(error));
+
+    QCOMPARE(streams.stream_size(), 3);
+    QVERIFY2(!error.contains("There is a diff"), qPrintable(error));
+    QVERIFY2(!error.contains("could not be read again"), qPrintable(error));
+}
+
+void TestPdmlImport::doDiffReportsChangedByte_data()
+{
+    cancelStopsTshark_data();
+}
+
+// The PDML says what the capture said before the byte changed: the streams
+// come from the PDML, so they differ from the capture at that byte. Byte 8 of
+// packet 2 is inside its source MAC, a field the PDML describes (the packets
+// of the corpus are Ethernet and data only: they have no IPv4 TTL).
+void TestPdmlImport::doDiffReportsChangedByte()
+{
+    QFETCH(bool, rust);
+
+    QFile in(corpusPath("pcap-le-usec.pcap"));
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    QByteArray bytes = in.readAll();
+    // 24 (header) + 16 + 60 (packet 1) + 16 (header of packet 2) + 8
+    const int offset = 24 + 16 + 60 + 16 + 8;
+    bytes[offset] = char(bytes[offset] ^ 0x55);
+    const QString path = dir_.filePath(QStringLiteral("changed.pcap"));
+    QFile out(path);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    QCOMPARE(out.write(bytes), qint64(bytes.size()));
+    out.close();
+
+    qputenv("FAKE_TSHARK_MODE", "partial");
+    qputenv("FAKE_TSHARK_PDML",
+            QFile::encodeName(corpusPath("pdml/pcap-le-usec.pcap.pdml")));
+    OstProtoLib::setExternalApplicationPaths(QStringLiteral(FAKE_TSHARK),
+                                             QString());
+
+    PcapFileFormat fmt;
+    fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", true},
+                          {"UseLegacyImporter", !rust}});
+    OstProto::StreamConfigList streams;
+    QString error;
+    QVERIFY2(fmt.open(path, streams, error), qPrintable(error));
+
+    QCOMPARE(streams.stream_size(), 3);
+    QVERIFY2(error.contains("There is a diff"), qPrintable(error));
+    QVERIFY2(error.contains("packet 2: "), qPrintable(error));
+    QVERIFY2(error.contains("first difference at offset 8"),
+             qPrintable(error));
+    QVERIFY2(!error.contains("packet 1: ") && !error.contains("packet 3: "),
+             qPrintable(error));
 }
 
 QTEST_GUILESS_MAIN(TestPdmlImport)
