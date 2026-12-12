@@ -62,7 +62,7 @@ Import runImport(const QString &path, bool rust)
     Import r;
     PcapFileFormat fmt;
     fmt.setImportOptions(
-        {{"ViaPdml", false}, {"DoDiff", false}, {"RustPreview", rust}});
+        {{"ViaPdml", false}, {"DoDiff", false}, {"UseLegacyImporter", !rust}});
     r.ok = fmt.open(path, r.streams, r.error);
     return r;
 }

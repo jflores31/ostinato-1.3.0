@@ -25,7 +25,7 @@ names its install folder (`C:\Program Files\Wireshark`): it is not a personal
 path.
 
 `pcap-le-usec.pcap.txt` is the `dumpImport()` of the current PDML path
-(`PcapFileFormat::open()` with `ViaPdml` and without `DoDiff`) for
+(`PcapFileFormat::open()` with `ViaPdml`, `UseLegacyImporter` and without `DoDiff`) for
 `pcap-le-usec.pcap`, written before the PDML reader got its `PacketSource`
 (`OST_CORPUS_WRITE_REFERENCES=1`, `legacyPdmlMatchesReference` of
 `tst_pdmlimport`, with the tshark above). Both PDML paths must keep giving it.

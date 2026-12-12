@@ -50,6 +50,9 @@ QString openErrorText(const QString &fileName, const Info &info,
 {
     switch (error.code) {
     case ErrorCode::Io:
+        // the adapter refuses a file name that is not UTF-16 (its message)
+        if (error.message.contains(QLatin1String("cannot be converted to UTF-8")))
+            return QStringLiteral("%1: %2").arg(fileName, error.message);
         return tr("Unable to open file: %1").arg(fileName);
     case ErrorCode::NoMagic:
         return tr("Unable to read magic from %1").arg(fileName);
@@ -85,8 +88,10 @@ PacketChecker::PacketChecker(Format format, const QString &shortName)
 
 QString PacketChecker::addInterfaces(const QList<Interface> &interfaces)
 {
-    for (const Interface &i : interfaces)
+    for (const Interface &i : interfaces) {
         linkTypes_.insert(interfaceKey(i.section, i.id), i.linkType);
+        fcsLens_.insert(interfaceKey(i.section, i.id), i.fcsLen);
+    }
 
     if (format_ == Format::Pcap && !pcapChecked_ && !interfaces.isEmpty()) {
         pcapChecked_ = true;
@@ -116,6 +121,11 @@ QString PacketChecker::checkPacket(const PacketMeta &p, qsizetype dataSize) cons
     if (quint64(p.dataOffset) + p.capturedLen > quint64(dataSize))
         return tr("%1: internal error in the capture data").arg(shortName_);
     return QString();
+}
+
+int PacketChecker::fcsLen(const PacketMeta &p) const
+{
+    return fcsLens_.value(interfaceKey(p.section, p.interfaceId), -1);
 }
 
 bool importCapture(const QString &fileName, const OpenOptions &options,
@@ -163,14 +173,16 @@ bool importCapture(const QString &fileName, const OpenOptions &options,
 
             proto->mutable_protocol_id()->set_id(
                 OstProto::Protocol::kHexDumpFieldNumber);
+            const quint32 contentLen = importedContentLen(
+                p.capturedLen, p.originalLen, checker.fcsLen(p));
             hexDump->set_content(batch.data.constData() + p.dataOffset,
-                                 p.capturedLen);
+                                 contentLen);
             hexDump->set_pad_until_end(false);
 
             stream->mutable_stream_id()->set_id(streamId++);
             stream->mutable_core()->set_is_enabled(true);
             stream->mutable_core()->set_frame_len(
-                importedFrameLen(p.capturedLen));
+                importedFrameLen(contentLen));
             stream->mutable_control()->set_num_packets(1);
 
             if (prevPacket) {

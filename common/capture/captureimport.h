@@ -59,16 +59,21 @@ public:
     // of its interface (PCAPNG) and that its bytes are inside the data (the
     // reader is fuzzed, but this code does not trust it)
     QString checkPacket(const PacketMeta &packet, qsizetype dataSize) const;
+    // The FCS length the capture declares for the interface of a packet, -1 if
+    // it declares none or the interface is not known
+    int fcsLen(const PacketMeta &packet) const;
 
 private:
     Format format_ = Format::Unknown;
     QString shortName_;
     QHash<quint64, quint32> linkTypes_; // (section, id) -> link type
+    QHash<quint64, int> fcsLens_;       // (section, id) -> FCS length
     bool pcapChecked_ = false;
 };
 
 // Reads fileName with RustCaptureReader into one HexDump stream per packet,
-// with the rules of the direct path of PcapFileFormat::open(). False, with the
+// with the rules of the direct path of PcapFileFormat::open() (the FCS the
+// capture declares is not imported twice: capturetiming.h). False, with the
 // reason in error, on failure. *stop is read after every packet: when set, the
 // import ends and returns true with the streams built so far. progress(percent)
 // is called once per batch that brought packets, after converting it.

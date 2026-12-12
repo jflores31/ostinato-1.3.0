@@ -1,4 +1,4 @@
-# Captures where the Rust importer (Preview, tests/corpus/rust) and the current
+# Captures where the Rust importer (tests/corpus/rust) and the previous
 # importer (tests/corpus/legacy) give a different result, and why.
 # tst_capturecorpus (referencesAgree) fails for a capture that differs and is
 # not listed, and for a listed one that no longer differs.
@@ -11,6 +11,7 @@
 # E4  PCAPNG with several link types
 # E5  gzip: the current importer runs an external gzip and does not look at how it ended
 # E6  error text of a different category
+# E7  the FCS the capture declares: Rust does not import it twice (direct path)
 #
 # Each reason was checked against the .expect of the capture, the truth the
 # generator writes (tools/capture-corpus/make_corpus.py).
@@ -24,3 +25,4 @@ pcapng-unknown-interface.pcapng E2 A packet names an interface that was never de
 pcapng-unknown-blocks.pcapng E2 A statistics block and two blocks of unknown type sit between the 2 packets and the file ends cleanly (.expect); the current importer, through tshark, reads only the first packet (1 stream), Rust reads the 2 of the file
 pcapng-linktype-105-unused.pcapng E4 Interface 1 has link type 105 but no packet uses it (.expect: 3 packets, all on interface 0); the current importer fails with "is too short", Rust reads the 3 streams
 pcapng-linktype-105-used.pcapng E4 Packet 2 is on the link type 105 interface (.expect); the current importer fails with "is too short", Rust fails naming the link type
+pcapng-fcslen.pcapng E7 the declared FCS is not imported twice (Rust direct path)

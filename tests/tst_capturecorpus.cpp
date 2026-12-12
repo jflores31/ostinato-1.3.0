@@ -88,7 +88,7 @@ void checkReference(const QString &subdir, const QString &name,
     QCOMPARE(actual, reference);
 }
 
-// The captures of expected-differences.txt: name -> category (E1..E6)
+// The captures of expected-differences.txt: name -> category (E1..E7)
 struct ExpectedDifferences
 {
     QHash<QString, QString> category;
@@ -101,7 +101,7 @@ ExpectedDifferences readExpectedDifferences()
     const QStringList lines =
         readText(corpusPath("expected-differences.txt")).split('\n');
     static const QRegularExpression format(
-        QStringLiteral("^(\\S+) (E[1-6]) (\\S.*)$"));
+        QStringLiteral("^(\\S+) (E[1-7]) (\\S.*)$"));
     for (const QString &raw : lines) {
         const QString line = raw.trimmed();
         if (line.isEmpty() || line.startsWith('#'))
@@ -212,12 +212,16 @@ void TestCaptureCorpus::legacyMatchesReference()
         QSKIP("gzip not found");
 
     PcapFileFormat fmt;
-    fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false}});
+    fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false},
+                          {"UseLegacyImporter", true}});
     OstProto::StreamConfigList streams;
     QString error;
     const bool ok = fmt.open(corpusPath(name), streams, error);
+    // A tshark that ends with an error after writing the PCAP now leaves a
+    // warning (OST-112); the references were made when 1.3.0 said nothing
     const QString actual =
-        QStringLiteral("tools %1\n").arg(tools) + dumpImport(ok, error, streams);
+        QStringLiteral("tools %1\n").arg(tools)
+        + dumpImport(ok, ok ? QString() : error, streams);
 
     checkReference(QStringLiteral("legacy"), name, actual);
 }
@@ -233,15 +237,15 @@ void TestCaptureCorpus::rustMatchesReference_data()
         QTest::newRow("no captures") << QString();
 }
 
-// The Rust importer (Preview) needs no external tool, so no row is skipped
+// The Rust importer needs no external tool for a capture it reads, so no row
+// is skipped
 void TestCaptureCorpus::rustMatchesReference()
 {
     QFETCH(QString, name);
     QVERIFY2(!name.isEmpty(), "there are no captures in the corpus");
 
     PcapFileFormat fmt;
-    fmt.setImportOptions(
-        {{"ViaPdml", false}, {"DoDiff", false}, {"RustPreview", true}});
+    fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false}});
     OstProto::StreamConfigList streams;
     QString error;
     const bool ok = fmt.open(corpusPath(name), streams, error);
@@ -271,9 +275,9 @@ void TestCaptureCorpus::pdmlRustMatchesLegacy_data()
 }
 
 // With Intelligent Import, the Rust reader only gives the bytes of the packets
-// to the PDML reader (RustPreview), and the result is the one of the current
-// importer. dumpImport() hashes the first protocol of a stream, which for a
-// PDML stream is not a hex dump: the streams are compared as well.
+// to the PDML reader, and the result is the one of the previous importer.
+// dumpImport() hashes the first protocol of a stream, which for a PDML stream
+// is not a hex dump: the streams are compared as well.
 void TestCaptureCorpus::pdmlRustMatchesLegacy()
 {
     QFETCH(QString, name);
@@ -287,7 +291,7 @@ void TestCaptureCorpus::pdmlRustMatchesLegacy()
     for (int i = 0; i < 2; i++) {
         PcapFileFormat fmt;
         fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false},
-                              {"RustPreview", i == 1}});
+                              {"UseLegacyImporter", i == 0}});
         OstProto::StreamConfigList streams;
         QString error;
         const bool ok = fmt.open(corpusPath(name), streams, error);
@@ -308,7 +312,7 @@ void TestCaptureCorpus::pdmlRustMatchesLegacy()
     QCOMPARE(dumps[1], dumps[0]);
     QCOMPARE(count[1], count[0]);
     QVERIFY2(bytes[1] == bytes[0],
-             "the streams differ between RustPreview off and on");
+             "the streams differ between the previous importer and Rust");
 }
 
 void TestCaptureCorpus::referencesAgree_data()

@@ -168,7 +168,14 @@ bool RustCaptureReader::open(const QString &fileName, const OpenOptions &options
             return false;
         }
 
-        // rust::Str throws std::invalid_argument if it is not valid UTF-8
+        // rust::Str throws std::invalid_argument if it is not valid UTF-8, and
+        // toUtf8() would change a lone surrogate to U+FFFD: another file
+        if (!QStringView(fileName).isValidUtf16()) {
+            error.code = ErrorCode::Io;
+            error.message = QStringLiteral(
+                "The file name has a character that cannot be converted to UTF-8");
+            return false;
+        }
         const QByteArray path = fileName.toUtf8();
         const ffi::OpenOptions bridgeOptions{options.maxPacketBytes,
                                              options.maxDecompressedBytes};

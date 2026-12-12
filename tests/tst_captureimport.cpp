@@ -21,11 +21,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // run from PcapFileFormat. Fixtures are generated here or taken from the corpus.
 #include "capture/captureimport.h"
 #include "capture/capturetiming.h"
+#include "capture/packetsource.h"
 #include "capture/streamlistdiff.h"
+#include "corpusdump.h"
 #include "hexdump.pb.h"
 #include "ostprotolib.h"
 #include "pcapfileformat.h"
 #include "protocolmanager.h"
+
+#include <google/protobuf/text_format.h>
 
 #include <QDir>
 #include <QTemporaryDir>
@@ -95,7 +99,9 @@ private slots:
 
     void rateFollowsLegacyRule_data();
     void rateFollowsLegacyRule();
-    void frameLenAddsFcs();
+    void frameLenFollowsDeclaredFcs_data();
+    void frameLenFollowsDeclaredFcs();
+    void declaredFcsIsNotImportedTwice();
 
     void lastStreamKeepsPreviousRate();
     void singlePacketHasNoRate();
@@ -115,6 +121,11 @@ private slots:
     void compareWithLegacyIsQuietWhenEqual();
     void compareWithLegacyReportsLegacyFailure();
     void pdmlWithRustFallsBackWithoutTshark();
+
+    void unknownFormatWithoutTsharkSaysWhy();
+    void previousImporterWithoutTsharkCannotConvert();
+    void unknownFormatConvertedByTshark();
+    void unpairedSurrogatePathIsReported();
 
 private:
     QString writeFile(const QString &name, const QByteArray &bytes);
@@ -198,11 +209,62 @@ void TestCaptureImport::rateFollowsLegacyRule()
         QCOMPARE(*got, rate);
 }
 
-void TestCaptureImport::frameLenAddsFcs()
+void TestCaptureImport::frameLenFollowsDeclaredFcs_data()
 {
-    QCOMPARE(importedFrameLen(0), 4u);
-    QCOMPARE(importedFrameLen(60), 64u);
-    QCOMPARE(importedFrameLen(262144), 262148u);
+    QTest::addColumn<quint32>("capLen");
+    QTest::addColumn<quint32>("origLen");
+    QTest::addColumn<int>("fcsLen");
+    QTest::addColumn<quint32>("content");
+    QTest::addColumn<quint32>("frameLen");
+
+    QTest::newRow("undeclared") << 60u << 60u << -1 << 60u << 64u;
+    QTest::newRow("fcs-0") << 60u << 60u << 0 << 60u << 64u;
+    QTest::newRow("fcs-4") << 64u << 64u << 4 << 60u << 64u;
+    // not the whole frame: the FCS is not in the captured bytes
+    QTest::newRow("fcs-4-cut") << 60u << 64u << 4 << 60u << 64u;
+    QTest::newRow("too-short") << 3u << 3u << 4 << 3u << 7u;
+    // only the Ethernet FCS, 4 bytes: a writer that declares bits is ignored
+    QTest::newRow("fcs-32") << 64u << 64u << 32 << 64u << 68u;
+    QTest::newRow("max") << 262144u << 262144u << -1 << 262144u << 262148u;
+}
+
+void TestCaptureImport::frameLenFollowsDeclaredFcs()
+{
+    QFETCH(quint32, capLen);
+    QFETCH(quint32, origLen);
+    QFETCH(int, fcsLen);
+    QFETCH(quint32, content);
+    QFETCH(quint32, frameLen);
+
+    const quint32 got = importedContentLen(capLen, origLen, fcsLen);
+    QCOMPARE(got, content);
+    QCOMPARE(importedFrameLen(got), frameLen);
+}
+
+// pcapng-fcslen.pcapng declares if_fcslen=4: the frame length is what the
+// capture says (64 and 74), once, and the content leaves the FCS out
+void TestCaptureImport::declaredFcsIsNotImportedTwice()
+{
+    const QString path = corpusPath("pcapng-fcslen.pcapng");
+    OstProto::StreamConfigList streams;
+    QString error;
+    QVERIFY2(import(path, streams, error), qPrintable(error));
+    QCOMPARE(streams.stream_size(), 2);
+
+    RustPacketSource packets;
+    QVERIFY2(packets.open(path, OpenOptions(), error), qPrintable(error));
+    for (int i = 0; i < 2; i++) {
+        QByteArray all;
+        QVERIFY(packets.next(all));
+        const std::string &c = streams.stream(i)
+                                   .protocol(0)
+                                   .GetExtension(OstProto::hexDump)
+                                   .content();
+        QCOMPARE(qsizetype(c.size()), all.size() - 4);
+        QCOMPARE(QByteArray(c.data(), qsizetype(c.size())),
+                 all.left(all.size() - 4));
+        QCOMPARE(streams.stream(i).core().frame_len(), quint32(all.size()));
+    }
 }
 
 void TestCaptureImport::lastStreamKeepsPreviousRate()
@@ -332,7 +394,8 @@ void TestCaptureImport::errorTextsFollowLegacy()
 
     if (exact) {
         PcapFileFormat fmt;
-        fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false}});
+        fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false},
+                              {"UseLegacyImporter", true}});
         OstProto::StreamConfigList legacyStreams;
         QString legacyError;
         QVERIFY(!fmt.open(path, legacyStreams, legacyError));
@@ -415,7 +478,7 @@ void TestCaptureImport::compareWithLegacyIsQuietWhenEqual()
 {
     PcapFileFormat fmt;
     fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false},
-                          {"RustPreview", true}, {"CompareWithLegacy", true}});
+                          {"CompareWithLegacy", true}});
     OstProto::StreamConfigList streams;
     QString error;
     QVERIFY2(fmt.open(corpusPath("pcap-le-usec.pcap"), streams, error),
@@ -429,17 +492,17 @@ void TestCaptureImport::compareWithLegacyReportsLegacyFailure()
     // no tshark path: the current importer cannot read PCAPNG
     PcapFileFormat fmt;
     fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false},
-                          {"RustPreview", true}, {"CompareWithLegacy", true}});
+                          {"CompareWithLegacy", true}});
     OstProto::StreamConfigList streams;
     QString error;
     QVERIFY2(fmt.open(corpusPath("pcapng-le-single.pcapng"), streams, error),
              qPrintable(error));
     QCOMPARE(streams.stream_size(), 3);
-    QVERIFY2(error.contains("The current importer could not read this file"),
+    QVERIFY2(error.contains("The previous importer could not read this file"),
              qPrintable(error));
 }
 
-// With the PDML import and the Preview, a tshark that does not start leaves
+// With the PDML import, a tshark that does not start leaves
 // the Rust direct path to import the capture
 void TestCaptureImport::pdmlWithRustFallsBackWithoutTshark()
 {
@@ -448,14 +511,94 @@ void TestCaptureImport::pdmlWithRustFallsBackWithoutTshark()
                                              QString(), QString(), QString());
 
     PcapFileFormat fmt;
-    fmt.setImportOptions(
-        {{"ViaPdml", true}, {"RustPreview", true}, {"DoDiff", false}});
+    fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false}});
     OstProto::StreamConfigList streams;
     QString error;
     QVERIFY2(fmt.open(corpusPath("pcap-le-usec.pcap"), streams, error),
              qPrintable(error));
     QCOMPARE(streams.stream_size(), 3);
     QVERIFY2(error.contains("Unable to start tshark"), qPrintable(error));
+}
+
+// A format Rust does not read goes through tshark: without it the error says
+// both things, on the direct path and on the PDML one
+void TestCaptureImport::unknownFormatWithoutTsharkSaysWhy()
+{
+    OstProtoLib::setExternalApplicationPaths(QStringLiteral("no-such-tshark"),
+                                             QString(), QString(), QString());
+
+    for (const bool viaPdml : {false, true}) {
+        PcapFileFormat fmt;
+        fmt.setImportOptions({{"ViaPdml", viaPdml}, {"DoDiff", false}});
+        OstProto::StreamConfigList streams;
+        QString error;
+        QVERIFY(!fmt.open(corpusPath("pcapng-not-a-capture.pcapng"), streams,
+                          error));
+        QVERIFY2(error.contains("not a valid PCAP or PCAPNG"),
+                 qPrintable(error));
+        QVERIFY2(error.contains("Unable to start tshark"), qPrintable(error));
+        QCOMPARE(streams.stream_size(), 0);
+    }
+}
+
+// The previous importer keeps the text of 1.3.0 when tshark cannot start (one
+// that ran and failed leaves an empty file, which reads as "is too short")
+void TestCaptureImport::previousImporterWithoutTsharkCannotConvert()
+{
+    OstProtoLib::setExternalApplicationPaths(QStringLiteral("no-such-tshark"),
+                                             QString(), QString(), QString());
+
+    PcapFileFormat fmt;
+    fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false},
+                          {"UseLegacyImporter", true}});
+    OstProto::StreamConfigList streams;
+    QString error;
+    QVERIFY(!fmt.open(corpusPath("pcapng-le-single.pcapng"), streams, error));
+    QVERIFY2(error.contains("Unable to convert"), qPrintable(error));
+}
+
+void TestCaptureImport::unknownFormatConvertedByTshark()
+{
+    const QString tshark = findTool("OST_TEST_TSHARK", "tshark",
+                                    "C:/Program Files/Wireshark");
+    if (tshark.isEmpty())
+        QSKIP("tshark not found");
+    OstProtoLib::setExternalApplicationPaths(tshark, QString(), QString(),
+                                             QString());
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString snoop = tmp.filePath("x.snoop");
+    QProcess make;
+    make.start(tshark, {"-r", corpusPath("pcap-le-usec.pcap"), "-F", "snoop",
+                        "-w", snoop});
+    QVERIFY(make.waitForFinished(60000));
+    QCOMPARE(make.exitCode(), 0);
+
+    const auto text = [](const QString &path) {
+        PcapFileFormat fmt;
+        fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false}});
+        OstProto::StreamConfigList streams;
+        QString error;
+        if (!fmt.open(path, streams, error))
+            return QStringLiteral("failed: ") + error;
+        std::string out;
+        google::protobuf::TextFormat::PrintToString(streams, &out);
+        return QStringLiteral("%1 streams\n").arg(streams.stream_size())
+               + QString::fromStdString(out);
+    };
+    const QString converted = text(snoop);
+    QVERIFY2(converted.startsWith("3 streams"), qPrintable(converted));
+    QCOMPARE(converted, text(corpusPath("pcap-le-usec.pcap")));
+}
+
+void TestCaptureImport::unpairedSurrogatePathIsReported()
+{
+    OstProto::StreamConfigList streams;
+    QString error;
+    const QString path = dir_.filePath(QStringLiteral("bad") + QChar(0xD800));
+    QVERIFY(!import(path, streams, error));
+    QVERIFY2(error.contains("cannot be converted to UTF-8"), qPrintable(error));
 }
 
 QTEST_GUILESS_MAIN(TestCaptureImport)

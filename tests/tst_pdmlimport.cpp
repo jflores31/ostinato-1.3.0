@@ -203,7 +203,8 @@ void TestPdmlImport::legacyPdmlMatchesReference()
         QSKIP("tshark not found");
 
     PcapFileFormat fmt;
-    fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false}});
+    fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false},
+                          {"UseLegacyImporter", true}});
     OstProto::StreamConfigList streams;
     QString error;
     const bool ok = fmt.open(corpusPath("pcap-le-usec.pcap"), streams, error);
@@ -325,7 +326,7 @@ void TestPdmlImport::cancelStopsTshark()
 
     PcapFileFormat fmt;
     fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false},
-                          {"RustPreview", rust}});
+                          {"UseLegacyImporter", !rust}});
     OstProto::StreamConfigList streams;
     QString error;
     fmt.openAsync(corpusPath("pcap-le-usec.pcap"), streams, error);
@@ -355,7 +356,7 @@ void TestPdmlImport::tsharkFailureIsReported()
 
     PcapFileFormat fmt;
     fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false},
-                          {"RustPreview", rust}});
+                          {"UseLegacyImporter", !rust}});
     OstProto::StreamConfigList streams;
     QString error;
     QVERIFY2(fmt.open(corpusPath("pcap-le-usec.pcap"), streams, error),
@@ -385,7 +386,7 @@ void TestPdmlImport::tsharkWarningKeepsPdml()
 
     PcapFileFormat fmt;
     fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false},
-                          {"RustPreview", rust}});
+                          {"UseLegacyImporter", !rust}});
     OstProto::StreamConfigList streams;
     QString error;
     QVERIFY2(fmt.open(corpusPath("pcap-le-usec.pcap"), streams, error),
@@ -421,7 +422,7 @@ void TestPdmlImport::truncatedCaptureKeepsPdmlPackets()
 
     PcapFileFormat fmt;
     fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false},
-                          {"RustPreview", rust}});
+                          {"UseLegacyImporter", !rust}});
     OstProto::StreamConfigList streams;
     QString error;
     QVERIFY2(fmt.open(corpusPath("pcap-trunc-packet-data.pcap"), streams,

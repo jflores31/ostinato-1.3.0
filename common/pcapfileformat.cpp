@@ -82,22 +82,23 @@ PcapImportOptionsDialog::PcapImportOptionsDialog(QVariantMap *options)
                         options_->value("RecalculateCksums", QVariant(true))
                                     .toBool());
     doDiff->setChecked(options_->value("DoDiff").toBool());
-    rustPreview->setChecked(options_->value("RustPreview").toBool());
+    useLegacyImporter->setChecked(options_->value("UseLegacyImporter").toBool());
     compareWithLegacy->setChecked(options_->value("CompareWithLegacy").toBool());
 
-    // With the PDML import the Rust Preview only reads the bytes (tshark
-    // dissects), so the two go together; the comparison with the current
-    // importer is for the direct path, which needs the Preview and no PDML.
+    // With the PDML import tshark dissects and Rust only reads the bytes; the
+    // comparison with the previous importer is for the direct Rust path: no
+    // PDML and not the previous importer itself.
     // The class has no Q_OBJECT, hence lambdas instead of slots
-    const auto updateRustStates = [this]() {
-        const bool direct = rustPreview->isChecked() && !viaPdml->isChecked();
+    const auto updateCompareState = [this]() {
+        const bool direct =
+            !viaPdml->isChecked() && !useLegacyImporter->isChecked();
         if (!direct)
             compareWithLegacy->setChecked(false);
         compareWithLegacy->setEnabled(direct);
     };
-    connect(viaPdml, &QCheckBox::toggled, this, updateRustStates);
-    connect(rustPreview, &QCheckBox::toggled, this, updateRustStates);
-    updateRustStates();
+    connect(viaPdml, &QCheckBox::toggled, this, updateCompareState);
+    connect(useLegacyImporter, &QCheckBox::toggled, this, updateCompareState);
+    updateCompareState();
 
     connect(buttonBox, SIGNAL(accepted()), this, SLOT(accept()));
 }
@@ -111,7 +112,7 @@ void PcapImportOptionsDialog::accept()
     options_->insert("ViaPdml", viaPdml->isChecked());
     options_->insert("RecalculateCksums", recalculateCksums->isChecked());
     options_->insert("DoDiff", doDiff->isChecked());
-    options_->insert("RustPreview", rustPreview->isChecked());
+    options_->insert("UseLegacyImporter", useLegacyImporter->isChecked());
     options_->insert("CompareWithLegacy", compareWithLegacy->isChecked());
 
     QDialog::accept();
@@ -121,7 +122,7 @@ PcapFileFormat::PcapFileFormat()
 {
     importOptions_.insert("ViaPdml", true);
     importOptions_.insert("DoDiff", true);
-    importOptions_.insert("RustPreview", false);
+    importOptions_.insert("UseLegacyImporter", false);
     importOptions_.insert("CompareWithLegacy", false);
 }
 
@@ -134,17 +135,18 @@ void PcapFileFormat::setImportOptions(const QVariantMap &options)
     importOptions_ = options;
 }
 
-// The Preview import: PCAP, PCAPNG and gzip through the Rust reader, no tshark
-// or gzip. With CompareWithLegacy the file is read again with the current
+// The direct import: PCAP, PCAPNG and gzip through the Rust reader, no tshark
+// or gzip. With CompareWithLegacy the file is read again with the previous
 // importer and the streams that differ are reported in `error` (the import
 // itself stays a success, so the GUI shows it as a warning).
 bool PcapFileFormat::openWithRust(const QString &fileName,
-        OstProto::StreamConfigList &streams, QString &error)
+        const QString &bytesFile, OstProto::StreamConfigList &streams,
+        QString &error)
 {
-    emit status(tr("Reading packets (Rust Preview)..."));
+    emit status(tr("Reading packets..."));
     emit target(100);  // in percentage
 
-    if (!OstCapture::importCapture(fileName, OstCapture::OpenOptions(),
+    if (!OstCapture::importCapture(bytesFile, OstCapture::OpenOptions(),
                 streams, error, &stop_,
                 [this](int percent) { emit progress(percent); }))
         return false;
@@ -152,23 +154,23 @@ bool PcapFileFormat::openWithRust(const QString &fileName,
     if (stop_ || !importOptions_.value("CompareWithLegacy").toBool())
         return true;
 
-    emit status(tr("Comparing with the current importer..."));
+    emit status(tr("Comparing with the previous importer..."));
 
     // Only its open() is called, on this thread: the QThread is never started
     PcapFileFormat legacy;
     legacy.setImportOptions({{"ViaPdml", false}, {"DoDiff", false},
-                             {"RustPreview", false}});
+                             {"UseLegacyImporter", true}});
     OstProto::StreamConfigList legacyStreams;
     QString legacyError;
     if (!legacy.open(fileName, legacyStreams, legacyError)) {
-        error.append(tr("<p>The current importer could not read this file: "
+        error.append(tr("<p>The previous importer could not read this file: "
                         "%1</p>").arg(legacyError.toHtmlEscaped()));
         return true;
     }
 
     const StreamListDiff diff = compareStreamLists(streams, legacyStreams);
     if (diff.differing > 0)
-        error.append(tr("<p>The Rust importer (Preview) and the current "
+        error.append(tr("<p>The Rust importer and the previous "
                         "importer differ in %1 of %2 streams.</p>")
                          .arg(diff.differing).arg(diff.compared)
                      + "\n\n\n\n" + diff.details);
@@ -184,6 +186,14 @@ QStringList pdmlArguments(const QString &fileName)
         << QString("-r%1").arg(fileName)
         << "-otcp.desegment_tcp_streams:FALSE"
         << "-Tpdml";
+}
+
+// The error of runTshark() when tshark cannot start; the previous importer
+// compares with it, so both use this one text
+QString tsharkNotStartedText()
+{
+    return PcapFileFormat::tr(
+        "Unable to start tshark. Check path in preferences.");
 }
 
 } // namespace
@@ -205,7 +215,7 @@ bool PcapFileFormat::runTshark(const QStringList &args,
     tshark.start(OstProtoLib::tsharkPath(), args);
     if (!tshark.waitForStarted(-1))
     {
-        error = tr("Unable to start tshark. Check path in preferences.");
+        error = tsharkNotStartedText();
         return false;
     }
 
@@ -227,7 +237,10 @@ bool PcapFileFormat::runTshark(const QStringList &args,
         error = tr("tshark exited with code %1: %2")
                 .arg(tshark.exitCode())
                 .arg(text.trimmed().split('\n').mid(0, 20).join('\n'));
-        return QFileInfo(outputFile).size() > 0;
+        // not QFileInfo: on Windows the size of a file another handle has
+        // open (the caller's QTemporaryFile) is stale until it is closed
+        QFile written(outputFile);
+        return written.open(QIODevice::ReadOnly) && written.size() > 0;
     }
 
     return true;
@@ -418,20 +431,21 @@ bool PcapFileFormat::diffWithOriginal(const QString &fileName,
 }
 
 // The PDML import with the Rust reader: tshark dissects the original file and
-// the Rust reader gives the bytes of its packets (gzip and PCAPNG included, no
-// conversion). If tshark fails the import goes on with the Rust direct path.
+// the Rust reader gives the bytes of its packets (gzip and PCAPNG included).
+// If tshark fails the import goes on with the Rust direct path.
 bool PcapFileFormat::openPdmlWithRust(const QString &fileName,
-        OstProto::StreamConfigList &streams, QString &error)
+        const QString &bytesFile, OstProto::StreamConfigList &streams,
+        QString &error)
 {
     OstCapture::RustPacketSource packets;
-    if (!packets.open(fileName, OstCapture::OpenOptions(), error))
+    if (!packets.open(bytesFile, OstCapture::OpenOptions(), error))
         return false;
 
     QTemporaryFile pdmlFile;
     if (!pdmlFile.open())
     {
         error.append("Unable to open temporary file to create PDML\n");
-        return openWithRust(fileName, streams, error);
+        return openWithRust(fileName, bytesFile, streams, error);
     }
 
     emit status("Generating PDML...");
@@ -443,7 +457,7 @@ bool PcapFileFormat::openPdmlWithRust(const QString &fileName,
         if (stop_)
             return true;
         error.append(tsharkError + "\n");
-        return openWithRust(fileName, streams, error);
+        return openWithRust(fileName, bytesFile, streams, error);
     }
     if (!tsharkError.isEmpty())
         error.append(tsharkError + "\n");
@@ -473,13 +487,61 @@ bool PcapFileFormat::openPdmlWithRust(const QString &fileName,
     return true;
 }
 
+// The default import. A capture the Rust reader does not know (snoop, other
+// PCAPNG-like formats...) is converted to PCAP by tshark first, and the Rust
+// reader reads the conversion.
+bool PcapFileFormat::openRust(const QString &fileName,
+        OstProto::StreamConfigList &streams, QString &error)
+{
+    QTemporaryFile converted;
+    QString bytesFile = fileName;
+
+    OstCapture::Error probeError;
+    if (!RustCaptureReader().open(fileName,
+                OstCapture::OpenOptions(), probeError)
+            && probeError.code == OstCapture::ErrorCode::NotACapture)
+    {
+        QString convertError;
+        if (!converted.open())
+        {
+            error = tr("Unable to open temporary file to convert to PCAP");
+            return false;
+        }
+        if (!convertToStandardPcap(fileName, converted.fileName(),
+                    convertError))
+        {
+            if (stop_)
+                return true;
+            error = tr("%1 is not a valid PCAP or PCAPNG file, and tshark "
+                       "could not convert it: %2")
+                        .arg(fileName, convertError.trimmed());
+            return false;
+        }
+        if (!convertError.isEmpty()) // tshark ended with an error but wrote
+            error.append(convertError + "\n");
+        converted.close();
+        bytesFile = converted.fileName();
+    }
+
+    const bool isOk = importOptions_.value("ViaPdml").toBool()
+        ? openPdmlWithRust(fileName, bytesFile, streams, error)
+        : openWithRust(fileName, bytesFile, streams, error);
+
+    // the texts of the Rust reader name the file it read: show the user's
+    if (bytesFile != fileName)
+    {
+        error.replace(bytesFile, fileName);
+        error.replace(QFileInfo(bytesFile).fileName(),
+                      QFileInfo(fileName).fileName());
+    }
+    return isOk;
+}
+
 bool PcapFileFormat::open(const QString fileName,
             OstProto::StreamConfigList &streams, QString &error)
 {
-    if (importOptions_.value("RustPreview").toBool())
-        return importOptions_.value("ViaPdml").toBool()
-            ? openPdmlWithRust(fileName, streams, error)
-            : openWithRust(fileName, streams, error);
+    if (!importOptions_.value("UseLegacyImporter").toBool())
+        return openRust(fileName, streams, error);
 
     bool isOk = false;
     QFile file(fileName);
@@ -593,7 +655,11 @@ _retry:
             }
             fd_.setDevice(0); // disconnect data stream from file
 
-            if (convertToStandardPcap(fileName, file2.fileName(), error))
+            // 1.3.0 did not look at how tshark ended: a tshark that ran and
+            // failed left an empty file, which reads as "is too short". Only
+            // one that cannot start is "Unable to convert"
+            if (convertToStandardPcap(fileName, file2.fileName(), error)
+                    || (!stop_ && error != tsharkNotStartedText()))
             {
                 fd_.setDevice(&file2);
                 tryConvert = false;
@@ -601,6 +667,8 @@ _retry:
             }
             else
             {
+                if (stop_)
+                    goto _user_cancel;
                 error = QString(tr("Unable to convert %1 to standard PCAP format"))
                     .arg(fileName);
                 goto _err_convert2pcap;
@@ -814,7 +882,9 @@ _exit:
 /*!
   Converts a non-PCAP capture file to standard PCAP file format using tshark
 
-  Returns true if conversion was successful, false otherwise.
+  Returns true if conversion was successful, false otherwise (also when
+  cancelled: error is then empty). A tshark that ends with an error after
+  writing the PCAP is a success with the warning in error (see runTshark()).
 */
 bool PcapFileFormat::convertToStandardPcap(
         QString fileName, QString outputFileName, QString &error)
@@ -823,25 +893,9 @@ bool PcapFileFormat::convertToStandardPcap(
     emit status("Unsupported format. Converting to standard PCAP format...");
     emit target(0);
 
-    QProcess tshark;
-    tshark.start(OstProtoLib::tsharkPath(),
-            QStringList()
-            << QString("-r%1").arg(fileName)
-            << "-Fnsecpcap"
-            << QString("-w%1").arg(outputFileName));
-    if (!tshark.waitForStarted(-1))
-    {
-        error.append(QString("Unable to start tshark. Check path in preferences.\n"));
-        return false;
-    }
-
-    if (!tshark.waitForFinished(-1))
-    {
-        error.append(QString("Error running tshark\n"));
-        return false;
-    }
-
-    return true;
+    // tshark writes the PCAP to its stdout, which runTshark() sends to the file
+    return runTshark({QString("-r%1").arg(fileName), "-Fnsecpcap", "-w", "-"},
+                     outputFileName, error);
 }
 
 /*!
