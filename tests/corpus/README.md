@@ -98,7 +98,8 @@ whole file at the first bad packet.
 
 The references were made on Windows with tshark 5.0.0 (Wireshark 5.0.0) and
 GNU gzip 1.15 from Git for Windows. The PCAPNG ones depend on that tshark
-version, since tshark converts them to PCAP first.
+version, since tshark converts them to PCAP first. TShark 4.2.2 from Ubuntu
+24.04 gives the same results; the `linux-release` CI job installs it.
 
 ## The Rust references and the expected differences
 

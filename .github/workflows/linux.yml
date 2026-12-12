@@ -52,6 +52,14 @@ jobs:
             libxkbcommon-dev libfontconfig1 libfreetype6 libdbus-1-3 \
             libglib2.0-0t64 p7zip-full
 
+      # The test rows that run tshark (PCAPNG through the previous importer,
+      # PDML import) are skipped without it; one job is enough to run them.
+      - name: Install tshark
+        if: matrix.preset == 'linux-release'
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y tshark
+          tshark --version | sed -n 1p
+
       # Corrosion builds rust/ at configure and build time. In the repository
       # root rustup reads rust-toolchain.toml.
       - name: Install Rust toolchain
