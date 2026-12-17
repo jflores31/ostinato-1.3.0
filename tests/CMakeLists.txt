@@ -356,6 +356,13 @@ ost_add_test(tst_pcapimportoptions
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto ostversion Qt6::Widgets)
 
+# Compatibility fixtures of 1.3.0 (tests/compat): the session, the streams file and the RPC frames read and written again byte for byte (F-17)
+ost_add_test(tst_compatfixtures
+    SOURCES linkstubs.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc
+    LIBS ostprotogui ostproto ostversion Qt6::Core)
+target_compile_definitions(tst_compatfixtures PRIVATE OST_COMPAT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/compat")
+
 # Not a test: a tshark that sleeps or fails, for tst_pdmlimport (FAKE_TSHARK_MODE)
 add_executable(faketshark faketshark.cpp)
 
