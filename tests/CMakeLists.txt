@@ -330,6 +330,24 @@ ost_add_test(tst_captureimport
     LIBS ostprotogui ostproto ostversion Qt6::Widgets)
 target_compile_definitions(tst_captureimport PRIVATE OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
 
+# "Do a diff after import": captured bytes against the frames of the imported streams (common/capture/framediff.*)
+ost_add_test(tst_framediff
+    SOURCES linkstubs.cpp
+    # pcapfileformat.h includes the uic header generated for libostprotogui
+    INCLUDES ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto ostversion Qt6::Widgets)
+target_compile_definitions(tst_framediff PRIVATE OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
+
+# Saving streams as PCAP or PCAPNG through the Rust writer: the bytes of the PCAP, the byte order, long frames, errors (common/pcapfileformat.cpp, common/capture/rustcapturewriter.*)
+ost_add_test(tst_pcapexport
+    SOURCES linkstubs.cpp
+    # pcapfileformat.h includes the uic header generated for libostprotogui
+    INCLUDES ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto ostversion Qt6::Widgets)
+target_compile_definitions(tst_pcapexport PRIVATE OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
+
 # PCAP import options dialog: the Rust Preview and comparison check boxes and their states (common/pcapfileformat.*, pcapfileimport.ui)
 ost_add_test(tst_pcapimportoptions
     SOURCES linkstubs.cpp
@@ -337,6 +355,21 @@ ost_add_test(tst_pcapimportoptions
     INCLUDES ${PROJECT_SOURCE_DIR}/common
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto ostversion Qt6::Widgets)
+
+# Not a test: a tshark that sleeps or fails, for tst_pdmlimport (FAKE_TSHARK_MODE)
+add_executable(faketshark faketshark.cpp)
+
+# The PDML import: PacketSource, the Rust path and runTshark() (common/pdmlreader.*, common/capture/packetsource.*, common/pcapfileformat.*)
+ost_add_test(tst_pdmlimport
+    SOURCES linkstubs.cpp
+    # pcapfileformat.h includes the uic header generated for libostprotogui
+    INCLUDES ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto ostversion Qt6::Widgets)
+target_compile_definitions(tst_pdmlimport PRIVATE
+    OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus"
+    FAKE_TSHARK="$<TARGET_FILE:faketshark>")
+add_dependencies(tst_pdmlimport faketshark)
 
 # Not a test: compares the two PCAP importers on capture files and measures their
 # time and peak memory (docs/next/IMPORT_COMPATIBILITY_REPORT.md). Build tree only.

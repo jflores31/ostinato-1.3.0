@@ -77,7 +77,7 @@ All are `QThread` subclasses **[observed]**:
 | Format | Code | Notes |
 |---|---|---|
 | `.ossn` session, `.ostm` streams (native, protobuf) | `common/ossnfileformat.cpp`, `common/ostmfileformat.cpp`, `common/nativefileformat.cpp` | magic at `common/nativefileformat.cpp:30`; metadata message in `common/fileformat.proto` |
-| PCAP import and export | `common/pcapfileformat.cpp` | default: direct reading of classic PCAP Ethernet; others through TShark (see F-01 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md)). Preview (option "Read with the Rust importer"): PCAP, PCAPNG and gzip through the Rust reader, no external process (`common/pcapfileformat.cpp:162-164`, `common/capture/captureimport.cpp`); formats in [CAPTURE_FORMAT_SUPPORT.md](CAPTURE_FORMAT_SUPPORT.md) |
+| PCAP import and export | `common/pcapfileformat.cpp` | default (OST-112): PCAP, PCAPNG and gzip through the Rust reader (`openRust()`, `common/pcapfileformat.cpp:485-529`, `common/capture/captureimport.cpp`); TShark dissects with "Intelligent Import" or converts a format the Rust reader does not know. The importer of 1.3.0 (classic PCAP, others through TShark: F-01 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md)) is behind "Use the previous importer"; formats in [CAPTURE_FORMAT_SUPPORT.md](CAPTURE_FORMAT_SUPPORT.md) |
 | PDML | `common/pdmlfileformat.cpp`, `common/pdmlreader.cpp` | produced by TShark |
 | Python export | `common/pythonfileformat.cpp` | |
 
@@ -106,6 +106,6 @@ OST-002 `6be5dab`, OST-003 `7d77fde`, OST-004 `474157d`, OST-005 `7ffd90f`, OST-
 
 The Plan Maestro describes a target with a Rust capture core, a C++ engine and sandboxed scripts (sections 10, 16.2 and 17.2). **[documented]**
 
-Of that target, the **Rust capture core exists, in Preview mode**: `rust/crates/ost-capture` reads PCAP, PCAPNG and gzip in bounded batches, `rust/crates/ost-ffi` is its CXX bridge (contract v1, [FFI_CONTRACT.md](FFI_CONTRACT.md)), and `common/capture/` is the C++ adapter and the importer that turns packets into streams. The GUI uses it only when the user ticks "Read with the Rust importer (Preview)" in the import options; the current importer stays the default until Phase 2b decides otherwise ([IMPORT_COMPATIBILITY_REPORT.md](IMPORT_COMPATIBILITY_REPORT.md)). **[observed]** `common/pcapfileformat.cpp:105`, `:162-164`.
+Of that target, the **Rust capture core exists and is the default import since OST-112**: `rust/crates/ost-capture` reads PCAP, PCAPNG and gzip in bounded batches, `rust/crates/ost-ffi` is its CXX bridge (contract v1, [FFI_CONTRACT.md](FFI_CONTRACT.md)), and `common/capture/` is the C++ adapter and the importer that turns packets into streams. The GUI uses it by default; the importer of 1.3.0 stays behind "Use the previous importer" until OST-115 ([IMPORT_COMPATIBILITY_REPORT.md](IMPORT_COMPATIBILITY_REPORT.md)). **[observed]** `common/pcapfileformat.cpp:532-536`.
 
 Still only a target: the C++ engine and the sandboxed scripts, and a Rust reader inside `drone`. Everything else in this document describes the code as it is.

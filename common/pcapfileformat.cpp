@@ -21,6 +21,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "capture/captureimport.h"
 #include "capture/capturetiming.h"
+#include "capture/framediff.h"
+#include "capture/packetsource.h"
+#include "capture/rustcapturewriter.h"
 #include "capture/streamlistdiff.h"
 #include "pdmlreader.h"
 #include "ostprotolib.h"
@@ -45,6 +48,27 @@ const quint32 kDltEthernet = 1;
 
 PcapFileFormat pcapFileFormat;
 
+// The packets of the PDML import of the current importer: the ones of the PCAP
+// file (PcapFileFormat has opened it, or its conversion). As ever, a packet
+// that cannot be read is not an error here: the PDML reader gets what is left
+// in the buffer.
+class LegacyPacketSource final : public OstCapture::PacketSource
+{
+public:
+    explicit LegacyPacketSource(PcapFileFormat *pcap) : pcap_(pcap) {}
+
+    bool next(QByteArray &data) override
+    {
+        PcapFileFormat::PcapPacketHeader hdr;
+        pcap_->readPacket(hdr, data);
+        return true;
+    }
+    QString error() const override { return QString(); }
+
+private:
+    PcapFileFormat *pcap_;
+};
+
 PcapImportOptionsDialog::PcapImportOptionsDialog(QVariantMap *options)
     : QDialog(NULL)
 {
@@ -60,25 +84,23 @@ PcapImportOptionsDialog::PcapImportOptionsDialog(QVariantMap *options)
                         options_->value("RecalculateCksums", QVariant(true))
                                     .toBool());
     doDiff->setChecked(options_->value("DoDiff").toBool());
-    rustPreview->setChecked(options_->value("RustPreview").toBool());
+    useLegacyImporter->setChecked(options_->value("UseLegacyImporter").toBool());
     compareWithLegacy->setChecked(options_->value("CompareWithLegacy").toBool());
 
-    // The Rust Preview replaces the direct path, so it excludes the PDML
-    // import; the comparison needs the Preview. The class has no Q_OBJECT,
-    // hence lambdas instead of slots
-    const auto updateRustStates = [this]() {
-        const bool pdml = viaPdml->isChecked();
-        if (pdml)
-            rustPreview->setChecked(false);
-        rustPreview->setEnabled(!pdml);
-        if (!rustPreview->isChecked())
+    // With the PDML import tshark dissects and Rust only reads the bytes; the
+    // comparison with the previous importer is for the direct Rust path: no
+    // PDML and not the previous importer itself.
+    // The class has no Q_OBJECT, hence lambdas instead of slots
+    const auto updateCompareState = [this]() {
+        const bool direct =
+            !viaPdml->isChecked() && !useLegacyImporter->isChecked();
+        if (!direct)
             compareWithLegacy->setChecked(false);
-        compareWithLegacy->setEnabled(rustPreview->isEnabled()
-                                      && rustPreview->isChecked());
+        compareWithLegacy->setEnabled(direct);
     };
-    connect(viaPdml, &QCheckBox::toggled, this, updateRustStates);
-    connect(rustPreview, &QCheckBox::toggled, this, updateRustStates);
-    updateRustStates();
+    connect(viaPdml, &QCheckBox::toggled, this, updateCompareState);
+    connect(useLegacyImporter, &QCheckBox::toggled, this, updateCompareState);
+    updateCompareState();
 
     connect(buttonBox, SIGNAL(accepted()), this, SLOT(accept()));
 }
@@ -92,7 +114,7 @@ void PcapImportOptionsDialog::accept()
     options_->insert("ViaPdml", viaPdml->isChecked());
     options_->insert("RecalculateCksums", recalculateCksums->isChecked());
     options_->insert("DoDiff", doDiff->isChecked());
-    options_->insert("RustPreview", rustPreview->isChecked());
+    options_->insert("UseLegacyImporter", useLegacyImporter->isChecked());
     options_->insert("CompareWithLegacy", compareWithLegacy->isChecked());
 
     QDialog::accept();
@@ -102,7 +124,7 @@ PcapFileFormat::PcapFileFormat()
 {
     importOptions_.insert("ViaPdml", true);
     importOptions_.insert("DoDiff", true);
-    importOptions_.insert("RustPreview", false);
+    importOptions_.insert("UseLegacyImporter", false);
     importOptions_.insert("CompareWithLegacy", false);
 }
 
@@ -115,17 +137,18 @@ void PcapFileFormat::setImportOptions(const QVariantMap &options)
     importOptions_ = options;
 }
 
-// The Preview import: PCAP, PCAPNG and gzip through the Rust reader, no tshark
-// or gzip. With CompareWithLegacy the file is read again with the current
+// The direct import: PCAP, PCAPNG and gzip through the Rust reader, no tshark
+// or gzip. With CompareWithLegacy the file is read again with the previous
 // importer and the streams that differ are reported in `error` (the import
 // itself stays a success, so the GUI shows it as a warning).
 bool PcapFileFormat::openWithRust(const QString &fileName,
-        OstProto::StreamConfigList &streams, QString &error)
+        const QString &bytesFile, OstProto::StreamConfigList &streams,
+        QString &error)
 {
-    emit status(tr("Reading packets (Rust Preview)..."));
+    emit status(tr("Reading packets..."));
     emit target(100);  // in percentage
 
-    if (!OstCapture::importCapture(fileName, OstCapture::OpenOptions(),
+    if (!OstCapture::importCapture(bytesFile, OstCapture::OpenOptions(),
                 streams, error, &stop_,
                 [this](int percent) { emit progress(percent); }))
         return false;
@@ -133,35 +156,247 @@ bool PcapFileFormat::openWithRust(const QString &fileName,
     if (stop_ || !importOptions_.value("CompareWithLegacy").toBool())
         return true;
 
-    emit status(tr("Comparing with the current importer..."));
+    emit status(tr("Comparing with the previous importer..."));
 
     // Only its open() is called, on this thread: the QThread is never started
     PcapFileFormat legacy;
     legacy.setImportOptions({{"ViaPdml", false}, {"DoDiff", false},
-                             {"RustPreview", false}});
+                             {"UseLegacyImporter", true}});
     OstProto::StreamConfigList legacyStreams;
     QString legacyError;
     if (!legacy.open(fileName, legacyStreams, legacyError)) {
-        error.append(tr("<p>The current importer could not read this file: "
+        error.append(tr("<p>The previous importer could not read this file: "
                         "%1</p>").arg(legacyError.toHtmlEscaped()));
         return true;
     }
 
     const StreamListDiff diff = compareStreamLists(streams, legacyStreams);
     if (diff.differing > 0)
-        error.append(tr("<p>The Rust importer (Preview) and the current "
+        error.append(tr("<p>The Rust importer and the previous "
                         "importer differ in %1 of %2 streams.</p>")
                          .arg(diff.differing).arg(diff.compared)
                      + "\n\n\n\n" + diff.details);
     return true;
 }
 
+namespace {
+
+// The arguments of tshark to make the PDML of a capture
+QStringList pdmlArguments(const QString &fileName)
+{
+    return QStringList()
+        << QString("-r%1").arg(fileName)
+        << "-otcp.desegment_tcp_streams:FALSE"
+        << "-Tpdml";
+}
+
+// The error of runTshark() when tshark cannot start; the previous importer
+// compares with it, so both use this one text
+QString tsharkNotStartedText()
+{
+    return PcapFileFormat::tr(
+        "Unable to start tshark. Check path in preferences.");
+}
+
+} // namespace
+
+// Runs tshark with args and its stdout in outputFile. Checks stop_ every
+// 100 ms and kills tshark when it is set. False when tshark cannot start, is
+// cancelled (error empty) or ends with an error (exit code other than 0, or a
+// crash) without writing anything to outputFile. When it ends with an error
+// after writing something (tshark exits with 14 on a truncated capture, once
+// it has written the PDML of the packets it could read) the result is true
+// and error has the warning: the exit code and the first 20 lines of its
+// stderr.
+bool PcapFileFormat::runTshark(const QStringList &args,
+        const QString &outputFile, QString &error)
+{
+    QProcess tshark;
+
+    tshark.setStandardOutputFile(outputFile);
+    tshark.start(OstProtoLib::tsharkPath(), args);
+    if (!tshark.waitForStarted(-1))
+    {
+        error = tsharkNotStartedText();
+        return false;
+    }
+
+    while (tshark.state() != QProcess::NotRunning)
+    {
+        if (stop_)
+        {
+            tshark.kill();
+            tshark.waitForFinished(5000);
+            return false;
+        }
+        tshark.waitForFinished(100);
+    }
+
+    if (tshark.exitStatus() != QProcess::NormalExit || tshark.exitCode() != 0)
+    {
+        QString text = QString::fromLocal8Bit(tshark.readAllStandardError());
+        text.remove('\r');
+        error = tr("tshark exited with code %1: %2")
+                .arg(tshark.exitCode())
+                .arg(text.trimmed().split('\n').mid(0, 20).join('\n'));
+        // not QFileInfo: on Windows the size of a file another handle has
+        // open (the caller's QTemporaryFile) is stale until it is closed
+        QFile written(outputFile);
+        return written.open(QIODevice::ReadOnly) && written.size() > 0;
+    }
+
+    return true;
+}
+
+/*!
+  The DoDiff step of the PDML import: compares, packet by packet, the bytes of
+  the capture in `bytesFile` with the frames of the imported streams, and puts
+  what differs in `error`. No other program runs.
+
+  Returns false, with the reason in `error`, if the capture cannot be read
+  again; the import itself stays a success.
+*/
+bool PcapFileFormat::diffWithOriginal(const QString &bytesFile,
+        const OstProto::StreamConfigList &streams, QString &error)
+{
+    emit status("Taking diff...");
+    emit target(0);
+
+    OstCapture::RustPacketSource original;
+    QString readError;
+    FrameDiff diff;
+    if (original.open(bytesFile, OstCapture::OpenOptions(), readError))
+    {
+        diff = compareFrames(original, streams);
+        readError = original.error();
+    }
+    if (!readError.isEmpty())
+    {
+        error.append(tr("<p>The capture could not be read again for the diff: %1</p>\n").arg(readError.toHtmlEscaped()));
+        return false;
+    }
+
+    if (diff.differing > 0)
+    {
+        error.append(tr("<p>There is a diff between the original and imported streams. See details to review the diff.</p><p>Why a diff? See <a href='%1'>possible reasons</a>.</p>\n\n\n\n").arg("https://jump.ostinato.org/pcapdiff"));
+        error.append(diff.details);
+    }
+
+    return true;
+}
+
+// The PDML import with the Rust reader: tshark dissects the original file and
+// the Rust reader gives the bytes of its packets (gzip and PCAPNG included).
+// If tshark fails the import goes on with the Rust direct path.
+bool PcapFileFormat::openPdmlWithRust(const QString &fileName,
+        const QString &bytesFile, OstProto::StreamConfigList &streams,
+        QString &error)
+{
+    OstCapture::RustPacketSource packets;
+    if (!packets.open(bytesFile, OstCapture::OpenOptions(), error))
+        return false;
+
+    QTemporaryFile pdmlFile;
+    if (!pdmlFile.open())
+    {
+        error.append("Unable to open temporary file to create PDML\n");
+        return openWithRust(fileName, bytesFile, streams, error);
+    }
+
+    emit status("Generating PDML...");
+    emit target(0);
+
+    QString tsharkError;
+    if (!runTshark(pdmlArguments(fileName), pdmlFile.fileName(), tsharkError))
+    {
+        if (stop_)
+            return true;
+        error.append(tsharkError + "\n");
+        return openWithRust(fileName, bytesFile, streams, error);
+    }
+    if (!tsharkError.isEmpty())
+        error.append(tsharkError + "\n");
+
+    PdmlReader reader(&streams, importOptions_);
+    connect(&reader, SIGNAL(progress(int)), this, SIGNAL(progress(int)));
+
+    emit status("Reading PDML packets...");
+    emit target(100); // in percentage
+
+    const bool isOk = reader.read(&pdmlFile, &packets, &stop_);
+    if (stop_)
+        return true;
+
+    if (!isOk)
+    {
+        error.append(QString("Error processing PDML (%1, %2): %3\n")
+                .arg(reader.lineNumber())
+                .arg(reader.columnNumber())
+                .arg(reader.errorString()));
+        return false;
+    }
+
+    if (importOptions_.value("DoDiff").toBool())
+        diffWithOriginal(bytesFile, streams, error);
+
+    return true;
+}
+
+// The default import. A capture the Rust reader does not know (snoop, other
+// PCAPNG-like formats...) is converted to PCAP by tshark first, and the Rust
+// reader reads the conversion.
+bool PcapFileFormat::openRust(const QString &fileName,
+        OstProto::StreamConfigList &streams, QString &error)
+{
+    QTemporaryFile converted;
+    QString bytesFile = fileName;
+
+    OstCapture::Error probeError;
+    if (!RustCaptureReader().open(fileName,
+                OstCapture::OpenOptions(), probeError)
+            && probeError.code == OstCapture::ErrorCode::NotACapture)
+    {
+        QString convertError;
+        if (!converted.open())
+        {
+            error = tr("Unable to open temporary file to convert to PCAP");
+            return false;
+        }
+        if (!convertToStandardPcap(fileName, converted.fileName(),
+                    convertError))
+        {
+            if (stop_)
+                return true;
+            error = tr("%1 is not a valid PCAP or PCAPNG file, and tshark "
+                       "could not convert it: %2")
+                        .arg(fileName, convertError.trimmed());
+            return false;
+        }
+        if (!convertError.isEmpty()) // tshark ended with an error but wrote
+            error.append(convertError + "\n");
+        converted.close();
+        bytesFile = converted.fileName();
+    }
+
+    const bool isOk = importOptions_.value("ViaPdml").toBool()
+        ? openPdmlWithRust(fileName, bytesFile, streams, error)
+        : openWithRust(fileName, bytesFile, streams, error);
+
+    // the texts of the Rust reader name the file it read: show the user's
+    if (bytesFile != fileName)
+    {
+        error.replace(bytesFile, fileName);
+        error.replace(QFileInfo(bytesFile).fileName(),
+                      QFileInfo(fileName).fileName());
+    }
+    return isOk;
+}
+
 bool PcapFileFormat::open(const QString fileName,
             OstProto::StreamConfigList &streams, QString &error)
 {
-    if (importOptions_.value("RustPreview").toBool()
-            && !importOptions_.value("ViaPdml").toBool())
-        return openWithRust(fileName, streams, error);
+    if (!importOptions_.value("UseLegacyImporter").toBool())
+        return openRust(fileName, streams, error);
 
     bool isOk = false;
     QFile file(fileName);
@@ -275,7 +510,11 @@ _retry:
             }
             fd_.setDevice(0); // disconnect data stream from file
 
-            if (convertToStandardPcap(fileName, file2.fileName(), error))
+            // 1.3.0 did not look at how tshark ended: a tshark that ran and
+            // failed left an empty file, which reads as "is too short". Only
+            // one that cannot start is "Unable to convert"
+            if (convertToStandardPcap(fileName, file2.fileName(), error)
+                    || (!stop_ && error != tsharkNotStartedText()))
             {
                 fd_.setDevice(&file2);
                 tryConvert = false;
@@ -283,6 +522,8 @@ _retry:
             }
             else
             {
+                if (stop_)
+                    goto _user_cancel;
                 error = QString(tr("Unable to convert %1 to standard PCAP format"))
                     .arg(fileName);
                 goto _err_convert2pcap;
@@ -322,9 +563,10 @@ _retry:
     qDebug("pdml check");
     if (importOptions_.value("ViaPdml").toBool())
     {
-        QProcess tshark;
         QTemporaryFile pdmlFile;
         PdmlReader reader(&streams, importOptions_);
+        LegacyPacketSource packets(this);
+        QString tsharkError;
 
         if (!pdmlFile.open())
         {
@@ -336,32 +578,25 @@ _retry:
         emit status("Generating PDML...");
         emit target(0);
 
-        tshark.setStandardOutputFile(pdmlFile.fileName());
-        tshark.start(OstProtoLib::tsharkPath(), 
-                QStringList() 
-                << QString("-r%1").arg(fileName)
-                << "-otcp.desegment_tcp_streams:FALSE"
-                << "-Tpdml");
-        if (!tshark.waitForStarted(-1))
+        if (!runTshark(pdmlArguments(fileName), pdmlFile.fileName(),
+                    tsharkError))
         {
-            error.append(QString("Unable to start tshark. Check path in preferences.\n"));
+            if (stop_)
+                goto _user_cancel;
+            error.append(tsharkError + "\n");
             goto _non_pdml;
         }
-
-        if (!tshark.waitForFinished(-1))
-        {
-            error.append(QString("Error running tshark\n"));
-            goto _non_pdml;
-        }
+        if (!tsharkError.isEmpty())
+            error.append(tsharkError + "\n");
 
         connect(&reader, SIGNAL(progress(int)), this, SIGNAL(progress(int)));
 
         emit status("Reading PDML packets...");
         emit target(100); // in percentage
 
-        // pdml reader needs pcap, so pass self
-        isOk = reader.read(&pdmlFile, this, &stop_);
-        
+        // pdml reader needs the packets of the pcap, so give it ours
+        isOk = reader.read(&pdmlFile, &packets, &stop_);
+
         if (stop_)
             goto _user_cancel;
 
@@ -374,182 +609,10 @@ _retry:
             goto _exit;
         }
 
-        if (!importOptions_.value("DoDiff").toBool())
-            goto _exit;
-
-
-        // !-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!
-        //             Let's do the diff ...
-        // !-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!
-
-        QProcess awk;
-        QProcess diff;
-        QTemporaryFile originalTextFile;
-        QTemporaryFile importedPcapFile;
-        QTemporaryFile importedTextFile;
-        QTemporaryFile diffFile;
-        const QString kAwkFilter =
-            "/^[^0]/ { "
-                        "printf \" %s \", $1;"
-                        "for (i=4; i<NF; i++) printf \"%s \", $i;"
-                        "next;"
-                    "}"
-            "// {print}";
-
-        // Convert original file to text ...
-        if (!originalTextFile.open())
-        {
-            error.append("Unable to open temporary file to create text file "
-                    "(original) for diff\n");
-            goto _diff_fail;
-        }
-        qDebug("generating text file (original) %s", 
-                qPrintable(originalTextFile.fileName()));
-
-        emit status("Preparing original PCAP for diff...");
-        emit target(0);
-
-        tshark.setStandardOutputProcess(&awk);
-        awk.setStandardOutputFile(originalTextFile.fileName());
-        tshark.start(OstProtoLib::tsharkPath(), 
-                QStringList() 
-                << QString("-r%1").arg(fileName)
-                << "-otcp.desegment_tcp_streams:FALSE"
-                << "-P"
-                << "-x");
-        if (!tshark.waitForStarted(-1))
-        {
-            error.append(QString("Unable to start tshark. Check path in Preferences.\n"));
-            goto _diff_fail;
-        }
-
-        awk.start(OstProtoLib::awkPath(), 
-                QStringList() << kAwkFilter);
-        if (!awk.waitForStarted(-1))
-        {
-            tshark.kill();
-            error.append(QString("Unable to start awk. Check path in Preferences.\n"));
-            goto _diff_fail;
-        }
-
-        if (!tshark.waitForFinished(-1))
-        {
-            error.append(QString("Error running tshark\n"));
-            goto _diff_fail;
-        }
-        if (!awk.waitForFinished(-1))
-        {
-            error.append(QString("Error running awk\n"));
-            goto _diff_fail;
-        }
-
-        // Save imported file as PCAP
-        if (!importedPcapFile.open())
-        {
-            error.append("Unable to open temporary file to create pcap file "
-                    "from imported streams for diff\n");
-            goto _diff_fail;
-        }
-
-        if (!save(streams, importedPcapFile.fileName(), error))
-        {
-            error.append("Error saving imported streams as PCAP for diff");
-            goto _diff_fail;
-        }
-
-        // Convert imported file to text ...
-        if (!importedTextFile.open())
-        {
-            error.append("Unable to open temporary file to create text file "
-                    "(imported) for diff\n");
-            goto _diff_fail;
-        }
-        qDebug("generating text file (imported) %s", 
-                qPrintable(importedTextFile.fileName()));
-
-        emit status("Preparing imported PCAP for diff...");
-        emit target(0);
-
-        tshark.setStandardOutputProcess(&awk);
-        awk.setStandardOutputFile(importedTextFile.fileName());
-        tshark.start(OstProtoLib::tsharkPath(), 
-                QStringList() 
-                << QString("-r%1").arg(importedPcapFile.fileName())
-                << "-otcp.desegment_tcp_streams:FALSE"
-                << "-P"
-                << "-x");
-        if (!tshark.waitForStarted(-1))
-        {
-            error.append(QString("Unable to start tshark. Check path in Preferences.\n"));
-            goto _diff_fail;
-        }
-
-        awk.start(OstProtoLib::awkPath(), 
-                QStringList() << kAwkFilter);
-        if (!awk.waitForStarted(-1))
-        {
-            tshark.kill();
-            error.append(QString("Unable to start awk. Check path in Preferences.\n"));
-            goto _diff_fail;
-        }
-
-        if (!tshark.waitForFinished(-1))
-        {
-            error.append(QString("Error running tshark\n"));
-            goto _diff_fail;
-        }
-        if (!awk.waitForFinished(-1))
-        {
-            error.append(QString("Error running awk\n"));
-            goto _diff_fail;
-        }
-
-        // Now do the diff of the two text files ...
-        if (!diffFile.open())
-        {
-            error.append("Unable to open temporary file to store diff\n");
-            goto _diff_fail;
-        }
-        qDebug("diffing %s and %s > %s", 
-                qPrintable(originalTextFile.fileName()),
-                qPrintable(importedTextFile.fileName()),
-                qPrintable(diffFile.fileName()));
-
-        emit status("Taking diff...");
-        emit target(0);
-
-        diff.setStandardOutputFile(diffFile.fileName());
-        diff.start(OstProtoLib::diffPath(), 
-                QStringList()
-                << "-u"
-                << "-F^ [1-9]"
-                << QString("--label=%1 (actual)")
-                    .arg(QFileInfo(fileName).fileName())
-                << QString("--label=%1 (imported)")
-                    .arg(QFileInfo(fileName).fileName())
-                << originalTextFile.fileName()
-                << importedTextFile.fileName());
-        if (!diff.waitForStarted(-1))
-        {
-            error.append(QString("Unable to start diff. Check path in Preferences.\n")
-                    .arg(diff.exitCode()));
-            goto _diff_fail;
-        }
-
-        if (!diff.waitForFinished(-1))
-        {
-            error.append(QString("Error running diff\n"));
-            goto _diff_fail;
-        }
-
-        diffFile.close();
-        if (diffFile.size())
-        {
-            error.append(tr("<p>There is a diff between the original and imported streams. See details to review the diff.</p><p>Why a diff? See <a href='%1'>possible reasons</a>.</p>\n\n\n\n").arg("https://jump.ostinato.org/pcapdiff"));
-            static_cast<void>(diffFile.open());
-            diffFile.seek(0);
-            error.append(QString(diffFile.readAll()));
-        }
+        if (importOptions_.value("DoDiff").toBool())
+            diffWithOriginal(fd_.device() == &file2 ? file2.fileName()
+                                                    : fileName,
+                             streams, error);
 
         goto _exit;
     }
@@ -620,9 +683,6 @@ _user_cancel:
     isOk = true;
     goto _exit;
 
-_diff_fail:
-    goto _exit;
-
 _err_unsupported_encap:
     error = QString(tr("%1 has non-ethernet encapsulation (%2) which is "
                 "not supported - Sorry!"))
@@ -679,7 +739,9 @@ _exit:
 /*!
   Converts a non-PCAP capture file to standard PCAP file format using tshark
 
-  Returns true if conversion was successful, false otherwise.
+  Returns true if conversion was successful, false otherwise (also when
+  cancelled: error is then empty). A tshark that ends with an error after
+  writing the PCAP is a success with the warning in error (see runTshark()).
 */
 bool PcapFileFormat::convertToStandardPcap(
         QString fileName, QString outputFileName, QString &error)
@@ -688,25 +750,9 @@ bool PcapFileFormat::convertToStandardPcap(
     emit status("Unsupported format. Converting to standard PCAP format...");
     emit target(0);
 
-    QProcess tshark;
-    tshark.start(OstProtoLib::tsharkPath(),
-            QStringList()
-            << QString("-r%1").arg(fileName)
-            << "-Fnsecpcap"
-            << QString("-w%1").arg(outputFileName));
-    if (!tshark.waitForStarted(-1))
-    {
-        error.append(QString("Unable to start tshark. Check path in preferences.\n"));
-        return false;
-    }
-
-    if (!tshark.waitForFinished(-1))
-    {
-        error.append(QString("Error running tshark\n"));
-        return false;
-    }
-
-    return true;
+    // tshark writes the PCAP to its stdout, which runTshark() sends to the file
+    return runTshark({QString("-r%1").arg(fileName), "-Fnsecpcap", "-w", "-"},
+                     outputFileName, error);
 }
 
 /*!
@@ -759,94 +805,92 @@ bool PcapFileFormat::readPacket(PcapPacketHeader &pktHdr, QByteArray &pktBuf,
 bool PcapFileFormat::save(const OstProto::StreamConfigList streams,
         const QString fileName, QString &error)
 {
-    bool isOk = false;
-    QFile file(fileName);
-    PcapFileHeader fileHdr;
-    PcapPacketHeader pktHdr;
-    QByteArray pktBuf;
+    const int count = streams.stream_size();
 
-    if (!file.open(QIODevice::WriteOnly))
-        goto _err_open;
-
-    fd_.setDevice(&file);
-    // fd_ is a member reused across calls: a failed import leaves it in
-    // ReadPastEnd and a QDataStream not in Ok state writes nothing
-    fd_.resetStatus();
-
-    fileHdr.magicNumber = kNanoSecondPcapFileMagic;
-    fileHdr.versionMajor = kPcapFileVersionMajor;
-    fileHdr.versionMinor = kPcapFileVersionMinor;
-    fileHdr.thisZone = 0;
-    fileHdr.sigfigs = 0;
-    fileHdr.snapLen = kMaxSnapLen;
-    fileHdr.network = kDltEthernet; 
-
-    fd_ << fileHdr.magicNumber;
-    fd_ << fileHdr.versionMajor;
-    fd_ << fileHdr.versionMinor;
-    fd_ << fileHdr.thisZone;
-    fd_ << fileHdr.sigfigs;
-    fd_ << fileHdr.snapLen;
-    fd_ << fileHdr.network;
-
-    pktBuf.resize(kMaxSnapLen);
-
-    emit status("Writing Packets...");
-    emit target(streams.stream_size());
-
-    pktHdr.tsSec = 0;
-    pktHdr.tsUsec = 0;
-    for (int i = 0; i < streams.stream_size(); i++)
+    // First pass, lengths only: a frame the file cannot hold is refused before
+    // the file is touched, and the snaplen is the standard 65535 unless a frame
+    // needs more (the longest an import accepts)
+    quint32 snapLen = kMaxSnapLen;
+    for (int i = 0; i < count; i++)
     {
         StreamBase s;
-        
+
         s.setId(i);
         s.protoDataCopyFrom(streams.stream(i));
-        // TODO: expand frameIndex for each stream
-        s.frameValue((uchar*)pktBuf.data(), pktBuf.size(), 0); 
+        const int len = s.frameProtocolLength(0); // FIXME: stream index = 0
 
-        pktHdr.inclLen = s.frameProtocolLength(0); // FIXME: stream index = 0
-        pktHdr.origLen = s.frameLen() - 4; // FCS; FIXME: Hardcoding
+        if (quint32(len) > kMaxImportSnapLen)
+        {
+            error = QString(tr("Stream %1 has a frame of %2 bytes; the "
+                               "longest frame that can be saved is %3 bytes"))
+                        .arg(i + 1).arg(len).arg(kMaxImportSnapLen);
+            return false;
+        }
+        if (quint32(len) > kMaxSnapLen)
+            snapLen = kMaxImportSnapLen;
+    }
 
-        qDebug("savepcap i=%d, incl/orig len = %d/%d", i, 
-                pktHdr.inclLen, pktHdr.origLen);
+    // PCAPNG by the extension; everything else is PCAP
+    const OstCapture::Format format =
+        fileName.endsWith(QStringLiteral(".pcapng"), Qt::CaseInsensitive)
+            ? OstCapture::Format::PcapNg : OstCapture::Format::Pcap;
 
-        if (pktHdr.inclLen > fileHdr.snapLen)
-            pktHdr.inclLen = fileHdr.snapLen;
+    RustCaptureWriter writer;
+    OstCapture::Error writeError;
+    if (!writer.create(fileName, format, snapLen, writeError))
+    {
+        error = QString(tr("Unable to open file: %1 (%2)"))
+                    .arg(fileName, writeError.message);
+        return false;
+    }
 
-        fd_ << pktHdr.tsSec;
-        fd_ << pktHdr.tsUsec;
-        fd_ << pktHdr.inclLen;
-        fd_ << pktHdr.origLen;
-        fd_.writeRawData(pktBuf.data(), pktHdr.inclLen);
+    emit status("Writing Packets...");
+    emit target(count);
+
+    quint64 tsSec = 0;
+    quint32 tsNsec = 0;
+    for (int i = 0; i < count; i++)
+    {
+        StreamBase s;
+
+        s.setId(i);
+        s.protoDataCopyFrom(streams.stream(i));
+        const QByteArray frame = importedFrame(s);
+        const quint32 origLen = quint32(s.frameLen() - 4); // FCS; FIXME: Hardcoding
+
+        qDebug("savepcap i=%d, incl/orig len = %d/%u", i,
+                int(frame.size()), origLen);
+
+        if (!writer.write(qint64(tsSec), tsNsec, origLen, frame, writeError))
+            goto _err_write;
 
         if (s.packetRate())
         {
             quint64 delta = quint64(1e9/s.packetRate());
-            pktHdr.tsSec += delta/quint32(1e9);
-            pktHdr.tsUsec += delta % quint32(1e9);
+            tsSec += delta/quint32(1e9);
+            tsNsec += delta % quint32(1e9);
         }
 
-        if (pktHdr.tsUsec >= quint32(1e9))
+        if (tsNsec >= quint32(1e9))
         {
-            pktHdr.tsSec++;
-            pktHdr.tsUsec -= quint32(1e9);
+            tsSec++;
+            tsNsec -= quint32(1e9);
         }
 
         emit progress(i);
     }
 
-    file.close();
+    if (!writer.finish(writeError))
+        goto _err_write;
 
-    isOk = true;
-    goto _exit;
+    return true;
 
-_err_open:
-    error = QString(tr("Unable to open file: %1")).arg(fileName);
-    goto _exit;
-
-_exit:
-    return isOk;
+_err_write:
+    // not a half written file
+    QFile::remove(fileName);
+    error = QString(tr("Unable to write %1: %2"))
+                .arg(fileName, writeError.message);
+    return false;
 }
 
 QDialog* PcapFileFormat::openOptionsDialog()

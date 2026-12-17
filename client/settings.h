@@ -56,24 +56,6 @@ const QString kGzipPathDefaultValue("/usr/bin/gzip");
 const QString kGzipPathDefaultValue("/usr/bin/gzip");
 #endif
 
-const QString kDiffPathKey("DiffPath");
-#if defined(Q_OS_WIN32)
-extern QString kDiffPathDefaultValue;
-#elif defined(Q_OS_MAC)
-const QString kDiffPathDefaultValue("/usr/bin/diff");
-#else
-const QString kDiffPathDefaultValue("/usr/bin/diff");
-#endif
-
-const QString kAwkPathKey("AwkPath");
-#if defined(Q_OS_WIN32)
-extern QString kAwkPathDefaultValue;
-#elif defined(Q_OS_MAC)
-const QString kAwkPathDefaultValue("/usr/bin/awk");
-#else
-const QString kAwkPathDefaultValue("/usr/bin/awk");
-#endif
-
 const QString kThemeKey("Theme");
 
 // Longest time drone may make no progress on a call (no byte sent or

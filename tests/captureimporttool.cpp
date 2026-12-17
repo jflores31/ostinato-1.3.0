@@ -62,7 +62,7 @@ Import runImport(const QString &path, bool rust)
     Import r;
     PcapFileFormat fmt;
     fmt.setImportOptions(
-        {{"ViaPdml", false}, {"DoDiff", false}, {"RustPreview", rust}});
+        {{"ViaPdml", false}, {"DoDiff", false}, {"UseLegacyImporter", !rust}});
     r.ok = fmt.open(path, r.streams, r.error);
     return r;
 }
@@ -149,8 +149,7 @@ int main(int argc, char *argv[])
     OstProtocolManager = new ProtocolManager();
     OstProtoLib::setExternalApplicationPaths(
         findTool("OST_TEST_TSHARK", "tshark", "C:/Program Files/Wireshark"),
-        findTool("OST_TEST_GZIP", "gzip", "C:/Program Files/Git/usr/bin"),
-        QString(), QString());
+        findTool("OST_TEST_GZIP", "gzip", "C:/Program Files/Git/usr/bin"));
 
     const QStringList args = app.arguments().mid(1);
     if (args.value(0) == QLatin1String("compare") && args.size() > 1)

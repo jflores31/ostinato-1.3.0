@@ -49,7 +49,7 @@ bool PdmlFileFormat::open(const QString fileName,
     emit status("Reading PDML packets...");
     emit target(100); // in percentage
 
-    isOk = reader->read(&file, NULL, &stop_); 
+    isOk = reader->read(&file, nullptr, &stop_);
     
     if (stop_)
         goto _user_cancel;

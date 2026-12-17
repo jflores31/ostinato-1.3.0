@@ -21,17 +21,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 QString OstProtoLib::tsharkPath_;
 QString OstProtoLib::gzipPath_;
-QString OstProtoLib::diffPath_;
-QString OstProtoLib::awkPath_;
 
-// TODO: one set method for each external app
 void OstProtoLib::setExternalApplicationPaths(QString tsharkPath, 
-        QString gzipPath, QString diffPath, QString awkPath)
+        QString gzipPath)
 {
     tsharkPath_ = tsharkPath;
     gzipPath_ = gzipPath;
-    diffPath_ = diffPath;
-    awkPath_ = awkPath;
 }
 
 QString OstProtoLib::tsharkPath()
@@ -42,14 +37,4 @@ QString OstProtoLib::tsharkPath()
 QString OstProtoLib::gzipPath()
 {
     return gzipPath_;
-}
-
-QString OstProtoLib::diffPath()
-{
-    return diffPath_;
-}
-
-QString OstProtoLib::awkPath()
-{
-    return awkPath_;
 }

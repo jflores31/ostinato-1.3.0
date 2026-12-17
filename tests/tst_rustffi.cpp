@@ -35,13 +35,13 @@ class TestRustFfi : public QObject
     Q_OBJECT
 
 private slots:
-    void versionIsOne();
+    void versionIsTwo();
     void rawBridgeReadsAPcap();
 };
 
-void TestRustFfi::versionIsOne()
+void TestRustFfi::versionIsTwo()
 {
-    QCOMPARE(ostinato::capture::ffi_version(), 1u);
+    QCOMPARE(ostinato::capture::ffi_version(), 2u);
 }
 
 void TestRustFfi::rawBridgeReadsAPcap()

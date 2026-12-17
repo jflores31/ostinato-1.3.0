@@ -15,7 +15,7 @@
 
 use std::fmt;
 
-/// Why a read stopped. The names are the ones of the corpus `.expect` files.
+/// Why a read or a write stopped. The names are the ones of the corpus `.expect` files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
     Io,
@@ -31,6 +31,8 @@ pub enum ErrorCode {
     DecompressedLimit,
     CorruptCompressed,
     OutOfMemory,
+    /// A packet given to the writer that cannot be written, or an unknown format.
+    InvalidExportPacket,
 }
 
 /// An error of the capture, with where it happened.

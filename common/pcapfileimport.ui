@@ -58,41 +58,25 @@
     </widget>
    </item>
    <item row="3" column="0" colspan="2">
-    <widget class="QCheckBox" name="rustPreview">
+    <widget class="QCheckBox" name="useLegacyImporter">
      <property name="toolTip">
-      <string>Reads PCAP, PCAPNG and gzip files without tshark or gzip. The current importer stays the default. Available when Intelligent Import is off.</string>
+      <string>The importer of Ostinato 1.3.0. It needs gzip for .gz files and tshark for PCAPNG and other formats. It will be removed in a later release.</string>
      </property>
      <property name="text">
-      <string>Read with the Rust importer (Preview)</string>
+      <string>Use the previous importer</string>
      </property>
     </widget>
    </item>
-   <item row="4" column="0">
-    <widget class="QWidget" name="indentSpacing2" native="true">
-     <property name="sizePolicy">
-      <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
-       <horstretch>0</horstretch>
-       <verstretch>0</verstretch>
-      </sizepolicy>
-     </property>
-     <property name="minimumSize">
-      <size>
-       <width>16</width>
-       <height>16</height>
-      </size>
-     </property>
-    </widget>
-   </item>
-   <item row="4" column="1">
+   <item row="4" column="0" colspan="2">
     <widget class="QCheckBox" name="compareWithLegacy">
      <property name="enabled">
       <bool>false</bool>
      </property>
      <property name="toolTip">
-      <string>After the import, reads the file again with the current importer and reports the streams that differ.</string>
+      <string>After the import, reads the file again with the previous importer and reports the streams that differ. Only without Intelligent Import and without the previous importer.</string>
      </property>
      <property name="text">
-      <string>Compare with the current importer</string>
+      <string>Compare with the previous importer</string>
      </property>
     </widget>
    </item>

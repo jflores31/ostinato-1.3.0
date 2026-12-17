@@ -29,8 +29,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #if defined(Q_OS_WIN32)
 QString kGzipPathDefaultValue;
-QString kDiffPathDefaultValue;
-QString kAwkPathDefaultValue;
 #endif
 
 QString kUserDefaultValue;
@@ -48,10 +46,6 @@ Preferences::Preferences()
             kTsharkPathDefaultValue).toString());
     gzipPathEdit->setText(appSettings->value(kGzipPathKey, 
             kGzipPathDefaultValue).toString());
-    diffPathEdit->setText(appSettings->value(kDiffPathKey, 
-            kDiffPathDefaultValue).toString());
-    awkPathEdit->setText(appSettings->value(kAwkPathKey, 
-            kAwkPathDefaultValue).toString());
 
     // Theme
     theme->addItems(ThemeManager::instance()->themeList());
@@ -73,8 +67,6 @@ void Preferences::initDefaults()
 
 #if defined(Q_OS_WIN32)
     kGzipPathDefaultValue = QApplication::applicationDirPath() + "/gzip.exe";
-    kDiffPathDefaultValue = QApplication::applicationDirPath() + "/diff.exe";
-    kAwkPathDefaultValue = QApplication::applicationDirPath() + "/gawk.exe";
 #endif
 
     // Read default username from the environment
@@ -92,14 +84,10 @@ void Preferences::accept()
     appSettings->setValue(kWiresharkPathKey, wiresharkPathEdit->text());
     appSettings->setValue(kTsharkPathKey, tsharkPathEdit->text());
     appSettings->setValue(kGzipPathKey, gzipPathEdit->text());
-    appSettings->setValue(kDiffPathKey, diffPathEdit->text());
-    appSettings->setValue(kAwkPathKey, awkPathEdit->text());
 
     OstProtoLib::setExternalApplicationPaths(
         appSettings->value(kTsharkPathKey, kTsharkPathDefaultValue).toString(),
-        appSettings->value(kGzipPathKey, kGzipPathDefaultValue).toString(),
-        appSettings->value(kDiffPathKey, kDiffPathDefaultValue).toString(),
-        appSettings->value(kAwkPathKey, kAwkPathDefaultValue).toString());
+        appSettings->value(kGzipPathKey, kGzipPathDefaultValue).toString());
 
     // Theme
     ThemeManager::instance()->setTheme(theme->currentText());
@@ -164,26 +152,4 @@ void Preferences::on_gzipPathButton_clicked()
 
     if (!path.isEmpty())
         gzipPathEdit->setText(path);
-}
-
-void Preferences::on_diffPathButton_clicked()
-{
-    QString path;
-
-    path = QFileDialog::getOpenFileName(0, "Locate diff",
-            diffPathEdit->text()); 
-
-    if (!path.isEmpty())
-        diffPathEdit->setText(path);
-}
-
-void Preferences::on_awkPathButton_clicked()
-{
-    QString path;
-
-    path = QFileDialog::getOpenFileName(0, "Locate awk",
-            awkPathEdit->text()); 
-
-    if (!path.isEmpty())
-        awkPathEdit->setText(path);
 }

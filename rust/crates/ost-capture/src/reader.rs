@@ -30,6 +30,9 @@ use crate::pcapng::{self, BLOCK_EPB, BLOCK_IDB, BLOCK_SHB, BLOCK_SPB};
 use crate::source::{Source, get_u32};
 use crate::time;
 
+/// The most a block's buffer grows by before the bytes have arrived.
+const BLOCK_READ_STEP: usize = 1 << 20;
+
 /// A packet that has been read: its data is `buf[start..start + caplen]`.
 struct Rec {
     section: u32,
@@ -235,25 +238,44 @@ impl CaptureReader {
             .map_err(|e| e.into_error(index, offset))
     }
 
-    /// Reads into `self.buf[from..]`.
-    fn read_into_buf(&mut self, from: usize) -> Result<usize, CaptureError> {
+    /// Fills `self.buf` with `prefix` and then up to `total - prefix.len()` bytes
+    /// from the stream, growing it one `BLOCK_READ_STEP` at a time: a length
+    /// that the file does not have costs what arrives, not what was declared.
+    /// Returns the bytes read after the prefix; fewer than asked means the
+    /// stream ended. A failed allocation is an error.
+    fn fill_buf(&mut self, prefix: &[u8], total: usize) -> Result<usize, CaptureError> {
         let (index, offset) = (self.counts.packets, self.rec_start);
-        let Some(tail) = self.buf.get_mut(from..) else {
-            return Ok(0);
-        };
-        self.src
-            .read_full(tail)
-            .map_err(|e| e.into_error(index, offset))
-    }
-
-    /// Sizes `self.buf` to `len` zero bytes; a failed allocation is an error.
-    fn size_buf(&mut self, len: usize) -> Result<(), CaptureError> {
         self.buf.clear();
-        if self.buf.try_reserve(len).is_err() {
+        if self.buf.try_reserve(prefix.len()).is_err() {
             return Err(self.err(ErrorCode::OutOfMemory, "Out of memory reading a block"));
         }
-        self.buf.resize(len, 0);
-        Ok(())
+        self.buf.extend_from_slice(prefix);
+        let mut got = 0usize;
+        while self.buf.len() < total {
+            let have = self.buf.len();
+            // the next multiple of BLOCK_READ_STEP above `have`, or `total`
+            let target = (have | BLOCK_READ_STEP.saturating_sub(1))
+                .saturating_add(1)
+                .min(total);
+            if self.buf.try_reserve(target.saturating_sub(have)).is_err() {
+                return Err(self.err(ErrorCode::OutOfMemory, "Out of memory reading a block"));
+            }
+            self.buf.resize(target, 0);
+            let Some(tail) = self.buf.get_mut(have..) else {
+                break;
+            };
+            let asked = tail.len();
+            let n = self
+                .src
+                .read_full(tail)
+                .map_err(|e| e.into_error(index, offset))?;
+            got = got.saturating_add(n);
+            if n < asked {
+                self.buf.truncate(have.saturating_add(n));
+                break;
+            }
+        }
+        Ok(got)
     }
 
     /// The packet limits shared by PCAP and PCAPNG.
@@ -361,8 +383,7 @@ impl CaptureReader {
         };
         self.check_len(r.caplen, h.snaplen)?;
         let want = usize::try_from(r.caplen).unwrap_or(usize::MAX);
-        self.size_buf(want)?;
-        let got = self.read_into_buf(0)?;
+        let got = self.fill_buf(&[], want)?;
         if got < want {
             return Err(self.err(
                 ErrorCode::TruncatedPacketData,
@@ -513,11 +534,7 @@ impl CaptureReader {
             }
             return Ok(Some(Blk::Other));
         };
-        self.size_buf(total)?;
-        if let Some(prefix) = self.buf.get_mut(..bom_len) {
-            prefix.copy_from_slice(bom.get(..bom_len).unwrap_or(&[]));
-        }
-        let got = self.read_into_buf(bom_len)?;
+        let got = self.fill_buf(bom.get(..bom_len).unwrap_or(&[]), total)?;
         if got < total.saturating_sub(bom_len) {
             return Err(truncated(self, got));
         }
@@ -645,5 +662,46 @@ impl CaptureReader {
             timestamp: None,
             start: pcapng::SPB_FIXED_LEN,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A section header block, then a block that declares 16 121 876 bytes of
+    /// which the file has 28: the shape of the slowest input the fuzzer found.
+    fn huge_declared_block() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0x0A0D_0D0Au32.to_le_bytes());
+        bytes.extend_from_slice(&28u32.to_le_bytes());
+        bytes.extend_from_slice(&0x1A2B_3C4Du32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&(-1i64).to_le_bytes());
+        bytes.extend_from_slice(&28u32.to_le_bytes());
+        bytes.extend_from_slice(&6u32.to_le_bytes());
+        bytes.extend_from_slice(&16_121_876u32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 28]);
+        bytes
+    }
+
+    #[test]
+    fn short_file_with_huge_declared_block_allocates_little() {
+        let bytes = huge_declared_block();
+        assert_eq!(bytes.len(), 64);
+        let mut reader = CaptureReader::from_bytes(bytes, OpenOptions::default());
+        let batch = reader.next_batch(10, 0);
+        let BatchEnd::Failed(e) = &batch.end else {
+            panic!("expected a failure, got {:?}", batch.end);
+        };
+        assert_eq!(e.code, ErrorCode::TruncatedPacketData);
+        assert_eq!(e.message, "Truncated packet data (36 of 16121876 bytes)");
+        assert_eq!((e.packet_index, e.byte_offset), (0, 28));
+        assert!(
+            reader.buf.capacity() <= 1 << 20,
+            "reserved {} bytes for a 64-byte file",
+            reader.buf.capacity()
+        );
     }
 }

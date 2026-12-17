@@ -60,6 +60,18 @@ constexpr quint32 importedFrameLen(quint32 capturedLen)
     return capturedLen + 4;
 }
 
+// A capture may declare that its frames end with the FCS (PCAPNG if_fcslen).
+// The stream content leaves it out, and frame_len adds it back once:
+// importedFrameLen(importedContentLen(...)). Only the Ethernet FCS, 4 bytes,
+// is honoured, and only when the whole frame was captured.
+constexpr quint32 importedContentLen(quint32 capturedLen, quint32 originalLen,
+                                     int fcsLen)
+{
+    return (fcsLen == 4 && capturedLen == originalLen && capturedLen >= 4)
+        ? capturedLen - 4
+        : capturedLen;
+}
+
 } // namespace OstCapture
 
 #endif

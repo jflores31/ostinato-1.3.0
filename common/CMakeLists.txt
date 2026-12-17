@@ -259,10 +259,16 @@ add_library(ostprotogui STATIC
     capture/capturetiming.h
     capture/captureimport.h
     capture/captureimport.cpp
+    capture/packetsource.h
+    capture/packetsource.cpp
     capture/streamlistdiff.h
     capture/streamlistdiff.cpp
+    capture/framediff.h
+    capture/framediff.cpp
     capture/rustcapturereader.h
     capture/rustcapturereader.cpp
+    capture/rustcapturewriter.h
+    capture/rustcapturewriter.cpp
 )
 protobuf_generate(TARGET ostprotogui LANGUAGE cpp
     IMPORT_DIRS ${CMAKE_CURRENT_SOURCE_DIR}

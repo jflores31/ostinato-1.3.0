@@ -26,7 +26,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QXmlStreamReader>
 #include <QVariantMap>
 
-class PcapFileFormat;
+#include <atomic>
+
+namespace OstCapture {
+class PacketSource;
+}
+
 class PdmlReader : public QObject, public QXmlStreamReader
 {
     Q_OBJECT
@@ -35,8 +40,11 @@ public:
                const QVariantMap &options = QVariantMap());
     ~PdmlReader();
 
-    bool read(QIODevice *device, PcapFileFormat *pcap = NULL, 
-            bool *stop = NULL);
+    // source gives the bytes of each packet of the PDML, in order; without
+    // one (a PDML file on its own) the bytes of the PDML are all there is.
+    // *stop is checked after every packet.
+    bool read(QIODevice *device, OstCapture::PacketSource *source = nullptr,
+            const std::atomic_bool *stop = nullptr);
 signals:
     void progress(int value);
 
@@ -61,9 +69,9 @@ private:
 
     QMap<QString, FactoryMethod> factory_;
 
-    bool *stop_;
+    const std::atomic_bool *stop_;
     OstProto::StreamConfigList *streams_;
-    PcapFileFormat *pcap_;
+    OstCapture::PacketSource *source_;
     QByteArray pktBuf_;
 
     bool recalculateCksums_{false};

@@ -33,3 +33,10 @@ path = "fuzz_targets/read_gzip.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "write_roundtrip"
+path = "fuzz_targets/write_roundtrip.rs"
+test = false
+doc = false
+bench = false

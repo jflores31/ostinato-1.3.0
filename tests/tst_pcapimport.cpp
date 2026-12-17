@@ -69,12 +69,12 @@ private:
     QTemporaryDir dir_;
 };
 
-// Every test runs with the current importer and with the Rust one (Preview)
+// Every test runs with the previous importer and with the Rust one
 void TestPcapImport::initTestCase_data()
 {
-    QTest::addColumn<bool>("rustPreview");
-    QTest::newRow("legacy") << false;
-    QTest::newRow("rust") << true;
+    QTest::addColumn<bool>("useLegacy");
+    QTest::newRow("legacy") << true;
+    QTest::newRow("rust") << false;
 }
 
 void TestPcapImport::initTestCase()
@@ -120,9 +120,9 @@ bool TestPcapImport::importFile(PcapFileFormat &fmt, const QString &path,
                                 OstProto::StreamConfigList &streams,
                                 QString &error)
 {
-    QFETCH_GLOBAL(bool, rustPreview);
+    QFETCH_GLOBAL(bool, useLegacy);
     fmt.setImportOptions({{"ViaPdml", false}, {"DoDiff", false},
-                          {"RustPreview", rustPreview}});
+                          {"UseLegacyImporter", useLegacy}});
     return fmt.open(path, streams, error);
 }
 

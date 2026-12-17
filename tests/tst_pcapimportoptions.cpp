@@ -15,9 +15,9 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
-// The PCAP import options dialog: the Rust Preview and comparison check boxes,
-// the states they get from "Intelligent Import (via PDML)" and from each other,
-// and the options the dialog stores.
+// The PCAP import options dialog: the "previous importer" and comparison
+// check boxes, the states they get from "Intelligent Import (via PDML)" and
+// from each other, the options the dialog stores and the file filters.
 #include "pcapfileformat.h"
 
 #include <QApplication>
@@ -28,11 +28,10 @@ class TestPcapImportOptions : public QObject
     Q_OBJECT
 
 private slots:
-    void rustPreviewOffByDefault();
-    void uncheckingPdmlEnablesRust();
-    void pdmlDisablesRust();
-    void uncheckingRustDisablesCompare();
+    void previousImporterOffByDefault();
+    void compareNeedsDirectRust();
     void acceptStoresOptions();
+    void openFiltersOfferPcapng();
 };
 
 namespace {
@@ -45,64 +44,45 @@ void keepOnStack(PcapImportOptionsDialog &dialog)
 
 } // namespace
 
-void TestPcapImportOptions::rustPreviewOffByDefault()
+void TestPcapImportOptions::previousImporterOffByDefault()
 {
     QVariantMap options{{"ViaPdml", true}};
     PcapImportOptionsDialog dialog(&options);
     keepOnStack(dialog);
 
     QVERIFY(dialog.viaPdml->isChecked());
-    QVERIFY(!dialog.rustPreview->isChecked());
-    QVERIFY(!dialog.rustPreview->isEnabled());
+    QVERIFY(!dialog.useLegacyImporter->isChecked());
+    QVERIFY(dialog.useLegacyImporter->isEnabled());
     QVERIFY(!dialog.compareWithLegacy->isChecked());
     QVERIFY(!dialog.compareWithLegacy->isEnabled());
 }
 
-void TestPcapImportOptions::uncheckingPdmlEnablesRust()
+// The comparison reads the file again with the previous importer, after the
+// direct Rust import: it needs Intelligent Import and the previous importer off
+void TestPcapImportOptions::compareNeedsDirectRust()
 {
-    QVariantMap options{{"ViaPdml", true}};
+    QVariantMap options{{"ViaPdml", false}, {"CompareWithLegacy", true}};
     PcapImportOptionsDialog dialog(&options);
     keepOnStack(dialog);
-
-    dialog.viaPdml->setChecked(false);
-    QVERIFY(dialog.rustPreview->isEnabled());
-    QVERIFY(!dialog.rustPreview->isChecked());
-    QVERIFY(!dialog.compareWithLegacy->isEnabled());
-    QVERIFY(!dialog.compareWithLegacy->isChecked());
-
-    dialog.rustPreview->setChecked(true);
-    QVERIFY(dialog.compareWithLegacy->isEnabled());
-}
-
-void TestPcapImportOptions::pdmlDisablesRust()
-{
-    QVariantMap options{{"ViaPdml", false},
-                        {"RustPreview", true},
-                        {"CompareWithLegacy", true}};
-    PcapImportOptionsDialog dialog(&options);
-    keepOnStack(dialog);
-    QVERIFY(dialog.rustPreview->isChecked());
+    QVERIFY(!dialog.viaPdml->isChecked());
+    QVERIFY(!dialog.useLegacyImporter->isChecked());
     QVERIFY(dialog.compareWithLegacy->isChecked());
     QVERIFY(dialog.compareWithLegacy->isEnabled());
 
     dialog.viaPdml->setChecked(true);
-    QVERIFY(!dialog.rustPreview->isChecked());
-    QVERIFY(!dialog.rustPreview->isEnabled());
     QVERIFY(!dialog.compareWithLegacy->isChecked());
     QVERIFY(!dialog.compareWithLegacy->isEnabled());
-}
 
-void TestPcapImportOptions::uncheckingRustDisablesCompare()
-{
-    QVariantMap options{{"ViaPdml", false},
-                        {"RustPreview", true},
-                        {"CompareWithLegacy", true}};
-    PcapImportOptionsDialog dialog(&options);
-    keepOnStack(dialog);
+    dialog.viaPdml->setChecked(false);
+    QVERIFY(dialog.compareWithLegacy->isEnabled());
+    dialog.compareWithLegacy->setChecked(true);
 
-    dialog.rustPreview->setChecked(false);
+    dialog.useLegacyImporter->setChecked(true);
     QVERIFY(!dialog.compareWithLegacy->isChecked());
     QVERIFY(!dialog.compareWithLegacy->isEnabled());
+
+    dialog.useLegacyImporter->setChecked(false);
+    QVERIFY(dialog.compareWithLegacy->isEnabled());
 }
 
 void TestPcapImportOptions::acceptStoresOptions()
@@ -112,14 +92,44 @@ void TestPcapImportOptions::acceptStoresOptions()
     keepOnStack(dialog);
 
     dialog.viaPdml->setChecked(false);
-    dialog.rustPreview->setChecked(true);
     dialog.compareWithLegacy->setChecked(true);
     // accept() is a private override: go through the base class
     static_cast<QDialog *>(&dialog)->accept();
 
-    QCOMPARE(options.value("RustPreview").toBool(), true);
+    QCOMPARE(options.value("UseLegacyImporter").toBool(), false);
     QCOMPARE(options.value("CompareWithLegacy").toBool(), true);
     QCOMPARE(options.value("ViaPdml").toBool(), false);
+    QVERIFY(!options.contains("RustPreview")); // the option of the Preview, removed
+
+    dialog.useLegacyImporter->setChecked(true);
+    dialog.viaPdml->setChecked(true);
+    static_cast<QDialog *>(&dialog)->accept();
+
+    QCOMPARE(options.value("UseLegacyImporter").toBool(), true);
+    QCOMPARE(options.value("CompareWithLegacy").toBool(), false);
+    QCOMPARE(options.value("ViaPdml").toBool(), true);
+    QVERIFY(!options.contains("RustPreview")); // the option of the Preview, removed
+}
+
+// Opening reads PCAPNG and gzip too; saving writes only PCAP
+void TestPcapImportOptions::openFiltersOfferPcapng()
+{
+    const QStringList open =
+        StreamFileFormat::supportedFileTypes(StreamFileFormat::kOpenFile);
+    const auto pcapOf = [](const QStringList &types) {
+        for (const QString &t : types)
+            if (t.startsWith("PCAP"))
+                return t;
+        return QString();
+    };
+    const QString filter = pcapOf(open);
+    QVERIFY2(!filter.isEmpty(), qPrintable(open.join(';')));
+    QVERIFY2(filter.contains("*.pcapng"), qPrintable(filter));
+    QVERIFY2(filter.contains("*.pcap.gz"), qPrintable(filter));
+    QVERIFY2(filter.contains("*.pcapng.gz"), qPrintable(filter));
+
+    QVERIFY(StreamFileFormat::supportedFileTypes(StreamFileFormat::kSaveFile)
+                .contains("PCAP (*.pcap)"));
 }
 
 int main(int argc, char *argv[])

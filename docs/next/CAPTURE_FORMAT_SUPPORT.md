@@ -1,4 +1,4 @@
-# Capture formats: what the Rust reader reads and what the Preview import makes of it
+# Capture formats: what the Rust reader reads and what the import makes of it
 
 Status: Phase 2 (OST-107), commit `9c6ab43`.
 
@@ -7,9 +7,9 @@ Evidence tags: **[observed]** checked in this repository with a `path:line` (or 
 Two layers are described, and they do not read the same:
 
 1. **The reader** (`ost-capture`) reads the container: it hands out packets with their time stamps and the interface they were captured on. It does not judge the link type.
-2. **The import** (`common/capture/captureimport.cpp`) turns the packets into streams, and only Ethernet becomes a stream. It runs only when the "Read with the Rust importer (Preview)" option is on; the current importer is still the default.
+2. **The import** (`common/capture/captureimport.cpp`) turns the packets into streams, and only Ethernet becomes a stream. It is the default import (OST-112); "Use the previous importer" selects the importer of 1.3.0 instead.
 
-The list of captures that exercise each rule is the section "Captures" of [`tests/corpus/README.md`](../../tests/corpus/README.md). It is not copied here. How the result differs from the current importer is in [IMPORT_COMPATIBILITY_REPORT.md](IMPORT_COMPATIBILITY_REPORT.md).
+The list of captures that exercise each rule is the section "Captures" of [`tests/corpus/README.md`](../../tests/corpus/README.md). It is not copied here. How the result differs from the previous importer is in [IMPORT_COMPATIBILITY_REPORT.md](IMPORT_COMPATIBILITY_REPORT.md).
 
 ## Container formats
 
@@ -59,18 +59,24 @@ An option that runs past the end of the block is `MalformedBlock` ("Option runs 
 
 A packet's time is `ticks`, the raw count (for PCAP `sec * units + frac`, for an EPB the 64-bit value of its two words, `pcapng.rs:128-136`), with `seconds = ticks / units + offset` and `nanos = (ticks % units) * 10^9 / units`, truncated (`time.rs:35-48`; the same formulas as `tests/corpus/README.md`). Seconds that do not fit in an `i64` are `MalformedBlock`. An SPB has no time stamp (`reader.rs:645`).
 
-## What the Preview import makes of the packets
+## What the import makes of the packets
 
 | Rule | Detail | Evidence |
 |---|---|---|
-| **Link type** | only Ethernet (link type 1) becomes a stream. In a **PCAP** the raw `network` field is compared with 1, so a link type with the FCS bits set (`pcap-fcs-flag.pcap`) is refused, as the current importer does; the check is made before any packet, even with none. In a **PCAPNG** the link type of the interface that a packet uses is checked when the packet arrives: an interface of another type that no packet uses does no harm (`pcapng-linktype-105-unused.pcapng` imports), one that a packet uses fails the import | `common/capture/captureimport.cpp:34`, `:101-114`, `:117-128` |
-| **One stream per packet** | a `HexDump` stream with the captured bytes, `pad_until_end` off, enabled, `num_packets` 1, `frame_len` = captured length + 4 (the FCS; F-06 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md)) | `common/capture/captureimport.cpp:138-153`, `common/capture/capturetiming.h:58-61` |
-| **Rate** | `packets_per_sec` = 1e9 / the nanoseconds to the next packet, only if both have a time stamp and the difference is positive; the previous stream takes the rate to the next packet and the last one keeps its own (the rate of the packet before it); an SPB has no rate | `common/capture/capturetiming.h:33-52`, `common/capture/captureimport.cpp:155-163` |
-| **Cancel and progress** | the import checks the stop flag after each packet and reports a percentage of the file bytes consumed (compressed bytes for gzip) once per batch | `common/capture/captureimport.cpp:168-169`, `:180-188` |
-| **Not used** | FCS length (`if_fcslen`, the PCAP bits), the original length, the interface name and the packet's interface after the link type check are read by the reader but do not change the streams | `common/capture/captureimport.cpp:116-153` (no use of them) |
-| **Not a path through TShark** | the Preview import starts no process: no `tshark`, no `gzip`, no `awk`, no temporary file | `common/pcapfileformat.cpp:162-164` returns before the code that starts them |
+| **Link type** | only Ethernet (link type 1) becomes a stream. In a **PCAP** the raw `network` field is compared with 1, so a link type with the FCS bits set (`pcap-fcs-flag.pcap`) is refused, as the previous importer does; the check is made before any packet, even with none. In a **PCAPNG** the link type of the interface that a packet uses is checked when the packet arrives: an interface of another type that no packet uses does no harm (`pcapng-linktype-105-unused.pcapng` imports), one that a packet uses fails the import | `common/capture/captureimport.cpp:34`, `:99-102`, `:111-118` |
+| **One stream per packet** | a `HexDump` stream with the captured bytes, `pad_until_end` off, enabled, `num_packets` 1, `frame_len` = content length + 4 (the FCS; F-06 in [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md)). When the capture declares an FCS of 4 bytes (`if_fcslen`) and the whole frame was captured, the content leaves those 4 bytes out, so `frame_len` counts the FCS once (`pcapng-fcslen.pcapng`: 64 and 74, E7); the PDML path gives all the captured bytes | `common/capture/captureimport.cpp:169-186`, `common/capture/capturetiming.h:58-75` |
+| **Rate** | `packets_per_sec` = 1e9 / the nanoseconds to the next packet, only if both have a time stamp and the difference is positive; the previous stream takes the rate to the next packet and the last one keeps its own (the rate of the packet before it); an SPB has no rate | `common/capture/capturetiming.h:33-52`, `common/capture/captureimport.cpp:188-193` |
+| **Cancel and progress** | the import checks the stop flag after each packet and reports a percentage of the file bytes consumed (compressed bytes for gzip) once per batch | `common/capture/captureimport.cpp:201`, `:210-218` |
+| **Not used** | the FCS length when it is not 4 (Ethernet has only a 4-byte FCS: a writer that declares bits is ignored), the interface name and the packet's interface after the link type check are read by the reader but do not change the streams | `common/capture/capturetiming.h:63-72` |
+| **No process on the direct path** | the direct import (`ViaPdml` off) starts no process for PCAP, PCAPNG or gzip: no `tshark`, no `gzip`, no `awk`; the temporary file and `tshark` come only for a format Rust does not read (next paragraph) | `common/pcapfileformat.cpp:532-536` (`open()`), `:485-529` (`openRust()`) |
 
-The Preview path is taken only when `RustPreview` is on **and** `ViaPdml` is off (`common/pcapfileformat.cpp:162-164`). With the PDML option the current importer is used.
+By default (`UseLegacyImporter` off) `PcapFileFormat::open()` goes to `openRust()` (`common/pcapfileformat.cpp:532-536`): with `ViaPdml` (the default) tshark dissects the capture and the Rust reader gives the bytes (`openPdmlWithRust()`, `:428`); without it the direct path reads everything (`openWithRust()`, `:142`). A capture the Rust reader does not know (`ErrorCode::NotACapture`: snoop and other formats) is first converted by tshark to a temporary PCAP (`convertToStandardPcap()`, `tshark -r<file> -Fnsecpcap -w -`, through `runTshark()`: cancellable and checked for its exit code); the Rust reader reads the conversion and the error texts name the user's file. If the conversion fails the error is `<file> is not a valid PCAP or PCAPNG file, and tshark could not convert it: <reason>` (`common/pcapfileformat.cpp:496-514`). A file name with an unpaired UTF-16 surrogate is refused before it is opened (`ErrorCode::Io`, `common/capture/rustcapturereader.cpp:173-178`).
+
+## Export: what saving as PCAP or PCAPNG writes (OST-114)
+
+`PcapFileFormat::save()` writes through the Rust writer (`rust/crates/ost-capture/src/writer.rs`; contract in [FFI_CONTRACT.md](FFI_CONTRACT.md), "The writer"). The format comes from the extension: `.pcapng` (any case) gives PCAPNG, anything else PCAP. The file always has one Ethernet interface, nanosecond time stamps and big endian numbers; the PCAP has the same bytes as the save of 1.3.0 (test `pcapOutputIsUnchanged`, reference `tests/corpus/export/streams-3.pcap`). The snaplen is 65535 and becomes 262 144 when a frame is longer than 65535 bytes: no frame is cut any more. A frame above 262 144 bytes is an error, and the file is not created. Any error while writing is reported ("Unable to write <file>: <reason>") and the half-written file is deleted.
+
+What is **not** kept, because the streams do not hold it: comments, interfaces and options of the original capture (a PCAPNG gets one interface with `if_tsresol` only), the original time stamps (they are rebuilt from the rate of each stream: 0 for the first packet, then the interval `1e9 / rate`, as in 1.3.0), the FCS (`orig_len` is `frame_len - 4`; the 4 bytes are not written) and everything of the stream that is not its frame (the other protocols are expanded into the frame bytes). PCAPNG is only written, never needed to read back: the reader of Ostinato and tshark read it.
 
 ## Limits
 
@@ -80,8 +86,8 @@ The limits are those of [FFI_CONTRACT.md](FFI_CONTRACT.md), "Limits": 262 144 by
 
 The import writes the text that the dialog shows. Two shapes:
 
-- the file could not be opened or its header is bad (`reader.open()` returns false): `openErrorText()` (`common/capture/captureimport.cpp:42-65`), which keeps the texts of the current importer where it has one;
-- an error while reading: `<file name>: packet <n>: <message of the reader>` with `n` = the packets read before the error + 1 (`common/capture/captureimport.cpp:172-177`).
+- the file could not be opened or its header is bad (`reader.open()` returns false): `openErrorText()` (`common/capture/captureimport.cpp:48-74`), which keeps the texts of the previous importer where it has one;
+- an error while reading: `<file name>: packet <n>: <message of the reader>` with `n` = the packets read before the error + 1 (`common/capture/captureimport.cpp:205-208`).
 
 | Code | Message of the reader | At open, the user reads | While reading, the user reads |
 |---|---|---|---|
@@ -99,8 +105,8 @@ The import writes the text that the dialog shows. Two shapes:
 | `CorruptCompressed` | `Corrupt gzip data: <text of flate2>` (`source.rs:131`) | `<path>: <message>` | `<name>: packet <n>: Corrupt gzip data: ...` |
 | `OutOfMemory` | `Out of memory building a batch` (`reader.rs:194`), `Out of memory reading a block` (`reader.rs:253`), `Out of memory adding an interface` (`reader.rs:573`, `:577`) | `<path>: <message>` | `<name>: packet <n>: Out of memory ...` |
 | `Internal` | made in C++: the text of the exception (`internal error in the capture library: ...`), `capture library version <n>, expected <m>`, `not open` (`common/capture/rustcapturereader.cpp:145`, `:163-166`, `:198`) | `<path>: <message>` | `<name>: packet 1: <message>` |
-| (link type) | not a code of the reader; made by the import | `<name> has non-ethernet encapsulation (<n>) which is not supported - Sorry!` (PCAP, `captureimport.cpp:108-111`) | `<name>: packet <n> has link type <l>, which is not supported (only Ethernet, 1)` (PCAPNG, `captureimport.cpp:121-125`) |
+| (link type) | not a code of the reader; made by the import | `<name> has non-ethernet encapsulation (<n>) which is not supported - Sorry!` (PCAP, `captureimport.cpp:99-103`) | `<name>: packet <n> has link type <l>, which is not supported (only Ethernet, 1)` (PCAPNG, `captureimport.cpp:114-117`) |
 
-The texts of the current importer that this keeps are the ones of `Unable to open file`, `Unable to read magic`, `is too short`, `is not a valid PCAP`, the version text and the encapsulation text; the others are new and are the reason for the category E6 of `tests/corpus/expected-differences.txt`. The test helper `errorKind()` (`tests/corpusdump.h`) groups both importers' texts into categories so they can be compared.
+The texts of the previous importer that this keeps are the ones of `Unable to open file`, `Unable to read magic`, `is too short`, `is not a valid PCAP`, the version text and the encapsulation text; the others are new and are the reason for the category E6 of `tests/corpus/expected-differences.txt`. The test helper `errorKind()` (`tests/corpusdump.h`) groups both importers' texts into categories so they can be compared.
 
-When the reader fails in the middle of a file, the packets before the error **are discarded**: the import returns false and the user gets the error, not a partial list (`common/capture/captureimport.cpp:172-178`). The current importer does not always fail like that: for a corrupt gzip it imports whatever the external `gzip` wrote, and for a PCAPNG that TShark cannot convert completely it imports what TShark wrote (categories E5 and E2 of the report, **[observed]** in `tests/corpus/legacy/bad-crc.pcap.gz.txt` and `tests/corpus/legacy/pcapng-trunc-block.pcapng.txt`).
+When the reader fails in the middle of a file, the packets before the error **are discarded**: the import returns false and the user gets the error, not a partial list (`common/capture/captureimport.cpp:205-208`). The previous importer does not always fail like that: for a corrupt gzip it imports whatever the external `gzip` wrote, and for a PCAPNG that TShark cannot convert completely it imports what TShark wrote (categories E5 and E2 of the report, **[observed]** in `tests/corpus/legacy/bad-crc.pcap.gz.txt` and `tests/corpus/legacy/pcapng-trunc-block.pcapng.txt`).

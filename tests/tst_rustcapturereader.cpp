@@ -153,6 +153,7 @@ private slots:
     void readsPcapInBatches();
     void unicodePath();
     void missingFile();
+    void unpairedSurrogatePathFails();
     void notACapture();
     void failedBatchCarriesPacketsBefore();
     void gzipPcapng();
@@ -161,7 +162,7 @@ private slots:
 
 void TestRustCaptureReader::versionMatches()
 {
-    QCOMPARE(ostinato::capture::ffi_version(), RustCaptureReader::kFfiVersion);
+    QCOMPARE(ostinato::capture::ffi_version(), kCaptureFfiVersion);
 }
 
 void TestRustCaptureReader::corpusMatchesExpectations_data()
@@ -238,6 +239,19 @@ void TestRustCaptureReader::missingFile()
     const Batch b = reader.nextBatch(10, 0);
     QVERIFY(b.status == BatchStatus::Failed);
     QVERIFY(b.error.code == ErrorCode::Io);
+}
+
+// Qt would change the lone surrogate to U+FFFD and open another file
+void TestRustCaptureReader::unpairedSurrogatePathFails()
+{
+    RustCaptureReader reader;
+    Error error;
+    QVERIFY(!reader.open(corpusPath("bad") + QChar(0xD800), OpenOptions(),
+                         error));
+    QVERIFY(error.code == ErrorCode::Io);
+    QCOMPARE(error.message,
+             QStringLiteral("The file name has a character that cannot be "
+                            "converted to UTF-8"));
 }
 
 void TestRustCaptureReader::notACapture()

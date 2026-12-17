@@ -6,7 +6,9 @@
 name: Rust
 
 on:
+  # Pushes to other branches get their CI from the pull request: one run per commit
   push:
+    branches: [main]
     paths:
       - 'rust/**'
       - 'rust-toolchain.toml'

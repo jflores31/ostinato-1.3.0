@@ -17,7 +17,7 @@ Each capture has two companion files:
 
 And for the whole corpus:
 
-- `rust/<capture>.txt`: what the Rust importer (Preview) makes of the capture,
+- `rust/<capture>.txt`: what the Rust importer makes of the capture,
   in the same format as `legacy/` but without the `tools` line (it needs no
   external tool). `tst_capturecorpus` checks it too.
 - `expected-differences.txt`: the captures where the two references differ,
@@ -98,12 +98,14 @@ whole file at the first bad packet.
 
 The references were made on Windows with tshark 5.0.0 (Wireshark 5.0.0) and
 GNU gzip 1.15 from Git for Windows. The PCAPNG ones depend on that tshark
-version, since tshark converts them to PCAP first.
+version, since tshark converts them to PCAP first. TShark 4.2.2 from Ubuntu
+24.04 gives the same results; the `linux-release` CI job installs it.
 
 ## The Rust references and the expected differences
 
-`rust/<capture>.txt` is made by `dumpImport()` like the legacy ones, with
-`RustPreview` on (`PcapFileFormat` with `ViaPdml` and `DoDiff` off). The
+`rust/<capture>.txt` is made by `dumpImport()` like the legacy ones, with the
+default importer (`PcapFileFormat` with `ViaPdml` and `DoDiff` off; the legacy
+ones add `UseLegacyImporter`). The
 `error-kind` values add `corrupt-compressed`, `decompressed-limit` and
 `out-of-memory`, the categories of the Rust importer's texts (see
 `errorKind()` in `tests/corpusdump.h`).
@@ -112,13 +114,14 @@ version, since tshark converts them to PCAP first.
 are not equal:
 
 ```
-<capture> E1|E2|E3|E4|E5|E6 <reason>
+<capture> E1|E2|E3|E4|E5|E6|E7 <reason>
 ```
 
 Lines that start with `#` and empty lines are ignored; the file's own header
 explains the categories (E1 unknown magic, E2 PCAPNG through tshark, E3 Simple
 Packet Block without a time stamp, E4 PCAPNG with several link types, E5 gzip
-without looking at how it ended, E6 error text of another category). The test
+without looking at how it ended, E6 error text of another category, E7 the FCS
+the capture declares, which the direct Rust path does not import twice). The test
 `referencesAgree` compares, capture by capture, the legacy reference (without
 its `tools` line) with the Rust one: if they differ the capture must be in the
 file, and if they agree it must not be. `expectedDifferencesNameCaptures`
@@ -150,6 +153,10 @@ for the tools in this order:
 current importer) and `rust/<capture>.txt` (from the Rust one) instead of
 comparing, and every row passes. Do it only on purpose, and
 review the diff against the `.expect` files.
+
+## Export reference
+
+`export/streams-3.pcap` is what `PcapFileFormat::save()` of 1.3.0 wrote for the three streams of `tst_pcapexport` (60, 61 and 1514 bytes, rates 1000, 2000 and none): `pcapOutputIsUnchanged` compares the Rust writer with it. `OST_CORPUS_WRITE_REFERENCES=1` rewrites it.
 
 ## Big captures for benchmarks
 

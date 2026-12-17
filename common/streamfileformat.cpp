@@ -49,10 +49,13 @@ QStringList StreamFileFormat::supportedFileTypes(Operation op)
 {
     QStringList fileTypes;
 
-    fileTypes
-        << "Ostinato (*.ostm)"
-        << "PCAP (*.pcap)"
-        << "PDML (*.pdml)";
+    // opening also reads gzip; saving writes PCAP and PCAPNG
+    fileTypes << "Ostinato (*.ostm)";
+    if (op == kOpenFile)
+        fileTypes << "PCAP (*.pcap *.pcapng *.pcap.gz *.pcapng.gz)";
+    else
+        fileTypes << "PCAP (*.pcap)" << "PCAPNG (*.pcapng)";
+    fileTypes << "PDML (*.pdml)";
 
     if (op == kSaveFile)
         fileTypes << "PythonScript (*.py)";
