@@ -125,7 +125,6 @@ target_link_libraries(ostproto PUBLIC
     Qt6::Core
     Qt6::Network
     Qt6::Xml
-    Qt6::Qml
     )
 # The engine of the user scripts: only userscript.cpp includes quickjs.h
 target_link_libraries(ostproto PRIVATE ostquickjs)

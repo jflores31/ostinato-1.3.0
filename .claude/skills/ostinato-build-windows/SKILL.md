@@ -84,7 +84,6 @@ Only when the user asks; each publish, tag push and package push is outward-faci
 | `LNK2001` on `version`/`revision` | a `char *` declaration somewhere | MSVC decorates the type: declare them only through `common/version.h` (`extern const char *`) |
 | drone fails to start, `STATUS_DLL_NOT_FOUND`, or finds no interfaces | old WinPcap in `System32` loaded first, or Npcap missing | drone delay-loads `wpcap.dll`/`Packet.dll` from `System32\Npcap` (`SetDllDirectoryW`); install Npcap |
 | install fails in windeployqt with `EXECUTABLE "/ostinato.exe"` | versionless `qt_generate_deploy_script` is a macro and expands `${QT_DEPLOY_BIN_DIR}` at configure time | use `qt6_generate_deploy_script` |
-| distribution with Qt Quick, OpenGL, shader compilers, `qml/` (~90 MB) | ostinato links Qt Qml (for `QJSEngine`), windeployqt treats it as a QML app | keep `--no-quick-import --no-opengl-sw --no-system-d3d-compiler --no-system-dxc-compiler --skip-plugin-types qmltooling,generic` |
 | `Ostinato.exe` replaces `ostinato.exe` | Windows file names ignore case | launchers build to `out/build/<preset>/launcher/` |
 | white lines in table cells or odd focus frames under a theme | the Qt 6.8 `windows11` style draws under style sheets | ThemeManager uses Fusion with a theme; do not remove it |
 | `QApplication::style()->name()` is empty | with a style sheet set, `style()` is the nameless style sheet proxy | read the name with no style sheet set |

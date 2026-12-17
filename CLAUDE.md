@@ -74,6 +74,7 @@ cargo deny --manifest-path rust/Cargo.toml check     # needs cargo-deny
 | Qt 6.12.1 `msvc2022_64` (kit of the base package `qt.qt6.6121.win64_msvc2022_64`, extracted by hand: see the note below the table; 6.8.3 stays installed beside it) | `C:\Qt\6.12.1\msvc2022_64` (`CMAKE_PREFIX_PATH` in `CMakePresets.json`) |
 | protobuf **3.21.12** | vcpkg manifest (`vcpkg.json` overrides), triplet `x64-windows-static-md`, `vcpkg_installed/` |
 | Rust 1.100.1 (rustup, `rust-toolchain.toml`) + Corrosion 0.6.1 (fetched by CMake) + cxx 1.0.206 | `%USERPROFILE%\.cargo\bin` in `PATH`; the workspace is `rust/`; cargo-deny and cargo-about only for the checks of `rust.yml` |
+| QuickJS-NG 0.18.0 | downloaded by CMake (`cmake/OstQuickJS.cmake`, SHA-256 pinned), static in `ostproto` |
 | Npcap SDK 1.17 | `D:\SDK\npcap-sdk` (`NPCAP_SDK_DIR`) |
 | Npcap runtime | installed on the PC, not redistributable |
 
@@ -150,6 +151,8 @@ Plugins sit next to the executables (no `qt.conf`). Npcap must be installed on t
 
 **Rust capture reader**: `PcapFileFormat::open()` goes through the Rust reader by default (`openRust()` in `common/pcapfileformat.cpp`): `openPdmlWithRust()` with `ViaPdml` (tshark dissects, Rust gives the bytes) or `openWithRust()` without it; the importer of 1.3.0 is behind `UseLegacyImporter` ("Use the previous importer") and goes in OST-115. A capture Rust does not read (`ErrorCode::NotACapture`) is converted to a temporary PCAP by tshark (`convertToStandardPcap()` through `runTshark()`, `-w -`). With a declared FCS of 4 the direct path leaves it out of the content (`importedContentLen()`, `capturetiming.h`), so `frame_len` counts it once. The contract of the bridge (versions, ownership, one thread, errors as values, limits, UTF-8 paths) is `docs/next/FFI_CONTRACT.md`: change the bridge only with a version bump on both sides. The Rust code is in `ostinato.exe` only, not in `drone`. Saving goes through the Rust writer too (`RustCaptureWriter`, `common/capture/rustcapturewriter.*`, `PcapFileFormat::save()`): PCAP or PCAPNG by the extension, snaplen 65535 or 262144 when a frame is longer, nothing cut, errors reported (bridge version 2). `captureimporttool` (`tests/`) compares the two importers and measures them; its results are in `docs/next/IMPORT_COMPATIBILITY_REPORT.md`.
 
+**User scripts**: QuickJS-NG in `common/userscript.cpp`; one runtime and one context per thread; each entry gets 1 s, 64 MiB and 256 KiB of stack, and a nested entry shares the deadline of the outer one; a stop by a limit while sending disables the script until its program changes; no `quickjs-libc` (no file, network or process access).
+
 **Critical invariant**: `statsDock` with objectName `"statsDock"` MUST remain a QDockWidget in BottomDockWidgetArea — `portstatswindow.cpp` calls `mainWindow->findChild<QDockWidget*>("statsDock")` and `tabifyDockWidget(statsDock, dock)` to attach per-stream-stats docks.
 
 **Layout versioning**: `kMainWindowLayoutVersion = 4` (Qt 6 port), key `kLayoutVersionKey` (`"mainWindow/layoutVersion"`, `settings.h`). If the saved version differs or `restoreState()` fails, the default layout is used. Increment it whenever docks are added or removed, or the saved state format changes.
@@ -175,7 +178,7 @@ Plugins sit next to the executables (no `qt.conf`). Npcap must be installed on t
 - **protobuf stays at 3.21.12**: the last release without abseil and with `cc_generic_services`, which the RPC layer uses.
 - `version`/`revision` are `extern const char *` (`common/version.h`): with MSVC the type is part of the decorated name, a `char *` declaration fails to link.
 - drone delay-loads `wpcap.dll`/`Packet.dll` from `System32\Npcap` (`SetDllDirectoryW`): `System32` may hold an old WinPcap.
-- Deployment uses `qt6_generate_deploy_script`, not the versionless macro (a macro expands `${QT_DEPLOY_BIN_DIR}` at configure time), and windeployqt without Qt Quick/OpenGL/QML debugging (ostinato links Qt Qml only for `QJSEngine`).
+- Deployment uses `qt6_generate_deploy_script`, not the versionless macro (a macro expands `${QT_DEPLOY_BIN_DIR}` at configure time), and windeployqt without the OpenGL fallback or the shader compilers (ostinato is a Qt Widgets application, with no Qt Quick).
 - The launchers build to `out/build/<preset>/launcher/`: Windows file names ignore case, `Ostinato.exe` would overwrite `ostinato.exe`.
 - `.github/CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` and `FUNDING.yml` are upstream's, about upstream; `.github/workflows/` and `.github/scripts/` are this repo's. `README.md` keeps the upstream author's note.
 

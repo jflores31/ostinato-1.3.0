@@ -7,7 +7,7 @@ set(OSTINATO_REVISION "custom@" CACHE STRING "Revision string embedded in the bi
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets Network Xml Svg Qml Test)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets Network Xml Svg Test)
 if(WIN32)
     find_package(protobuf CONFIG REQUIRED)
 else()
@@ -67,9 +67,8 @@ if(WIN32)
     # windeployqt, with the plugins next to the executables (bin/platforms/
     # and so on: no qt.conf needed). The compiler runtime comes from
     # InstallRequiredSystemLibraries below, as DLLs next to the executables.
-    # ostinato links Qt Qml for QJSEngine only (user script protocols), so
-    # no Qt Quick, OpenGL fallback, shader compilers, QML debugging or touch
-    # plugins: Qt6Qml.dll itself needs just Qt6Core and Qt6Network.
+    # ostinato is a Qt Widgets application without Qt Quick, so no OpenGL
+    # fallback, shader compilers or touch plugins.
     # qt6_ function, not the versionless macro: a macro would expand
     # ${QT_DEPLOY_BIN_DIR} now, when it is still empty, not at install time.
     qt6_generate_deploy_script(
@@ -82,9 +81,9 @@ qt_deploy_runtime_dependencies(
     PLUGINS_DIR \"\${QT_DEPLOY_BIN_DIR}\"
     NO_TRANSLATIONS
     NO_COMPILER_RUNTIME
-    DEPLOY_TOOL_OPTIONS --no-quick-import --no-opengl-sw
+    DEPLOY_TOOL_OPTIONS --no-opengl-sw
         --no-system-d3d-compiler --no-system-dxc-compiler
-        --skip-plugin-types qmltooling,generic
+        --skip-plugin-types generic
 )")
     install(SCRIPT "${deploy_script}")
 
