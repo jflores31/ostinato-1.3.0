@@ -27,6 +27,7 @@ Phase 1 commits cited below: OST-002 PCAP import `6be5dab`; OST-003 signature pa
 | F-15 | QtScript / QScriptEngine is legacy | partial | user scripts run on `QJSEngine` (`common/userscript.cpp:37`), with no interrupt, timeout or memory limit; drone also runs them (`common/CMakeLists.txt:85`, `common/CMakeLists.txt:117`, `common/protocolmanager.cpp:142-143`) | `907649e`, `9e43b7c` | QuickJS-NG with a sandbox: S2 |
 | F-16 | little automated test coverage | partial | 18 Qt Test executables (`tests/CMakeLists.txt:14` onward); none for `.ossn`/`.ostm`; RPC covered only by the length limit (`tests/tst_netinput.cpp:209-242`) | OST-002 to OST-005b, OST-008, OST-009 | session, stream and RPC fixtures, fuzzing: S3 |
 | F-17 | protobuf and session schemas are a compatibility contract | open | `common/protocol.proto:21`, `common/protocol.proto:24-34`; version gate `server/myservice.cpp:801-802`, `rpc/rpcconn.cpp:328-335`; `common/fileformat.proto:31-37`; `common/nativefileformat.cpp:157-162`; no fixtures | -- | old-session and RPC fixtures, migration path: Phase 2 |
+| F-18 | PDML gap fill copied bytes without checking the captured length | fixed | `appendHexDumpProto()` copied `size` bytes from `pktBuf_` at `offset` with no bound (`common/pdmlreader.cpp:520-531` in 1.3.0); the only filter before it compared `pos + size` with `frame_len`, the original length of the packet, while `pktBuf_` holds the captured bytes, so on a cut capture a `<proto>` with `pos` between the two lengths read past the buffer (and with no `size` attribute `pos` could reach `frame_len + 1`). Now the copy is clipped to `pktBuf_.size()` in that one function; test `pdmlGapBeyondCapturedBytes` (`tests/tst_pdmlimport.cpp`, both importers) | OST-116 | -- |
 
 ## Upstream corrections R-01 to R-12 (Plan section 25.5)
 
@@ -47,4 +48,4 @@ Phase 1 commits cited below: OST-002 PCAP import `6be5dab`; OST-003 signature pa
 
 ## Counts
 
-17 findings: fixed 4 (F-03, F-05, F-07, F-10), partial 9 (F-01, F-02, F-04, F-06, F-08, F-09, F-12, F-15, F-16), open 4 (F-11, F-13, F-14, F-17). 12 corrections: partial 4 (R-01, R-07, R-09, R-10), open 5 (R-02, R-05, R-06, R-08, R-11), n/a 3 (R-03, R-04, R-12).
+17 findings (F-18, found later in OST-116, is not one of them and is fixed): fixed 4 (F-03, F-05, F-07, F-10), partial 9 (F-01, F-02, F-04, F-06, F-08, F-09, F-12, F-15, F-16), open 4 (F-11, F-13, F-14, F-17). 12 corrections: partial 4 (R-01, R-07, R-09, R-10), open 5 (R-02, R-05, R-06, R-08, R-11), n/a 3 (R-03, R-04, R-12).

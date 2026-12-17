@@ -519,6 +519,13 @@ void PdmlReader::readField(PdmlProtocol *pdmlProto,
 
 void PdmlReader::appendHexDumpProto(int offset, int size)
 {
+    // pos/size come from the PDML, which describes the original packet: only
+    // the captured bytes (pktBuf_) can be copied
+    const qint64 avail = qint64(pktBuf_.size()) - offset;
+    if (offset < 0 || size <= 0 || avail <= 0)
+        return;
+    size = int(qMin<qint64>(size, avail));
+
     OstProto::Protocol *proto = currentStream_->add_protocol();
     OstProto::HexDump *hexDump = proto->MutableExtension(OstProto::hexDump);
 

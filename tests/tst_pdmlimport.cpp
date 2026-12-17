@@ -156,6 +156,8 @@ private slots:
     void doDiffQuietWhenEqual();
     void doDiffReportsChangedByte_data();
     void doDiffReportsChangedByte();
+    void pdmlGapBeyondCapturedBytes_data();
+    void pdmlGapBeyondCapturedBytes();
 
 private:
     // A copy of a file of the corpus cut to its first `size` bytes
@@ -511,6 +513,75 @@ void TestPdmlImport::doDiffReportsChangedByte()
              qPrintable(error));
     QVERIFY2(!error.contains("packet 1: ") && !error.contains("packet 3: "),
              qPrintable(error));
+}
+
+void TestPdmlImport::pdmlGapBeyondCapturedBytes_data()
+{
+    cancelStopsTshark_data();
+}
+
+// Packet 1 has 60 captured bytes, but its PDML says it had 200 and has a
+// protocol at byte 100: the gap before it is filled with the captured bytes
+// only (14 to 60), never with what lies beyond them
+void TestPdmlImport::pdmlGapBeyondCapturedBytes()
+{
+    QFETCH(bool, rust);
+
+    QString pdml = readText(corpusPath("pdml/pcap-le-usec.pcap.pdml"));
+    const QString lenField = QStringLiteral(
+        "name=\"frame.len\" showname=\"Frame Length: 60 bytes (480 bits)\" "
+        "size=\"0\" pos=\"0\" show=\"60\"");
+    QVERIFY(pdml.contains(lenField));
+    pdml.replace(lenField, QString(lenField).replace("show=\"60\"",
+                                                     "show=\"200\""));
+    const qsizetype eth = pdml.indexOf(QStringLiteral("<proto name=\"eth\""));
+    QVERIFY(eth > 0);
+    const QString endTag = QStringLiteral("</proto>");
+    const qsizetype ethEnd = pdml.indexOf(endTag, eth) + endTag.size();
+    pdml.insert(ethEnd, QStringLiteral(
+        "\n  <proto name=\"ostgap\" pos=\"100\" size=\"4\" showname=\"gap\">"
+        "</proto>"));
+    const QString pdmlPath = dir_.filePath(QStringLiteral("gap.pdml"));
+    QFile pdmlFile(pdmlPath);
+    QVERIFY(pdmlFile.open(QIODevice::WriteOnly));
+    QVERIFY(pdmlFile.write(pdml.toUtf8()) > 0);
+    pdmlFile.close();
+
+    // the bytes 14 to 60 of packet 1: after the file header (24) and the
+    // record header (16)
+    QFile pcap(corpusPath("pcap-le-usec.pcap"));
+    QVERIFY(pcap.open(QIODevice::ReadOnly));
+    const QByteArray expected = pcap.readAll().mid(24 + 16 + 14, 60 - 14);
+    QCOMPARE(expected.size(), 46);
+
+    qputenv("FAKE_TSHARK_MODE", "partial");
+    qputenv("FAKE_TSHARK_PDML", QFile::encodeName(pdmlPath));
+    OstProtoLib::setExternalApplicationPaths(QStringLiteral(FAKE_TSHARK),
+                                             QString());
+
+    PcapFileFormat fmt;
+    fmt.setImportOptions({{"ViaPdml", true}, {"DoDiff", false},
+                          {"UseLegacyImporter", !rust}});
+    OstProto::StreamConfigList streams;
+    QString error;
+    QVERIFY2(fmt.open(corpusPath("pcap-le-usec.pcap"), streams, error),
+             qPrintable(error));
+    QCOMPARE(streams.stream_size(), 3);
+
+    // the first HexDump is the gap; the ostgap protocol that follows adds
+    // its own 4 bytes, zero padded (they are not read from the capture)
+    const OstProto::Stream &stream = streams.stream(0);
+    QByteArray gap;
+    for (int i = 0; i < stream.protocol_size(); ++i) {
+        const OstProto::Protocol &proto = stream.protocol(i);
+        if (proto.protocol_id().id() != OstProto::Protocol::kHexDumpFieldNumber)
+            continue;
+        const std::string &content =
+            proto.GetExtension(OstProto::hexDump).content();
+        gap = QByteArray(content.data(), qsizetype(content.size()));
+        break;
+    }
+    QCOMPARE(gap, expected);
 }
 
 QTEST_GUILESS_MAIN(TestPdmlImport)
