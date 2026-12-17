@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "capture/capturetiming.h"
 #include "capture/framediff.h"
 #include "capture/packetsource.h"
+#include "capture/rustcapturewriter.h"
 #include "capture/streamlistdiff.h"
 #include "pdmlreader.h"
 #include "ostprotolib.h"
@@ -804,90 +805,92 @@ bool PcapFileFormat::readPacket(PcapPacketHeader &pktHdr, QByteArray &pktBuf,
 bool PcapFileFormat::save(const OstProto::StreamConfigList streams,
         const QString fileName, QString &error)
 {
-    bool isOk = false;
-    QFile file(fileName);
-    PcapFileHeader fileHdr;
-    PcapPacketHeader pktHdr;
+    const int count = streams.stream_size();
 
-    if (!file.open(QIODevice::WriteOnly))
-        goto _err_open;
-
-    fd_.setDevice(&file);
-    // fd_ is a member reused across calls: a failed import leaves it in
-    // ReadPastEnd and a QDataStream not in Ok state writes nothing
-    fd_.resetStatus();
-
-    fileHdr.magicNumber = kNanoSecondPcapFileMagic;
-    fileHdr.versionMajor = kPcapFileVersionMajor;
-    fileHdr.versionMinor = kPcapFileVersionMinor;
-    fileHdr.thisZone = 0;
-    fileHdr.sigfigs = 0;
-    fileHdr.snapLen = kMaxSnapLen;
-    fileHdr.network = kDltEthernet; 
-
-    fd_ << fileHdr.magicNumber;
-    fd_ << fileHdr.versionMajor;
-    fd_ << fileHdr.versionMinor;
-    fd_ << fileHdr.thisZone;
-    fd_ << fileHdr.sigfigs;
-    fd_ << fileHdr.snapLen;
-    fd_ << fileHdr.network;
-
-    emit status("Writing Packets...");
-    emit target(streams.stream_size());
-
-    pktHdr.tsSec = 0;
-    pktHdr.tsUsec = 0;
-    for (int i = 0; i < streams.stream_size(); i++)
+    // First pass, lengths only: a frame the file cannot hold is refused before
+    // the file is touched, and the snaplen is the standard 65535 unless a frame
+    // needs more (the longest an import accepts)
+    quint32 snapLen = kMaxSnapLen;
+    for (int i = 0; i < count; i++)
     {
         StreamBase s;
-        
+
+        s.setId(i);
+        s.protoDataCopyFrom(streams.stream(i));
+        const int len = s.frameProtocolLength(0); // FIXME: stream index = 0
+
+        if (quint32(len) > kMaxImportSnapLen)
+        {
+            error = QString(tr("Stream %1 has a frame of %2 bytes; the "
+                               "longest frame that can be saved is %3 bytes"))
+                        .arg(i + 1).arg(len).arg(kMaxImportSnapLen);
+            return false;
+        }
+        if (quint32(len) > kMaxSnapLen)
+            snapLen = kMaxImportSnapLen;
+    }
+
+    // PCAPNG by the extension; everything else is PCAP
+    const OstCapture::Format format =
+        fileName.endsWith(QStringLiteral(".pcapng"), Qt::CaseInsensitive)
+            ? OstCapture::Format::PcapNg : OstCapture::Format::Pcap;
+
+    RustCaptureWriter writer;
+    OstCapture::Error writeError;
+    if (!writer.create(fileName, format, snapLen, writeError))
+    {
+        error = QString(tr("Unable to open file: %1 (%2)"))
+                    .arg(fileName, writeError.message);
+        return false;
+    }
+
+    emit status("Writing Packets...");
+    emit target(count);
+
+    quint64 tsSec = 0;
+    quint32 tsNsec = 0;
+    for (int i = 0; i < count; i++)
+    {
+        StreamBase s;
+
         s.setId(i);
         s.protoDataCopyFrom(streams.stream(i));
         const QByteArray frame = importedFrame(s);
+        const quint32 origLen = quint32(s.frameLen() - 4); // FCS; FIXME: Hardcoding
 
-        pktHdr.inclLen = frame.size();
-        pktHdr.origLen = s.frameLen() - 4; // FCS; FIXME: Hardcoding
+        qDebug("savepcap i=%d, incl/orig len = %d/%u", i,
+                int(frame.size()), origLen);
 
-        qDebug("savepcap i=%d, incl/orig len = %d/%d", i, 
-                pktHdr.inclLen, pktHdr.origLen);
-
-        if (pktHdr.inclLen > fileHdr.snapLen)
-            pktHdr.inclLen = fileHdr.snapLen;
-
-        fd_ << pktHdr.tsSec;
-        fd_ << pktHdr.tsUsec;
-        fd_ << pktHdr.inclLen;
-        fd_ << pktHdr.origLen;
-        fd_.writeRawData(frame.constData(), pktHdr.inclLen);
+        if (!writer.write(qint64(tsSec), tsNsec, origLen, frame, writeError))
+            goto _err_write;
 
         if (s.packetRate())
         {
             quint64 delta = quint64(1e9/s.packetRate());
-            pktHdr.tsSec += delta/quint32(1e9);
-            pktHdr.tsUsec += delta % quint32(1e9);
+            tsSec += delta/quint32(1e9);
+            tsNsec += delta % quint32(1e9);
         }
 
-        if (pktHdr.tsUsec >= quint32(1e9))
+        if (tsNsec >= quint32(1e9))
         {
-            pktHdr.tsSec++;
-            pktHdr.tsUsec -= quint32(1e9);
+            tsSec++;
+            tsNsec -= quint32(1e9);
         }
 
         emit progress(i);
     }
 
-    file.close();
+    if (!writer.finish(writeError))
+        goto _err_write;
 
-    isOk = true;
-    goto _exit;
+    return true;
 
-_err_open:
-    error = QString(tr("Unable to open file: %1")).arg(fileName);
-    goto _exit;
-
-_exit:
-    return isOk;
+_err_write:
+    // not a half written file
+    QFile::remove(fileName);
+    error = QString(tr("Unable to write %1: %2"))
+                .arg(fileName, writeError.message);
+    return false;
 }
 
 QDialog* PcapFileFormat::openOptionsDialog()

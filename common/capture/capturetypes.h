@@ -18,7 +18,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _CAPTURE_TYPES_H
 #define _CAPTURE_TYPES_H
 
-// Qt types of the capture reader contract (version 1) of rust/crates/ost-ffi.
+// Qt types of the capture reader and writer contract (version 2) of
+// rust/crates/ost-ffi.
 // The enums have the numbers of the bridge: rustcapturereader.cpp checks them
 // at compile time. Only Qt is used here, so the header needs no CXX.
 
@@ -27,6 +28,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QString>
 
 namespace OstCapture {
+
+// Version of the bridge contract this code was written for: both sides check it
+constexpr quint32 kCaptureFfiVersion = 2;
 
 enum class Format : quint32 { Unknown = 0, Pcap = 1, PcapNg = 2 };
 
@@ -46,6 +50,7 @@ enum class ErrorCode : quint32 {
     CorruptCompressed = 12,
     Internal = 13, // only the C++ side makes it: a caught exception, a bad version
     OutOfMemory = 14,
+    InvalidExportPacket = 15, // the writer refuses a packet or an unknown format
 };
 
 enum class BatchStatus : quint32 { More = 0, Eof = 1, Failed = 2 };
@@ -69,6 +74,7 @@ inline const char *errorCodeName(ErrorCode code)
     case ErrorCode::CorruptCompressed: return "CorruptCompressed";
     case ErrorCode::Internal: return "Internal";
     case ErrorCode::OutOfMemory: return "OutOfMemory";
+    case ErrorCode::InvalidExportPacket: return "InvalidExportPacket";
     }
     return "Unknown";
 }

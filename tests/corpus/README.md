@@ -154,6 +154,10 @@ current importer) and `rust/<capture>.txt` (from the Rust one) instead of
 comparing, and every row passes. Do it only on purpose, and
 review the diff against the `.expect` files.
 
+## Export reference
+
+`export/streams-3.pcap` is what `PcapFileFormat::save()` of 1.3.0 wrote for the three streams of `tst_pcapexport` (60, 61 and 1514 bytes, rates 1000, 2000 and none): `pcapOutputIsUnchanged` compares the Rust writer with it. `OST_CORPUS_WRITE_REFERENCES=1` rewrites it.
+
 ## Big captures for benchmarks
 
 `make_corpus.py --large FILE --bytes N` writes a big classic PCAP that is not

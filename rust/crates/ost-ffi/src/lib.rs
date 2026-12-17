@@ -13,21 +13,25 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>
 
-//! Bridge between `ost-capture` and C++ (CXX), contract version 1.
+//! Bridge between `ost-capture` and C++ (CXX), contract version 2.
 //!
 //! `Err` (`rust::Error` in C++) only ever means a panic that was caught: errors
 //! of the capture travel as values (`CaptureError`, `BatchStatus::Failed`). After
-//! a panic the reader is poisoned and every later call on it fails.
+//! a panic the reader or the writer is poisoned and every later call on it fails.
+//! Version 2 adds the writer (`create_writer()` and the three functions after it)
+//! and the error code `InvalidExportPacket`.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::fs::File;
+use std::io::BufWriter;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use ost_capture as oc;
 
 /// Version of the bridge contract; C++ checks it before using the reader.
-pub const CAPTURE_FFI_VERSION: u32 = 1;
+pub const CAPTURE_FFI_VERSION: u32 = 2;
 
 // The code #[cxx::bridge] generates uses #[unsafe(export_name)] and raw
 // pointers, which the workspace's unsafe_code = "deny" rejects. Allowed only
@@ -44,7 +48,7 @@ mod ffi {
     }
 
     // The numbers are part of the contract; 13 (Internal) is only produced on
-    // the C++ side.
+    // the C++ side. 15 is new in version 2.
     #[repr(u32)]
     enum ErrorCode {
         NoError = 0,
@@ -62,6 +66,7 @@ mod ffi {
         CorruptCompressed = 12,
         Internal = 13,
         OutOfMemory = 14,
+        InvalidExportPacket = 15,
     }
 
     #[repr(u32)]
@@ -135,6 +140,23 @@ mod ffi {
         file_offset: u64,
     }
 
+    struct WriterOptions {
+        format: CaptureFormat,
+        link_type: u32,
+        /// 0: no limit.
+        snaplen: u32,
+    }
+
+    /// One packet of `write_batch()`: its bytes are
+    /// `data[data_offset..data_offset + captured_len]`.
+    struct ExportPacket {
+        ts_seconds: i64,
+        ts_nanos: u32,
+        captured_len: u32,
+        original_len: u32,
+        data_offset: u32,
+    }
+
     extern "Rust" {
         type CaptureReader;
 
@@ -146,6 +168,17 @@ mod ffi {
             max_packets: u32,
             max_bytes: u32,
         ) -> Result<PacketBatch>;
+
+        type CaptureWriter;
+
+        fn create_writer(path_utf8: &str, options: &WriterOptions) -> Result<Box<CaptureWriter>>;
+        fn writer_error(writer: &CaptureWriter) -> Result<CaptureError>;
+        fn write_batch(
+            writer: &mut CaptureWriter,
+            data: &[u8],
+            packets: &[ExportPacket],
+        ) -> Result<CaptureError>;
+        fn finish_writer(writer: &mut CaptureWriter) -> Result<CaptureError>;
     }
 }
 
@@ -186,21 +219,31 @@ pub struct CaptureReader {
     poisoned: Cell<bool>,
 }
 
+/// Runs `f` unless `poisoned` is set; a panic sets it (the object may be half
+/// updated) and every later call fails.
+fn poison_guarded<T>(
+    poisoned: &Cell<bool>,
+    what: &str,
+    f: impl FnOnce() -> T,
+) -> Result<T, InternalError> {
+    if poisoned.get() {
+        return Err(InternalError(format!(
+            "internal error in the capture library: the {what} had panicked"
+        )));
+    }
+    let result = guarded(f);
+    if result.is_err() {
+        poisoned.set(true);
+    }
+    result
+}
+
 /// Runs `f` on a reader that has not panicked before; a panic poisons it.
 fn with_reader<T>(
     r: &CaptureReader,
     f: impl FnOnce(&CaptureReader) -> T,
 ) -> Result<T, InternalError> {
-    if r.poisoned.get() {
-        return Err(InternalError(
-            "internal error in the capture library: the reader had panicked".to_string(),
-        ));
-    }
-    let result = guarded(|| f(r));
-    if result.is_err() {
-        r.poisoned.set(true);
-    }
-    result
+    poison_guarded(&r.poisoned, "reader", || f(r))
 }
 
 fn ffi_version() -> u32 {
@@ -224,6 +267,7 @@ fn map_code(code: oc::ErrorCode) -> ffi::ErrorCode {
         oc::ErrorCode::DecompressedLimit => ffi::ErrorCode::DecompressedLimit,
         oc::ErrorCode::CorruptCompressed => ffi::ErrorCode::CorruptCompressed,
         oc::ErrorCode::OutOfMemory => ffi::ErrorCode::OutOfMemory,
+        oc::ErrorCode::InvalidExportPacket => ffi::ErrorCode::InvalidExportPacket,
     }
 }
 
@@ -378,6 +422,148 @@ fn next_batch(
     })
 }
 
+enum WriterState {
+    Open(Box<oc::CaptureWriter<BufWriter<File>>>),
+    /// The file could not be created or a write failed: every call reports this
+    /// error. The file is closed.
+    Failed(oc::CaptureError),
+    Finished,
+}
+
+/// The opaque type C++ holds through a `rust::Box`.
+pub struct CaptureWriter {
+    state: RefCell<WriterState>,
+    /// Set after a panic: the writer may be half updated.
+    poisoned: Cell<bool>,
+}
+
+fn with_writer<T>(
+    w: &CaptureWriter,
+    f: impl FnOnce(&CaptureWriter) -> T,
+) -> Result<T, InternalError> {
+    poison_guarded(&w.poisoned, "writer", || f(w))
+}
+
+fn writer_failure(code: oc::ErrorCode, message: &str) -> oc::CaptureError {
+    oc::CaptureError {
+        code,
+        message: message.to_string(),
+        packet_index: 0,
+        byte_offset: 0,
+    }
+}
+
+/// Creates `path_utf8`. A file that cannot be created is not an `Err`: the
+/// writer comes back in the `Failed` state, and `writer_error()` gives the error.
+fn create_writer(
+    path_utf8: &str,
+    options: &ffi::WriterOptions,
+) -> Result<Box<CaptureWriter>, InternalError> {
+    guarded(|| {
+        let format = match options.format {
+            ffi::CaptureFormat::Pcap => oc::Format::Pcap,
+            ffi::CaptureFormat::PcapNg => oc::Format::PcapNg,
+            _ => oc::Format::Unknown,
+        };
+        let opts = oc::WriterOptions {
+            format,
+            link_type: options.link_type,
+            snaplen: options.snaplen,
+        };
+        let state = match oc::CaptureWriter::create(Path::new(path_utf8), opts) {
+            Ok(w) => WriterState::Open(Box::new(w)),
+            Err(e) => WriterState::Failed(e),
+        };
+        Box::new(CaptureWriter {
+            state: RefCell::new(state),
+            poisoned: Cell::new(false),
+        })
+    })
+}
+
+fn writer_error(writer: &CaptureWriter) -> Result<ffi::CaptureError, InternalError> {
+    with_writer(writer, |w| match &*w.state.borrow() {
+        WriterState::Failed(e) => map_error(e),
+        WriterState::Open(_) | WriterState::Finished => no_error(),
+    })
+}
+
+/// Writes the packets of a batch; the first one that cannot be is the error.
+fn write_packets(
+    writer: &mut oc::CaptureWriter<BufWriter<File>>,
+    data: &[u8],
+    packets: &[ffi::ExportPacket],
+) -> Result<(), oc::CaptureError> {
+    for (index, p) in packets.iter().enumerate() {
+        let bytes = usize::try_from(p.data_offset)
+            .ok()
+            .zip(usize::try_from(p.captured_len).ok())
+            .and_then(|(start, len)| data.get(start..start.checked_add(len)?));
+        let Some(bytes) = bytes else {
+            return Err(oc::CaptureError {
+                packet_index: u64::try_from(index).unwrap_or(u64::MAX),
+                ..writer_failure(
+                    oc::ErrorCode::InvalidExportPacket,
+                    "The packet is not inside the data of the batch",
+                )
+            });
+        };
+        writer.write_packet(p.ts_seconds, p.ts_nanos, p.original_len, bytes)?;
+    }
+    Ok(())
+}
+
+fn write_batch(
+    writer: &mut CaptureWriter,
+    data: &[u8],
+    packets: &[ffi::ExportPacket],
+) -> Result<ffi::CaptureError, InternalError> {
+    with_writer(writer, |w| {
+        let mut state = w.state.borrow_mut();
+        let outcome = match &mut *state {
+            WriterState::Open(out) => write_packets(out, data, packets),
+            WriterState::Failed(e) => return map_error(e),
+            WriterState::Finished => {
+                return map_error(&writer_failure(
+                    oc::ErrorCode::InvalidExportPacket,
+                    "The writer has been finished",
+                ));
+            }
+        };
+        match outcome {
+            Ok(()) => no_error(),
+            Err(e) => fail_writer(&mut state, e),
+        }
+    })
+}
+
+/// Flushes and closes the file. Calling it again gives the same result.
+fn finish_writer(writer: &mut CaptureWriter) -> Result<ffi::CaptureError, InternalError> {
+    with_writer(writer, |w| {
+        let mut state = w.state.borrow_mut();
+        match std::mem::replace(&mut *state, WriterState::Finished) {
+            WriterState::Open(out) => match out.finish().map(BufWriter::into_inner) {
+                // the file is closed when it goes out of scope here
+                Ok(Ok(_file)) => no_error(),
+                Ok(Err(e)) => fail_writer(
+                    &mut state,
+                    writer_failure(oc::ErrorCode::Io, &format!("Cannot write the file: {e}")),
+                ),
+                Err(e) => fail_writer(&mut state, e),
+            },
+            WriterState::Failed(e) => fail_writer(&mut state, e),
+            WriterState::Finished => no_error(),
+        }
+    })
+}
+
+/// Keeps `e` as the error of the writer (the file is closed) and maps it.
+fn fail_writer(state: &mut WriterState, e: oc::CaptureError) -> ffi::CaptureError {
+    let mapped = map_error(&e);
+    *state = WriterState::Failed(e);
+    mapped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,8 +587,8 @@ mod tests {
     }
 
     #[test]
-    fn version_is_one() {
-        assert_eq!(ffi_version(), 1);
+    fn version_is_two() {
+        assert_eq!(ffi_version(), 2);
     }
 
     #[test]
@@ -512,12 +698,128 @@ mod tests {
             (E::DecompressedLimit, 11),
             (E::CorruptCompressed, 12),
             (E::OutOfMemory, 14),
+            (E::InvalidExportPacket, 15),
         ];
         let mut seen = std::collections::HashSet::new();
         for (code, number) in all {
             assert_eq!(map_code(code).repr, number);
             assert!(seen.insert(number));
         }
-        assert_eq!(seen.len(), 13);
+        assert_eq!(seen.len(), 14);
+    }
+
+    fn writer_options(format: ffi::CaptureFormat) -> ffi::WriterOptions {
+        ffi::WriterOptions {
+            format,
+            link_type: 1,
+            snaplen: 262_144,
+        }
+    }
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ost-ffi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    fn packet(offset: u32, len: u32) -> ffi::ExportPacket {
+        ffi::ExportPacket {
+            ts_seconds: 1_700_000_000,
+            ts_nanos: 5,
+            captured_len: len,
+            original_len: len,
+            data_offset: offset,
+        }
+    }
+
+    #[test]
+    fn writer_round_trip() {
+        let path = temp_path("bridge.pcapng");
+        let path_str = path.to_str().unwrap();
+        let mut w = create_writer(path_str, &writer_options(ffi::CaptureFormat::PcapNg)).unwrap();
+        assert!(writer_error(&w).unwrap().code == ffi::ErrorCode::NoError);
+        let data = [7u8; 100];
+        let e = write_batch(&mut w, &data, &[packet(0, 60), packet(60, 40)]).unwrap();
+        assert!(e.code == ffi::ErrorCode::NoError);
+        assert!(finish_writer(&mut w).unwrap().code == ffi::ErrorCode::NoError);
+        // a second finish is not an error
+        assert!(finish_writer(&mut w).unwrap().code == ffi::ErrorCode::NoError);
+        // but a write after it is
+        let e = write_batch(&mut w, &data, &[packet(0, 60)]).unwrap();
+        assert!(e.code == ffi::ErrorCode::InvalidExportPacket);
+
+        let mut r = open(path_str, &options()).unwrap();
+        let b = next_batch(&mut r, 10, 0).unwrap();
+        assert!(b.status == ffi::BatchStatus::Eof);
+        assert_eq!(b.packets.len(), 2);
+        assert_eq!(b.data.len(), 100);
+        assert_eq!(b.packets[0].ts_nanos, 5);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn writer_panic_poisons() {
+        let path = temp_path("poison.pcap");
+        let mut w = create_writer(
+            path.to_str().unwrap(),
+            &writer_options(ffi::CaptureFormat::Pcap),
+        )
+        .unwrap();
+        assert!(writer_error(&w).is_ok());
+        assert!(with_writer(&w, |_| -> u32 { panic!("boom") }).is_err());
+        assert!(writer_error(&w).is_err());
+        assert!(write_batch(&mut w, &[], &[]).is_err());
+        assert!(finish_writer(&mut w).is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn create_in_missing_dir_reports_io() {
+        let path = temp_path("missing").join("deeper").join("out.pcap");
+        let mut w = create_writer(
+            path.to_str().unwrap(),
+            &writer_options(ffi::CaptureFormat::Pcap),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let e = writer_error(&w).unwrap();
+            assert!(e.code == ffi::ErrorCode::Io);
+            assert!(!e.message.is_empty());
+        }
+        let e = write_batch(&mut w, &[0; 60], &[packet(0, 60)]).unwrap();
+        assert!(e.code == ffi::ErrorCode::Io);
+        let e = finish_writer(&mut w).unwrap();
+        assert!(e.code == ffi::ErrorCode::Io);
+    }
+
+    #[test]
+    fn write_batch_rejects_offset_out_of_data() {
+        let path = temp_path("offset.pcap");
+        let path_str = path.to_str().unwrap();
+        for bad in [packet(50, 60), packet(u32::MAX, 10), packet(10, u32::MAX)] {
+            let mut w = create_writer(path_str, &writer_options(ffi::CaptureFormat::Pcap)).unwrap();
+            let e = write_batch(&mut w, &[0; 100], &[packet(0, 10), bad]).unwrap();
+            assert!(e.code == ffi::ErrorCode::InvalidExportPacket);
+            assert_eq!(e.packet_index, 1);
+            // sticky
+            let e = write_batch(&mut w, &[0; 100], &[packet(0, 10)]).unwrap();
+            assert!(e.code == ffi::ErrorCode::InvalidExportPacket);
+            let e = finish_writer(&mut w).unwrap();
+            assert!(e.code == ffi::ErrorCode::InvalidExportPacket);
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn unknown_format_is_reported_by_the_writer() {
+        let path = temp_path("unknown.pcap");
+        let w = create_writer(
+            path.to_str().unwrap(),
+            &writer_options(ffi::CaptureFormat::Unknown),
+        )
+        .unwrap();
+        let e = writer_error(&w).unwrap();
+        assert!(e.code == ffi::ErrorCode::InvalidExportPacket);
+        assert!(!path.exists());
     }
 }

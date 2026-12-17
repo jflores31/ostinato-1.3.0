@@ -53,6 +53,7 @@ OST_SAME_VALUE(ErrorCode, ErrorCode, DecompressedLimit);
 OST_SAME_VALUE(ErrorCode, ErrorCode, CorruptCompressed);
 OST_SAME_VALUE(ErrorCode, ErrorCode, Internal);
 OST_SAME_VALUE(ErrorCode, ErrorCode, OutOfMemory);
+OST_SAME_VALUE(ErrorCode, ErrorCode, InvalidExportPacket);
 
 OST_SAME_VALUE(BatchStatus, BatchStatus, More);
 OST_SAME_VALUE(BatchStatus, BatchStatus, Eof);
@@ -79,7 +80,7 @@ Error toError(const ffi::CaptureError &e)
 {
     Error out;
     const quint32 code = quint32(e.code);
-    out.code = code <= quint32(ErrorCode::OutOfMemory) ? ErrorCode(code)
+    out.code = code <= quint32(ErrorCode::InvalidExportPacket) ? ErrorCode(code)
                                                         : ErrorCode::Internal;
     out.message = toQString(e.message);
     out.packetIndex = e.packet_index;
@@ -158,12 +159,12 @@ bool RustCaptureReader::open(const QString &fileName, const OpenOptions &options
     error = Error();
 
     try {
-        if (ffi::ffi_version() != kFfiVersion) {
+        if (ffi::ffi_version() != kCaptureFfiVersion) {
             d_->bridgeFailed = true;
             d_->failure = internalError(
                 QStringLiteral("capture library version %1, expected %2")
                     .arg(ffi::ffi_version())
-                    .arg(kFfiVersion));
+                    .arg(kCaptureFfiVersion));
             error = d_->failure;
             return false;
         }

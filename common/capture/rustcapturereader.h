@@ -33,9 +33,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 class RustCaptureReader
 {
 public:
-    // Version of the bridge contract this code was written for
-    static constexpr quint32 kFfiVersion = 1;
-
     RustCaptureReader();
     ~RustCaptureReader();
     RustCaptureReader(const RustCaptureReader &) = delete;

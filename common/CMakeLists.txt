@@ -267,6 +267,8 @@ add_library(ostprotogui STATIC
     capture/framediff.cpp
     capture/rustcapturereader.h
     capture/rustcapturereader.cpp
+    capture/rustcapturewriter.h
+    capture/rustcapturewriter.cpp
 )
 protobuf_generate(TARGET ostprotogui LANGUAGE cpp
     IMPORT_DIRS ${CMAKE_CURRENT_SOURCE_DIR}

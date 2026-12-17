@@ -17,6 +17,7 @@
 //! packets out in bounded batches. It never trusts the file: every length is
 //! checked before it is used to allocate or to slice, and the size of a packet,
 //! of a block, of a batch and of the decompressed data are all limited.
+//! `CaptureWriter` writes PCAP and PCAPNG, checking every packet and every write.
 
 #![forbid(unsafe_code)]
 
@@ -27,6 +28,7 @@ mod pcapng;
 mod reader;
 mod source;
 mod time;
+mod writer;
 
 pub use error::{CaptureError, ErrorCode};
 pub use model::{
@@ -35,3 +37,4 @@ pub use model::{
     MAX_INTERFACE_NAME_BYTES, MAX_INTERFACES, OpenOptions, PacketMeta, Timestamp,
 };
 pub use reader::CaptureReader;
+pub use writer::{CaptureWriter, WriterOptions};

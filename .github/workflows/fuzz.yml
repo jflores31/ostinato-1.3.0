@@ -25,7 +25,7 @@ env:
 jobs:
   fuzz:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,7 +59,7 @@ jobs:
 
       - name: Seed corpus
         run: |
-          mkdir -p rust/fuzz/corpus/read_capture rust/fuzz/corpus/read_gzip
+          mkdir -p rust/fuzz/corpus/read_capture rust/fuzz/corpus/read_gzip rust/fuzz/corpus/write_roundtrip
           for f in tests/corpus/*.pcap tests/corpus/*.pcapng; do
             cp "$f" rust/fuzz/corpus/read_capture/
           done
@@ -72,6 +72,9 @@ jobs:
 
       - name: Fuzz read_gzip
         run: cargo "+$NIGHTLY" fuzz run read_gzip --fuzz-dir rust/fuzz -- -max_total_time=600 $LIBFUZZER_OPTIONS
+
+      - name: Fuzz write_roundtrip
+        run: cargo "+$NIGHTLY" fuzz run write_roundtrip --fuzz-dir rust/fuzz -- -max_total_time=600 $LIBFUZZER_OPTIONS
 
       - name: Upload the findings
         if: failure()

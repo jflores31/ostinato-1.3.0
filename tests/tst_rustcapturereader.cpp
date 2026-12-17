@@ -162,7 +162,7 @@ private slots:
 
 void TestRustCaptureReader::versionMatches()
 {
-    QCOMPARE(ostinato::capture::ffi_version(), RustCaptureReader::kFfiVersion);
+    QCOMPARE(ostinato::capture::ffi_version(), kCaptureFfiVersion);
 }
 
 void TestRustCaptureReader::corpusMatchesExpectations_data()
