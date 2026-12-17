@@ -97,7 +97,7 @@ QMap<QString, QByteArray> rpcFixtures()
         for (bool request : {true, false}) {
             frames.insert(
                 QStringLiteral("rpc/%1.%2").arg(
-                    QString::fromStdString(m->name()), request ? "req" : "resp"),
+                    QString::fromUtf8(m->name()), request ? "req" : "resp"),
                 rpcFrame(request ? PB_MSG_TYPE_REQUEST : PB_MSG_TYPE_RESPONSE,
                          quint16(m->index()),
                          QByteArray::fromStdString(
@@ -135,14 +135,17 @@ private slots:
 void TestCompatFixtures::initTestCase()
 {
     QCoreApplication::setApplicationName("Ostinato");
-    qApp->setProperty("version", "1.3.0");
-    qApp->setProperty("revision", "custom@");
+    // Not qApp: with QtWidgets included it casts to QApplication (UBSan)
+    QCoreApplication::instance()->setProperty("version", "1.3.0");
+    QCoreApplication::instance()->setProperty("revision", "custom@");
 
     // The extensions are in static libraries, where only the *.pb.o that are
     // referenced get linked: ProtocolManager names those of most protocols,
-    // compatLinkedMessages() the rest
+    // compatLinkedMessages() the rest. Clang folds .empty() and drops the
+    // references, so each pointer is read through.
     OstProtocolManager = new ProtocolManager();
-    QVERIFY(!compatLinkedMessages().empty());
+    for (const auto *m : compatLinkedMessages())
+        QVERIFY(m->GetDescriptor());
 
     if (qEnvironmentVariable("OST_COMPAT_WRITE_FIXTURES") == "1") {
         QString dir = qEnvironmentVariable("OST_COMPAT_WRITE_DIR");
@@ -234,7 +237,7 @@ void TestCompatFixtures::everyProtocolIdHasExtension()
         const auto *ext = pool->FindExtensionByNumber(
             OstProto::Protocol::descriptor(), id);
         QVERIFY2(ext, qPrintable(QString("no extension of Protocol number %1 (%2)")
-                                     .arg(id).arg(ids->value(i)->name().c_str())));
+                                     .arg(id).arg(QString::fromUtf8(ids->value(i)->name()))));
 
         const OstProto::Protocol &p = streams.stream(i).protocol(0);
         QCOMPARE(int(p.protocol_id().id()), id);
@@ -297,7 +300,7 @@ void TestCompatFixtures::rpcFramesDecode_data()
 
     for (int i = 0; i < service()->method_count(); i++)
         for (bool request : {true, false})
-            QTest::newRow(qPrintable(QString::fromStdString(service()->method(i)->name())
+            QTest::newRow(qPrintable(QString::fromUtf8(service()->method(i)->name())
                                      + (request ? ".req" : ".resp")))
                 << i << request;
 }
@@ -308,7 +311,7 @@ void TestCompatFixtures::rpcFramesDecode()
     QFETCH(bool, request);
     const auto *m = service()->method(method);
     const QByteArray frame = readCompatFile(
-        QStringLiteral("rpc/%1.%2").arg(QString::fromStdString(m->name()),
+        QStringLiteral("rpc/%1.%2").arg(QString::fromUtf8(m->name()),
                                         request ? "req" : "resp"));
 
     QVERIFY2(frame.size() >= PB_HDR_SIZE, "missing or short frame");
@@ -336,7 +339,7 @@ void TestCompatFixtures::rpcFramesReencodeIdentical()
     QFETCH(bool, request);
     const auto *m = service()->method(method);
     const QByteArray expected = readCompatFile(
-        QStringLiteral("rpc/%1.%2").arg(QString::fromStdString(m->name()),
+        QStringLiteral("rpc/%1.%2").arg(QString::fromUtf8(m->name()),
                                         request ? "req" : "resp"));
 
     QVERIFY(!expected.isEmpty());

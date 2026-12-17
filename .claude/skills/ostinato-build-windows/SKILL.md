@@ -80,7 +80,7 @@ Only when the user asks; each publish, tag push and package push is outward-faci
 | Symptom | Cause | Fix |
 |---|---|---|
 | cargo rebuilds everything, or fails on files of the other OS, after using the same worktree from Windows and WSL | one `target` folder shared by both | `CARGO_TARGET_DIR=out/cargo/windows` on Windows and `out/cargo/linux` in WSL, never the same one; CMake's own cargo build keeps its target inside the build folder |
-| protobuf errors after "updating" vcpkg, abseil appears | protobuf newer than 3.21.12 | Keep the `vcpkg.json` override: 3.21.12 is the last one without abseil and with `cc_generic_services`, which `rpc/` needs |
+| `protobuf 36.2 is required, found ...` at configure, or protobuf errors after "updating" vcpkg | protobuf other than 36.2 (the RPC layer is checked against 36.2 only) | Keep the `vcpkg.json` override (7.36.2#1) and the baseline of `vcpkg-configuration.json`; descriptor getters return `std::string_view` |
 | `LNK2001` on `version`/`revision` | a `char *` declaration somewhere | MSVC decorates the type: declare them only through `common/version.h` (`extern const char *`) |
 | drone fails to start, `STATUS_DLL_NOT_FOUND`, or finds no interfaces | old WinPcap in `System32` loaded first, or Npcap missing | drone delay-loads `wpcap.dll`/`Packet.dll` from `System32\Npcap` (`SetDllDirectoryW`); install Npcap |
 | install fails in windeployqt with `EXECUTABLE "/ostinato.exe"` | versionless `qt_generate_deploy_script` is a macro and expands `${QT_DEPLOY_BIN_DIR}` at configure time | use `qt6_generate_deploy_script` |

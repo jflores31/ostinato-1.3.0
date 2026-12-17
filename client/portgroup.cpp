@@ -322,7 +322,7 @@ void PortGroup::on_rpcChannel_callTimedOut(int methodId)
 {
     const auto *service = OstProto::OstService::descriptor();
     const QString method = (methodId >= 0 && methodId < service->method_count())
-        ? QString::fromStdString(service->method(methodId)->name())
+        ? QString::fromUtf8(service->method(methodId)->name())
         : QString("method %1").arg(methodId);
 
     // The channel aborts the connection right after this: "PortGroup

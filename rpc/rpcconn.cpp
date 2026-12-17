@@ -195,14 +195,14 @@ void RpcConnection::sendRpcReply(
             __FUNCTION__, len + PB_HDR_SIZE);
         BUFDUMP(msg, 8);
         qDebug("method = %d:%s\nresp = %s\n%s---->",
-            pendingMethodId, method ? method->name().c_str() : "",
-            method ? method->output_type()->name().c_str() : "",
+            pendingMethodId, method ? std::string(method->name()).c_str() : "",
+            method ? std::string(method->output_type()->name()).c_str() : "",
             response->DebugString().c_str());
     }
 
     clientSock->write(msg, PB_HDR_SIZE);
-    response->SerializeToZeroCopyStream(outStream);
-    outStream->Flush();
+    (void)response->SerializeToZeroCopyStream(outStream);
+    (void)outStream->Flush();
 
     if (pendingMethodId == 15) {
         // A refused client (the reply closes the connection) never gets
@@ -275,8 +275,8 @@ void RpcConnection::sendNotification(int notifType,
         notifType, notifData->DebugString().c_str());
 
     clientSock->write(msg, PB_HDR_SIZE);
-    notifData->SerializeToZeroCopyStream(outStream);
-    outStream->Flush();
+    (void)notifData->SerializeToZeroCopyStream(outStream);
+    (void)outStream->Flush();
 }
 
 void RpcConnection::on_clientSock_disconnected()
@@ -391,7 +391,7 @@ void RpcConnection::on_clientSock_dataAvail()
     {
         qDebug("server(%s): rpc pending, try again", __FUNCTION__);
         error = QString("RPC %1() is pending; only one RPC allowed at a time; "
-                        "try again!").arg(QString::fromStdString(
+                        "try again!").arg(QString::fromUtf8(
                             service->GetDescriptor()->method(
                                 pendingMethodId)->name()));
         goto _error_exit;
@@ -409,7 +409,7 @@ void RpcConnection::on_clientSock_dataAvail()
         if (!ok)
             qWarning("ParseFromBoundedZeroCopyStream fail "
                      "for method %d:%s and len %d",
-                     method, methodDesc->name().c_str(),len);
+                     method, std::string(methodDesc->name()).c_str(),len);
     }
 
     if (!req->IsInitialized())
@@ -418,12 +418,12 @@ void RpcConnection::on_clientSock_dataAvail()
         qDebug("method = %d:%s\n"
                "req = %s\n%s"
                "missing = \n%s----->",
-                method, methodDesc->name().c_str(),
-                methodDesc->input_type()->name().c_str(),
+                method, std::string(methodDesc->name()).c_str(),
+                std::string(methodDesc->input_type()->name()).c_str(),
                 rpcRedactedDebugString(*req).c_str(),
                 req->InitializationErrorString().c_str());
         error = QString("RPC %1() missing required fields in request - %2")
-                    .arg(QString::fromStdString(
+                    .arg(QString::fromUtf8(
                                 service->GetDescriptor()->method(
                                     pendingMethodId)->name()),
                         QString(req->InitializationErrorString().c_str()));
@@ -437,8 +437,8 @@ void RpcConnection::on_clientSock_dataAvail()
         qDebug("Server(%s): successfully received/parsed msg <----", __FUNCTION__);
         qDebug("method = %d:%s\n"
                "req = %s\n%s---->",
-                method, methodDesc->name().c_str(),
-                methodDesc->input_type()->name().c_str(),
+                method, std::string(methodDesc->name()).c_str(),
+                std::string(methodDesc->input_type()->name()).c_str(),
                 rpcRedactedDebugString(*req).c_str());
     }
 
@@ -453,7 +453,7 @@ void RpcConnection::on_clientSock_dataAvail()
     return;
 
 _error_exit:
-    inStream->Skip(len);
+    (void)inStream->Skip(len);
 _error_exit2:
     qDebug("server(%s): return error %s for msg from client", __FUNCTION__,
             qPrintable(error));

@@ -14,7 +14,7 @@ From a VS Build Tools x64 developer shell (the message `"vswhere.exe" no se reco
 
 ```powershell
 & 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\Tools\Launch-VsDevShell.ps1' -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-cmake --preset msvc-release              # configure; vcpkg builds protobuf 3.21.12
+cmake --preset msvc-release              # configure; vcpkg builds protobuf 36.2 and Abseil
 cmake --build --preset msvc-release
 ctest --preset msvc-release              # Qt Test unit tests (tests/)
 cmake --install out/build/msvc-release   # distribution -> out/ostinato-windows
@@ -34,9 +34,9 @@ cargo deny --manifest-path rust/Cargo.toml check     # needs cargo-deny
 
 `CARGO_TARGET_DIR` per platform: the Windows and WSL builds share the worktree through `/mnt/d`, and one target folder used by both would mix their artifacts and force rebuilds. The fuzz harness (`rust/fuzz`, nightly, Linux only) is in `docs/next/FUZZING_REPORT.md`.
 
-**CI:** `.github/workflows/windows.yml` runs configure, build and `ctest` on `windows-2022` with the `ci-windows` preset (Release; Qt and the Npcap SDK come from `QT_ROOT_DIR` and `NPCAP_SDK_DIR`). The scripts in `.github/scripts/` download Qt 6.12.1 and the Npcap SDK with pinned SHA-256 hashes; Qt and the vcpkg binaries are cached. vcpkg is the one bundled with Visual Studio, as locally (`Enter-VsDevShell` sets `VCPKG_ROOT`), so its build logs land in `vcpkg_installed/vcpkg/blds`.
+**CI:** `.github/workflows/windows.yml` runs configure, build and `ctest` on `windows-2022` with the `ci-windows` preset (Release; Qt and the Npcap SDK come from `QT_ROOT_DIR` and `NPCAP_SDK_DIR`). The scripts in `.github/scripts/` download Qt 6.12.1 and the Npcap SDK with pinned SHA-256 hashes; Qt and the vcpkg binaries are cached. vcpkg is the one bundled with Visual Studio, as locally (`Enter-VsDevShell` sets `VCPKG_ROOT`), so its build logs land in `vcpkg_installed/vcpkg/blds`. The Linux CI uses the vcpkg of the runner image (`VCPKG_ROOT` from `$VCPKG_INSTALLATION_ROOT`) and caches its binaries the same way.
 
-**Linux** (Ubuntu 24.04, also in WSL): presets `linux-release` (GCC 13), `linux-clang-release` (Clang 18) and `linux-asan` (GCC Debug with `-fsanitize=address,undefined`), each with its build and test preset (`cmake --preset linux-release`, `cmake --build --preset linux-release`, `ctest --preset linux-release`). Qt 6.12.1 comes from `bash .github/scripts/install-qt-linux.sh "$HOME/Qt"` (pinned SHA-256 hashes; installs in `~/Qt/6.12.1/gcc_64`, which the presets use). Packages: `sudo apt-get install build-essential cmake ninja-build pkg-config clang protobuf-compiler libprotobuf-dev libpcap-dev libnl-3-dev libnl-route-3-dev libgl1-mesa-dev libegl-dev libxkbcommon-dev libfontconfig1 libfreetype6 libdbus-1-3 libglib2.0-0t64 p7zip-full`. Protobuf comes from apt (3.21.12, found with CMake's `FindProtobuf`) and libpcap and libnl-3 through pkg-config. The Linux CI is `.github/workflows/linux.yml`, with the three configurations on `ubuntu-24.04`; `linux-release` also installs tshark (Ubuntu's 4.2.2), so the test rows that run it are not skipped there.
+**Linux** (Ubuntu 24.04, also in WSL): presets `linux-release` (GCC 13), `linux-clang-release` (Clang 18) and `linux-asan` (GCC Debug with `-fsanitize=address,undefined`), each with its build and test preset (`cmake --preset linux-release`, `cmake --build --preset linux-release`, `ctest --preset linux-release`). Qt 6.12.1 comes from `bash .github/scripts/install-qt-linux.sh "$HOME/Qt"` (pinned SHA-256 hashes; installs in `~/Qt/6.12.1/gcc_64`, which the presets use). Packages: `sudo apt-get install build-essential cmake ninja-build pkg-config clang zip unzip libpcap-dev libnl-3-dev libnl-route-3-dev libgl1-mesa-dev libegl-dev libxkbcommon-dev libfontconfig1 libfreetype6 libdbus-1-3 libglib2.0-0t64 p7zip-full`. Protobuf 36.2 and Abseil come from vcpkg, as on Windows (triplet `x64-linux`, and `x64-linux-asan` from `cmake/triplets` for `linux-asan`, built with the same sanitizers because Abseil and protobuf change their layout under ASan; `vcpkg_installed` inside each build folder; `VCPKG_ROOT` must point to a vcpkg clone, `zip` and `unzip` are needed by it), found with `find_package(protobuf CONFIG)`; libpcap and libnl-3 come through pkg-config. The Linux CI is `.github/workflows/linux.yml`, with the three configurations on `ubuntu-24.04`; `linux-release` also installs tshark (Ubuntu's 4.2.2), so the test rows that run it are not skipped there.
 
 **Running from the build tree:** `out/build/msvc-release/` holds `ostinato.exe`, `drone.exe`, `themes/`, `fonts/` and the test executables; put `C:\Qt\6.12.1\msvc2022_64\bin` in `PATH`. Release builds log only with `-d`; to read the log set `QT_FORCE_STDERR_LOGGING=1` and redirect stderr (written in the ANSI code page). **Portable mode:** an `ostinato.ini` next to `ostinato.exe` holds the settings instead of the registry (`HKCU\Software\Ostinato`) — handy for testing with a clean layout or a given theme.
 
@@ -72,7 +72,7 @@ cargo deny --manifest-path rust/Cargo.toml check     # needs cargo-deny
 |---|---|
 | VS Build Tools 2026 (MSVC 14.51, CMake, Ninja, vcpkg) | `C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools` |
 | Qt 6.12.1 `msvc2022_64` (kit of the base package `qt.qt6.6121.win64_msvc2022_64`, extracted by hand: see the note below the table; 6.8.3 stays installed beside it) | `C:\Qt\6.12.1\msvc2022_64` (`CMAKE_PREFIX_PATH` in `CMakePresets.json`) |
-| protobuf **3.21.12** | vcpkg manifest (`vcpkg.json` overrides), triplet `x64-windows-static-md`, `vcpkg_installed/` |
+| protobuf **36.2** (vcpkg port 7.36.2#1) + Abseil + utf8-range | vcpkg manifest (`vcpkg.json` override; registry baseline in `vcpkg-configuration.json`), triplets `x64-windows-static-md` (also the host triplet, so `protoc` comes from it) and `x64-linux`; `vcpkg_installed/` |
 | Rust 1.100.1 (rustup, `rust-toolchain.toml`) + Corrosion 0.6.1 (fetched by CMake) + cxx 1.0.206 | `%USERPROFILE%\.cargo\bin` in `PATH`; the workspace is `rust/`; cargo-deny and cargo-about only for the checks of `rust.yml` |
 | QuickJS-NG 0.18.0 | downloaded by CMake (`cmake/OstQuickJS.cmake`, SHA-256 pinned), static in `ostproto` |
 | Npcap SDK 1.17 | `D:\SDK\npcap-sdk` (`NPCAP_SDK_DIR`) |
@@ -175,7 +175,7 @@ Plugins sit next to the executables (no `qt.conf`). Npcap must be installed on t
 
 ## Gotchas
 
-- **protobuf stays at 3.21.12**: the last release without abseil and with `cc_generic_services`, which the RPC layer uses.
+- **protobuf is pinned to 36.2** (`vcpkg.json` override and `CMakeLists.txt`, which stops the configure if `protobuf_VERSION` is not 36.2; the CMake configuration calls it `36.2.0`). It still has `cc_generic_services` and `NewCallback`, which the RPC layer uses; raising it (37.0) is its own task. Descriptor getters (`name()`, `full_name()`) return `std::string_view`: wrap them in `std::string(...)` for `.c_str()`, use `QString::fromUtf8(...)` for a `QString`. The sessions, streams files and RPC frames of 1.3.0 are checked byte for byte by `tst_compatfixtures`.
 - `version`/`revision` are `extern const char *` (`common/version.h`): with MSVC the type is part of the decorated name, a `char *` declaration fails to link.
 - drone delay-loads `wpcap.dll`/`Packet.dll` from `System32\Npcap` (`SetDllDirectoryW`): `System32` may hold an old WinPcap.
 - Deployment uses `qt6_generate_deploy_script`, not the versionless macro (a macro expands `${QT_DEPLOY_BIN_DIR}` at configure time), and windeployqt without the OpenGL fallback or the shader compilers (ostinato is a Qt Widgets application, with no Qt Quick).

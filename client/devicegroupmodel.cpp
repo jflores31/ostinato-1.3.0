@@ -237,7 +237,7 @@ QMimeData* DeviceGroupModel::mimeData(const QModelIndexList &indexes) const
 
     QByteArray data;
     data.resize(qsizetype(dgList.ByteSizeLong()));
-    dgList.SerializeWithCachedSizesToArray((uint8*)data.data());
+    (void)dgList.SerializeWithCachedSizesToArray((uint8*)data.data());
     //qDebug("copy %s", dgList.DebugString().c_str());
     //TODO: copy DebugString as text/plain?
 
@@ -261,7 +261,7 @@ bool DeviceGroupModel::dropMimeData(const QMimeData *data,
 
     OstProto::DeviceGroupConfigList dgList;
     QByteArray ba(data->data(kDeviceGroupsMimeType));
-    dgList.ParseFromArray((void*)ba.constData(), ba.size());
+    (void)dgList.ParseFromArray((void*)ba.constData(), ba.size());
     //qDebug("paste %s", dgList.DebugString().c_str());
 
     if ((row < 0) || (row > rowCount(parent)))

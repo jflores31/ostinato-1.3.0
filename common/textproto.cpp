@@ -194,7 +194,8 @@ bool TextProtocol::setFieldData(int index, const QVariant &value,
     {
         case textProto_text:
         {
-            data.set_text(value.toString().toUtf8());
+            const QByteArray text = value.toString().toUtf8();
+            data.set_text(text.constData(), size_t(text.size()));
             isOk = true;
             break;
         }

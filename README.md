@@ -44,7 +44,7 @@ Versions are `1.3.0-custom.N`: upstream 1.3.0 plus the N-th build of this reposi
 
 ## What's different from Ostinato 1.3.0
 
-- **Qt 6.12.1 LTS** with no Qt 5 compatibility module, **MSVC** and **CMake** with presets, instead of Qt 5 / MinGW / qmake. User scripts run on QuickJS-NG 0.18.0 (QtScript no longer exists), with 1 s, 64 MiB and 256 KiB of stack per entry; a script that exhausts a limit while sending is disabled until it is edited; protobuf stays at 3.21.12.
+- **Qt 6.12.1 LTS** with no Qt 5 compatibility module, **MSVC** and **CMake** with presets, instead of Qt 5 / MinGW / qmake. User scripts run on QuickJS-NG 0.18.0 (QtScript no longer exists), with 1 s, 64 MiB and 256 KiB of stack per entry; a script that exhausts a limit while sending is disabled until it is edited; protobuf 36.2 (with Abseil), the sessions and the RPC of 1.3.0 unchanged.
 - **Themes:** new fluent-dark and fluent-light; the upstream material and qds themes on the Fusion style with fixes - contrast, font sizes, hover and focus feedback, dock tabs, the stream dialog's protocol pages. The Inter 4.1 font ships with the program.
 - **Fixes:** MAC address input (any separator, never drops digits); port status icons; dock layout and View → Restore Defaults; dialogs no longer hidden by the splash screen; drone start errors reported once, with an Npcap hint; session paths with any Unicode character; signal connections and statistics filters that Qt 6 broke.
 - **Save as PCAP or PCAPNG:** Save Streams offers PCAP and PCAPNG (by the extension), written by the Rust library; a frame longer than 65535 bytes is no longer cut (the file declares a snaplen of 262144), more than 262144 bytes is an error, and a write error is reported instead of leaving a broken file.
@@ -60,7 +60,7 @@ The full list, with how each change was checked, is in [the migration plan](docs
 |---|---|
 | Visual Studio Build Tools (MSVC, CMake, Ninja, vcpkg) | 2026 (MSVC 14.51) |
 | Qt, kit `msvc2022_64` | 6.12.1 |
-| protobuf | 3.21.12, built by vcpkg from `vcpkg.json` |
+| protobuf | 36.2 (with Abseil and utf8-range), built by vcpkg from `vcpkg.json` |
 | Npcap SDK | 1.17 |
 | Rust | 1.100.1 (rustup reads `rust-toolchain.toml`; the build needs `cargo` in `PATH`) |
 | Python | 3.11 or later, only to package a release (`make_sbom.py` reads `rust/Cargo.lock` and runs `cargo metadata`) |
@@ -71,7 +71,7 @@ Qt 6.12.1 was installed by hand, because aqtinstall 3.3.0 cannot read the Qt rep
 
 ```powershell
 & 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\Tools\Launch-VsDevShell.ps1' -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-cmake --preset msvc-release               # configure (vcpkg builds protobuf the first time)
+cmake --preset msvc-release               # configure (vcpkg builds protobuf and Abseil the first time)
 cmake --build --preset msvc-release
 ctest --preset msvc-release               # unit tests
 cmake --install out/build/msvc-release    # distribution in out/ostinato-windows

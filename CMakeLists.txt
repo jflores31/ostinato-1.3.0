@@ -8,13 +8,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets Network Xml Svg Test)
-if(WIN32)
-    find_package(protobuf CONFIG REQUIRED)
-else()
-    # Ubuntu's libprotobuf-dev ships no CMake package configuration (only
-    # pkg-config files), so use CMake's own FindProtobuf module, which gives
-    # protobuf::libprotobuf, protobuf::protoc and protobuf_generate().
-    find_package(Protobuf 3.21 REQUIRED)
+# protobuf 36.2 from vcpkg (port 7.36.2), on Windows and on Linux; its CMake
+# configuration calls the version 36.2.0
+find_package(protobuf CONFIG REQUIRED)
+if(NOT protobuf_VERSION VERSION_EQUAL 36.2)
+    message(FATAL_ERROR "protobuf 36.2 is required, found ${protobuf_VERSION}: "
+                        "the version pinned in vcpkg.json")
 endif()
 
 # AUTOMOC/AUTOUIC on, GNUInstallDirs, Qt policies
@@ -63,6 +62,11 @@ if(WIN32)
     install(FILES COPYING rust/THIRD-PARTY-NOTICES.txt DESTINATION .)
     install(FILES ${OST_QUICKJS_LICENSE_FILE} DESTINATION .
             RENAME LICENSE-QuickJS-NG.txt)
+    # The notices of the vcpkg libraries that are linked in (BSD-3-Clause, Apache-2.0)
+    foreach(_lib protobuf abseil utf8-range)
+        install(FILES "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/${_lib}/copyright"
+                DESTINATION . RENAME "LICENSE-${_lib}.txt")
+    endforeach()
 
     # windeployqt, with the plugins next to the executables (bin/platforms/
     # and so on: no qt.conf needed). The compiler runtime comes from

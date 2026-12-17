@@ -177,7 +177,7 @@ void PbRpcChannel::CallMethod(
     if (mpSocket->state() != QAbstractSocket::ConnectedState)
     {
         qWarning("RpcChannel: method %s called while not connected",
-                method->name().c_str());
+                std::string(method->name()).c_str());
         controller->SetFailed("Not connected to drone");
         done->Run();
         return;
@@ -189,7 +189,7 @@ void PbRpcChannel::CallMethod(
         {
             qWarning("RpcChannel: %d calls already waiting for drone; "
                     "dropping method %s", int(pendingCallList.size()),
-                    method->name().c_str());
+                    std::string(method->name()).c_str());
             controller->SetFailed(QString("Call not sent: %1 calls are "
                     "already waiting for drone")
                     .arg(pendingCallList.size()).toStdString());
@@ -201,7 +201,7 @@ void PbRpcChannel::CallMethod(
         qDebug("RpcChannel: queueing rpc since method %d is pending;<----\n "
                 "queued method = %d:%s\n"
                 "queued message = \n%s\n---->", 
-                pendingMethodId, method->index(), method->name().c_str(),
+                pendingMethodId, method->index(), std::string(method->name()).c_str(),
                 rpcRedactedDebugString(*req).c_str());
 
         call.method = method;
@@ -219,7 +219,7 @@ void PbRpcChannel::CallMethod(
     if (!req->IsInitialized())
     {
         qWarning("RpcChannel: missing required fields in request <----");
-        qDebug("req = %s\n%s", method->input_type()->name().c_str(),
+        qDebug("req = %s\n%s", std::string(method->input_type()->name()).c_str(),
                 rpcRedactedDebugString(*req).c_str());
         qDebug("error = \n%s\n--->", req->InitializationErrorString().c_str());
 
@@ -247,8 +247,8 @@ void PbRpcChannel::CallMethod(
                 PB_HDR_SIZE + len);
         BUFDUMP(msg, PB_HDR_SIZE);
         qDebug("method = %d:%s\n req = %s\n%s\n---->",
-                method->index(), method->name().c_str(),
-                method->input_type()->name().c_str(),
+                method->index(), std::string(method->name()).c_str(),
+                std::string(method->input_type()->name()).c_str(),
                 rpcRedactedDebugString(*req).c_str());
     }
 
@@ -257,7 +257,7 @@ void PbRpcChannel::CallMethod(
     if (!ret)
         qWarning("RpcChannel: failed to write request of method %d",
                 pendingMethodId);
-    outStream->Flush();
+    (void)outStream->Flush();
 
     // From now on drone has to keep advancing on this call
     if (callTimeoutMs_ > 0)
@@ -377,8 +377,8 @@ bool PbRpcChannel::handleBody(const QByteArray &body)
             {
                 qDebug("client(%s): Received Msg <---- ", __FUNCTION__);
                 qDebug("method = %d:%s\nresp = %s\n%s\n---->",
-                        methodId, this->method->name().c_str(),
-                        this->method->output_type()->name().c_str(),
+                        methodId, std::string(this->method->name()).c_str(),
+                        std::string(this->method->output_type()->name()).c_str(),
                         response->DebugString().c_str());
             }
 
@@ -386,7 +386,7 @@ bool PbRpcChannel::handleBody(const QByteArray &body)
             {
                 qWarning("RpcChannel: missing required fields in response <----");
                 qDebug("resp = %s\n%s",
-                        this->method->output_type()->name().c_str(),
+                        std::string(this->method->output_type()->name()).c_str(),
                         response->DebugString().c_str());
                 qDebug("error = \n%s\n--->",
                         response->InitializationErrorString().c_str());
@@ -470,8 +470,8 @@ void PbRpcChannel::finishCall()
         qDebug("RpcChannel: executing queued method <----\n"
                "method = %d:%s\n"
                "req = %s\n%s\n---->",
-                call.method->index(), call.method->name().c_str(),
-                call.method->input_type()->name().c_str(),
+                call.method->index(), std::string(call.method->name()).c_str(),
+                std::string(call.method->input_type()->name()).c_str(),
                 rpcRedactedDebugString(*call.request).c_str());
         CallMethod(call.method, call.controller, call.request, call.response,
                 call.done);
@@ -590,7 +590,7 @@ void PbRpcChannel::on_callTimer_timeout()
 
     qWarning("RpcChannel: no progress on method %d:%s from %s:%u in %d ms; "
             "aborting", pendingMethodId,
-            method ? method->name().c_str() : "?",
+            method ? std::string(method->name()).c_str() : "?",
             qPrintable(mServerHost), mServerPort, callTimeoutMs_);
 
     // Not error(): that one is for bad data and stops the reconnection

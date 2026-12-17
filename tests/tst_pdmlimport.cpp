@@ -66,7 +66,7 @@ QString readText(const QString &path)
 QString streamsText(const OstProto::StreamConfigList &streams)
 {
     std::string text;
-    google::protobuf::TextFormat::PrintToString(streams, &text);
+    (void)google::protobuf::TextFormat::PrintToString(streams, &text);
     return QString::fromStdString(text);
 }
 
