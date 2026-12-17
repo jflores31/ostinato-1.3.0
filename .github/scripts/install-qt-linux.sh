@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the Qt 6.12.1 gcc_64 modules this project needs (qtbase, qtsvg,
-# qtdeclarative, ICU) from download.qt.io into <root>/6.12.1/gcc_64.
+# ICU) from download.qt.io into <root>/6.12.1/gcc_64.
 # Every archive is checked against a SHA-256 pinned here before any is extracted.
 # Usage: bash install-qt-linux.sh <root>
 set -euo pipefail
@@ -16,17 +16,15 @@ prefix='6.12.1-0-202611180427'
 archives=(
     "${prefix}qtbase-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z"
     "${prefix}qtsvg-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z"
-    "${prefix}qtdeclarative-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z"
     "${prefix}icu-linux-Rhel8.6-x86_64.7z"
 )
 hashes=(
     4d788ab11c38af56f0d6fead23cf6e133e5fb9c8c31ffe41bfc1df2a21c1dc39
     7f1be015cf4adb403e671410931605da3ec4d446cd18407fdac16199dab2e75e
-    f1099a9debf5c610ea4d59504dda85b62536febc62e68f47e47cb65c870f08d5
     5e2f2e0016e4c3264a2eb38073e65f4a39b7aea8d48424e205551b3ac44c5937
 )
 # The ICU libraries go in lib/, the others extract into the Qt prefix.
-subdirs=("" "" "" "lib")
+subdirs=("" "" "lib")
 
 target="$root/6.12.1/gcc_64"
 if [ -e "$target" ]; then

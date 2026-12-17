@@ -81,10 +81,13 @@ void UserScriptConfigForm::compileScript()
     }
     else
     {
-        statusLabel->setText(QString("<font color=\"%1\">Error: %2: %3</font>")
+        // Line 0: no line to point at (a time limit, a thrown number...)
+        const int line = protocol_->userScriptErrorLineNumber();
+        const QString text = protocol_->userScriptErrorText().toHtmlEscaped();
+        statusLabel->setText(QString("<font color=\"%1\">Error: %2</font>")
                 .arg(statusColor(StatusColor::Error, statusLabel).name(),
-                     QString::number(protocol_->userScriptErrorLineNumber()),
-                     protocol_->userScriptErrorText().toHtmlEscaped()));
+                     (line > 0) ? QString("%1: %2").arg(line).arg(text)
+                                : text));
         compileButton->setEnabled(true);
     }
 }
@@ -102,10 +105,11 @@ void UserScriptConfigForm::on_compileButton_clicked(bool /*checked*/)
     compileScript();
     if (!protocol_->isScriptValid())
     {
-        QMessageBox::critical(this, "Error", 
-            QString("%1: %2").arg(
-                protocol_->userScriptErrorLineNumber()).arg(
-                protocol_->userScriptErrorText()));
+        const int line = protocol_->userScriptErrorLineNumber();
+        QMessageBox::critical(this, "Error",
+            (line > 0) ? QString("%1: %2").arg(line).arg(
+                            protocol_->userScriptErrorText())
+                       : protocol_->userScriptErrorText());
     }
 }
 

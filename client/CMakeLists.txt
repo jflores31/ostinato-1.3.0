@@ -87,7 +87,6 @@ target_link_libraries(ostinato PRIVATE
     Qt6::Network
     Qt6::Xml
     Qt6::Svg
-    Qt6::Qml
     )
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_link_libraries(ostinato PRIVATE modeltest Qt6::Test)

@@ -1,5 +1,5 @@
-# Installs the Qt 6.12.1 msvc2022_64 modules this project needs (qtbase, qtsvg,
-# qtdeclarative) from download.qt.io into <Root>\6.12.1\msvc2022_64.
+# Installs the Qt 6.12.1 msvc2022_64 modules this project needs (qtbase and
+# qtsvg) from download.qt.io into <Root>\6.12.1\msvc2022_64.
 # Every archive is checked against a SHA-256 pinned here before it is extracted.
 param(
     [Parameter(Mandatory = $true)]
@@ -15,9 +15,7 @@ $archives = @(
     @{ Name = '6.12.1-0-202611180427qtbase-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z';
        Sha256 = '7e96dac9569f350c4e328be9f4a53ed18175ebfeec3e997cdd16832582ceb71e' },
     @{ Name = '6.12.1-0-202611180427qtsvg-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z';
-       Sha256 = 'a45551f4e5876ad1b2cd8d969967f78f5040f3c31cf9991892a3da130b8ee739' },
-    @{ Name = '6.12.1-0-202611180427qtdeclarative-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z';
-       Sha256 = '00e0c3b59893fdb19379a50d695a795ba0264c5038c99b6f291f5b42752ebbe1' }
+       Sha256 = 'a45551f4e5876ad1b2cd8d969967f78f5040f3c31cf9991892a3da130b8ee739' }
 )
 
 $target = Join-Path $Root '6.12.1\msvc2022_64'

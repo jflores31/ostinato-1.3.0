@@ -1,13 +1,13 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(ostinato VERSION 1.3.0 LANGUAGES CXX)
+project(ostinato VERSION 1.3.0 LANGUAGES C CXX)
 
 set(OSTINATO_REVISION "custom@" CACHE STRING "Revision string embedded in the binaries")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets Network Xml Svg Qml Test)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets Network Xml Svg Test)
 if(WIN32)
     find_package(protobuf CONFIG REQUIRED)
 else()
@@ -35,6 +35,9 @@ endif()
 # MSVC options above, so the bridge's C++ gets /permissive- /utf-8 and NOMINMAX.
 include(cmake/OstRust.cmake)
 
+# QuickJS-NG (user scripts): the static library ostquickjs, built as C
+include(cmake/OstQuickJS.cmake)
+
 add_subdirectory(extra/qhexedit2)
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_subdirectory(extra/modeltest)
@@ -58,13 +61,14 @@ if(WIN32)
 
     install(TARGETS ostinato drone RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(FILES COPYING rust/THIRD-PARTY-NOTICES.txt DESTINATION .)
+    install(FILES ${OST_QUICKJS_LICENSE_FILE} DESTINATION .
+            RENAME LICENSE-QuickJS-NG.txt)
 
     # windeployqt, with the plugins next to the executables (bin/platforms/
     # and so on: no qt.conf needed). The compiler runtime comes from
     # InstallRequiredSystemLibraries below, as DLLs next to the executables.
-    # ostinato links Qt Qml for QJSEngine only (user script protocols), so
-    # no Qt Quick, OpenGL fallback, shader compilers, QML debugging or touch
-    # plugins: Qt6Qml.dll itself needs just Qt6Core and Qt6Network.
+    # ostinato is a Qt Widgets application without Qt Quick, so no OpenGL
+    # fallback, shader compilers or touch plugins.
     # qt6_ function, not the versionless macro: a macro would expand
     # ${QT_DEPLOY_BIN_DIR} now, when it is still empty, not at install time.
     qt6_generate_deploy_script(
@@ -77,9 +81,9 @@ qt_deploy_runtime_dependencies(
     PLUGINS_DIR \"\${QT_DEPLOY_BIN_DIR}\"
     NO_TRANSLATIONS
     NO_COMPILER_RUNTIME
-    DEPLOY_TOOL_OPTIONS --no-quick-import --no-opengl-sw
+    DEPLOY_TOOL_OPTIONS --no-opengl-sw
         --no-system-d3d-compiler --no-system-dxc-compiler
-        --skip-plugin-types qmltooling,generic
+        --skip-plugin-types generic
 )")
     install(SCRIPT "${deploy_script}")
 

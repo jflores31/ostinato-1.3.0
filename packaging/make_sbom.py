@@ -74,6 +74,8 @@ THEME_COMPONENTS = (
     ('qds-', 'qds themes (QDarkStyle)', None, '3.0.2',
      'named in client/themes/qds-*.qss (QDarkStyleSheet v3.0.2)'),
 )
+# Installed by CMakeLists.txt from the QuickJS-NG sources (cmake/OstQuickJS.cmake)
+QUICKJS_LICENSE = 'LICENSE-QuickJS-NG.txt'
 NOT_BIN_SUBDIRS = ('themes', 'fonts', 'streams')
 RUST_ROOT_CRATE = 'ost-ffi'
 RUST_TARGET = 'x86_64-pc-windows-msvc'
@@ -242,6 +244,8 @@ def _component(rel, qt_name):
         return 'own'
     if rel == 'THIRD-PARTY-NOTICES.txt':
         return 'notices'
+    if rel == QUICKJS_LICENSE:
+        return 'quickjs'
     return 'other'
 
 
@@ -400,6 +404,12 @@ def build_sbom(dist, version, commit, qt_prefix, vcpkg_installed, created):
         raise SbomError('client/CMakeLists.txt: expected exactly one "Inter-<v>.zip ... SHA-256" '
                         f'comment with its hash, found {len(m)}')
     inter_version, inter_sha256 = m[0]
+    quickjs_cmake = _read_text(os.path.join(repo_root, 'cmake', 'OstQuickJS.cmake'))
+    quickjs_url = _exactly_one(r'(https://github\.com/quickjs-ng/quickjs/archive/refs/tags/v\d+\.\d+\.\d+\.tar\.gz)',
+                               quickjs_cmake, 'QuickJS-NG URL')
+    quickjs_version = _exactly_one(r'quickjs/archive/refs/tags/v(\d+\.\d+\.\d+)\.tar\.gz', quickjs_cmake,
+                                   'QuickJS-NG version')
+    quickjs_sha256 = _exactly_one(r'URL_HASH SHA256=([0-9a-f]{64})', quickjs_cmake, 'QuickJS-NG SHA-256')
     npcap_ps = _read_text(os.path.join(repo_root, '.github', 'scripts', 'install-npcap-sdk.ps1'))
     npcap_url = _exactly_one(r"\$url\s*=\s*'([^']+)'", npcap_ps, 'Npcap SDK URL')
     npcap_sha256 = _exactly_one(r"\$sha256\s*=\s*'([0-9a-f]{64})'", npcap_ps, 'Npcap SDK SHA-256')
@@ -476,6 +486,9 @@ def build_sbom(dist, version, commit, qt_prefix, vcpkg_installed, created):
             entry['comment'] = f'Qt file: {how_text}; contained in ' + ', '.join(names)
         elif comp == 'notices':
             entry['comment'] = NOTICES_COMMENT
+        elif comp == 'quickjs':
+            entry['licenseConcluded'] = 'MIT'
+            entry['comment'] = f'License text of QuickJS-NG {quickjs_version}'
         else:
             entry['comment'] = 'component not identified'
         by_component.setdefault(comp, []).append(rel)
@@ -564,6 +577,17 @@ def build_sbom(dist, version, commit, qt_prefix, vcpkg_installed, created):
                 'text shipped is LGPL 2.1 (extra/qhexedit2/src/license.txt) but the sources have '
                 'no header saying "only" or "or later": license not verified'))
     rels.append((root_id, 'STATIC_LINK', 'SPDXRef-Package-qhexedit2'))
+
+    packages.append(_package(
+        'SPDXRef-Package-QuickJS-NG', 'QuickJS-NG', version=quickjs_version, download=quickjs_url,
+        checksums=[{'algorithm': 'SHA256', 'checksumValue': quickjs_sha256}],
+        license='MIT', declared='MIT',
+        comment='JavaScript engine of the user scripts, built from the release tarball by '
+                'cmake/OstQuickJS.cmake (FetchContent, SHA256 checked); static library, no '
+                'quickjs-libc; license text in LICENSE-QuickJS-NG.txt'))
+    rels.append((root_id, 'STATIC_LINK', 'SPDXRef-Package-QuickJS-NG'))
+    for rel in by_component.get('quickjs', []):
+        rels.append(('SPDXRef-Package-QuickJS-NG', 'CONTAINS', ids[rel]))
 
     for prefix, pname, homepage, theme_version, basis in THEME_COMPONENTS:
         if by_component.get(prefix):

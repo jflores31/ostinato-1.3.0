@@ -67,7 +67,6 @@ target_link_libraries(drone PRIVATE
     ostpcap
     Qt6::Network
     Qt6::Xml
-    Qt6::Qml
     )
 
 if(WIN32)
