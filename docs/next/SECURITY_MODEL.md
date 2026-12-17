@@ -47,7 +47,7 @@ IDs and names are those of the Plan Maestro section 27 **[documented]**; "today"
 | Control | Plan ID | Today | Arrives |
 |---|---|---|---|
 | Permissions and roles (viewer, operator, admin) | AUT-007 RBAC/TLS | only the optional token (OST-018): a client that sends it can do everything, one that does not gets nothing past `checkVersion`; no roles **[observed]** `server/myservice.cpp:795-807`, `rpc/rpcconn.cpp:357-363` | roles: Phase 4 |
-| TLS | AUT-007 RBAC/TLS | none: the RPC is plain TCP **[observed]** `rpc/pbrpcchannel.cpp:44` (a `QTcpSocket`, no TLS); the token of OST-018 is sent in clear text | Phase 4 |
+| TLS | AUT-007 RBAC/TLS | none: the RPC is plain TCP **[observed]** `rpc/pbrpcchannel.cpp:44` (a `QTcpSocket`, no TLS); the token of OST-018 is sent in clear text | optional TLS on the RPC port, with a pinned certificate: [ADR-0004](ADR-0004-rpc-v2.md), decision 7 (OST-303b) |
 | Rate limit | SEC-001 Rate guard | none | Phase 4 |
 | Allowlist of interfaces | no ID in the Plan list (SEC-002 is a target allowlist) | partial: `PortList/Include` and `PortList/Exclude` **[observed]** `server/portmanager.cpp:244-262` (called at :84), `server/portlistfilter.h:36-72`; on Windows a pattern matches the name `\Device\NPF_{...}` or the description (the connection name), elsewhere the name; no allowlist of destinations | Phase 4 |
 | Audit log | SEC-005 Audit trail | none | Phase 4 |
