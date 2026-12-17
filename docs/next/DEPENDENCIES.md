@@ -1,6 +1,6 @@
 # Dependencies and licenses
 
-Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04. Rust rows added in Phase 2 (OST-101, OST-103), 2026-12-10.
+Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04. Rust rows added in Phase 2 (OST-101, OST-103), 2026-12-10. QuickJS-NG row added in Phase S2 (OST-202), 2026-12-17.
 
 Inventory of what the Windows x64 distribution contains, links to or is built with (Plan Maestro section 16.2). Evidence tags: **[observed]** checked in this repository or on this build machine, **[documented]** taken from a public document or the project notes, **[not verified]** not checked. No license is written here that was not seen in the repository or in an SBOM file: otherwise the cell says `NOASSERTION` and "not verified".
 
@@ -35,6 +35,7 @@ Link: static (inside an executable), dynamic (DLL next to the executables), bund
 | `crc32fast` | 1.5.6 | transitive (of `flate2`) | static, in `ostinato.exe` (Rust Preview import); never in `drone.exe` | MIT OR Apache-2.0 | crates.io, checksum in `rust/Cargo.lock` | all | CRC-32 of the gzip trailer | low | **[observed]** `rust/Cargo.lock`; license from `cargo tree --manifest-path rust/Cargo.toml --locked -e normal -p ost-capture --prefix none --format '{p} {l}'` |
 | `cfg-if` | 1.0.5 | transitive (of `crc32fast`) | static, in `ostinato.exe` (Rust Preview import); never in `drone.exe` | MIT OR Apache-2.0 | crates.io, checksum in `rust/Cargo.lock` | all | `cfg` macro | low | **[observed]** `rust/Cargo.lock`; license from `cargo tree --manifest-path rust/Cargo.toml --locked -e normal -p ost-capture --prefix none --format '{p} {l}'` |
 | Corrosion | 0.6.1 | direct (build) | build-only | MIT | `https://github.com/corrosion-rs/corrosion/archive/refs/tags/v0.6.1.tar.gz`, SHA-256 `e9e95b1ee2bad52681f347993fb1a5af5cce458c5ce8a2636c9e476e4babf8e3` (checked by `FetchContent`) | all | builds the Rust crate from CMake and generates the CXX bridge target | low | **[observed]** `cmake/OstRust.cmake:23-24` |
+| QuickJS-NG | 0.18.0 (tag `v0.18.0`, commit `d7215b0ad3fc2c562e8317fd9bca058fd4863804`) | direct | static, in `ostproto`, so in `ostinato.exe` and in `drone.exe` | MIT | `https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz`, SHA-256 `28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd` (checked by `FetchContent`); license text installed as `LICENSE-QuickJS-NG.txt` | all | JavaScript engine of the user scripts, with a 1 s limit per entry, 64 MiB of memory and 256 KiB of stack, and no file, network or process access (SEC-004, F-15); replaces `QJSEngine`, which cannot be stopped | medium: new third-party C code on a path that runs scripts received by RPC; built from only `quickjs.c`, `libregexp.c`, `libunicode.c` and `dtoa.c` (no `quickjs-libc`), with no transitive dependency (only `libm`, `dl` and `pthread` on Linux) | **[observed]** `cmake/OstQuickJS.cmake`; `LICENSE` of the tarball is MIT |
 
 ## Build tools
 

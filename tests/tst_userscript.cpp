@@ -103,6 +103,58 @@ void makeScriptStream(StreamBase &stream, const QString &program)
     stream.setFrameLen(128);    // room left for the payload after the 32 bytes
 }
 
+// A stream and a UserScriptProtocol that live in a worker thread, as in drone
+// (one thread per RPC client)
+class WorkerScript
+{
+public:
+    explicit WorkerScript(const QString &program)
+        : context_(new QObject)
+    {
+        worker_.start();
+        context_->moveToThread(&worker_);
+        run([&] {
+            stream = new StreamBase;
+            proto = new UserScriptProtocol(stream);
+            setProgram(*proto, program);
+        });
+    }
+
+    ~WorkerScript()
+    {
+        run([&] {
+            delete proto;
+            delete stream;
+            context_->deleteLater();
+        });
+        worker_.quit();
+        worker_.wait(10000);
+    }
+
+    template <class F> void run(F f)
+    {
+        QMetaObject::invokeMethod(context_, f, Qt::BlockingQueuedConnection);
+    }
+
+    StreamBase *stream = nullptr;
+    UserScriptProtocol *proto = nullptr;
+
+private:
+    QThread worker_;
+    QObject *context_;
+};
+
+QByteArray frameValue(const UserScriptProtocol &proto, int index)
+{
+    return proto.fieldData(UserScriptProtocol::userScript_program,
+                           AbstractProtocol::FieldFrameValue, index)
+            .toByteArray();
+}
+
+const QString kTimeLimitText = "Script stopped after 1000 ms (time limit)";
+const QString kMemoryLimitText =
+    "Script stopped: out of memory (limit 64 MiB)";
+
 } // namespace
 
 class TestUserScript : public QObject
@@ -138,6 +190,21 @@ private slots:
     void es5AndLaterSyntax();
     void checksumAndIdOverrides();
     void frameValueTiming();
+
+    // Limits and sandbox of the QuickJS-NG engine (OST-202)
+    void infiniteLoopTimesOut();
+    void timeoutCannotBeCaught_data();
+    void timeoutCannotBeCaught();
+    void sendTimeHangDisablesScript();
+    void memoryLimitStopsScript();
+    void deepRecursionInWorkerThread();
+    void hostileResultConversionIsBounded_data();
+    void hostileResultConversionIsBounded();
+    void catastrophicRegexTimesOut();
+    void noHostAccess();
+    void nestedScriptCallKeepsOneDeadline_data();
+    void nestedScriptCallKeepsOneDeadline();
+    void limitsArePerThreadContext();
 };
 
 void TestUserScript::initTestCase()
@@ -211,7 +278,8 @@ void TestUserScript::enumsFromMetaObject()
 
 void TestUserScript::nonErrorThrowInFunctionIsDetected()
 {
-    // QtScript flagged any throw; QJSValue::call() only flags Error objects
+    // QtScript flagged any throw; the invoker tells a thrown value from a
+    // returned one. QuickJS gives no line for a thrown non-Error: 0
     StreamBase stream;
     UserScriptProtocol proto(&stream);
     setProgram(proto,
@@ -221,7 +289,7 @@ void TestUserScript::nonErrorThrowInFunctionIsDetected()
     QVERIFY(!proto.isScriptValid());
     QVERIFY2(proto.userScriptErrorText().contains("42"),
              qPrintable(proto.userScriptErrorText()));
-    QCOMPARE(proto.userScriptErrorLineNumber(), 2);
+    QCOMPARE(proto.userScriptErrorLineNumber(), 0);
 }
 
 void TestUserScript::nonErrorThrowAtTopLevelReportsLine()
@@ -232,7 +300,7 @@ void TestUserScript::nonErrorThrowAtTopLevelReportsLine()
 
     QVERIFY(!proto.isScriptValid());
     QVERIFY(proto.userScriptErrorText().contains("texto"));
-    QCOMPARE(proto.userScriptErrorLineNumber(), 2);
+    QCOMPARE(proto.userScriptErrorLineNumber(), 0);
 }
 
 void TestUserScript::unthrownErrorValueIsNotAnException()
@@ -381,6 +449,8 @@ void TestUserScript::protocolConstantsMatchCpp()
 
 void TestUserScript::parentQueriesMatchCpp()
 {
+    // The header checksum is the pseudo-IP one: any other type trips a
+    // Q_ASSERT of AbstractProtocol::protocolFrameHeaderCksum() in Debug builds
     const QString program = R"JS(
         function be(v) {
             v = v >>> 0;
@@ -392,7 +462,7 @@ void TestUserScript::parentQueriesMatchCpp()
                 be(protocol.protocolFrameOffset(i)),
                 be(protocol.protocolFramePayloadSize(i)),
                 be(protocol.payloadProtocolId(Protocol.ProtocolIdIp)),
-                be(protocol.protocolFrameHeaderCksum(i, Protocol.CksumIp)),
+                be(protocol.protocolFrameHeaderCksum(i, Protocol.CksumIpPseudo)),
                 be(protocol.protocolFramePayloadCksum(i, Protocol.CksumIp)),
                 be(protocol.isProtocolFramePayloadValueVariable() ? 1 : 0),
                 be(protocol.isProtocolFramePayloadSizeVariable() ? 1 : 0),
@@ -418,7 +488,7 @@ void TestUserScript::parentQueriesMatchCpp()
         be32(expected, quint32(proto->protocolFramePayloadSize(i)));
         be32(expected, proto->payloadProtocolId(AbstractProtocol::ProtocolIdIp));
         be32(expected, proto->protocolFrameHeaderCksum(i,
-                    AbstractProtocol::CksumIp));
+                    AbstractProtocol::CksumIpPseudo));
         be32(expected, proto->protocolFramePayloadCksum(i,
                     AbstractProtocol::CksumIp));
         be32(expected, proto->isProtocolFramePayloadValueVariable() ? 1 : 0);
@@ -583,6 +653,318 @@ void TestUserScript::frameValueTiming()
 
     QVERIFY(allEqual);
     qInfo("frameValueTiming: %lld ms for %d calls", ms, calls);
+}
+
+void TestUserScript::infiniteLoopTimesOut()
+{
+    StreamBase stream;
+    UserScriptProtocol proto(&stream);
+    QElapsedTimer timer;
+    timer.start();
+    setProgram(proto, "while (true) {}\n");
+
+    QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+    QVERIFY(!proto.isScriptValid());
+    QCOMPARE(proto.userScriptErrorText(), kTimeLimitText);
+    QCOMPARE(proto.userScriptErrorLineNumber(), 0);
+}
+
+void TestUserScript::timeoutCannotBeCaught_data()
+{
+    QTest::addColumn<QString>("program");
+
+    QTest::newRow("catch") << "try { while (true) {} } catch (e) {}\n";
+    QTest::newRow("finally")
+        << "try { while (true) {} } finally { protocol.name = 'x'; }\n";
+}
+
+void TestUserScript::timeoutCannotBeCaught()
+{
+    QFETCH(QString, program);
+
+    StreamBase stream;
+    UserScriptProtocol proto(&stream);
+    QElapsedTimer timer;
+    timer.start();
+    setProgram(proto, program);
+
+    QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+    QVERIFY(!proto.isScriptValid());
+    QCOMPARE(proto.userScriptErrorText(), kTimeLimitText);
+    QCOMPARE(proto.userScriptErrorLineNumber(), 0);
+}
+
+void TestUserScript::sendTimeHangDisablesScript()
+{
+    WorkerScript worker(
+        "protocol.protocolFrameSize = function (index) { return 4; }\n"
+        "protocol.protocolFrameValue = function (index) {\n"
+        "    if (index == 7) while (true) {}\n"
+        "    return [1, 2, 3, 4];\n"
+        "}\n");
+    UserScriptProtocol *proto = worker.proto;
+    QVERIFY(proto && proto->isScriptValid());
+
+    QElapsedTimer timer;
+    timer.start();
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression("time limit"));
+    QCOMPARE(frameValue(*proto, 7), QByteArray());
+    QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+    QVERIFY(!proto->isScriptValid());
+
+    timer.restart();
+    for (int i = 0; i < 1000; i++)
+        QVERIFY(frameValue(*proto, i).isEmpty());
+    QVERIFY2(timer.elapsed() < 500, qPrintable(QString::number(timer.elapsed())));
+
+    setProgram(*proto, kValidScript);
+    QVERIFY2(proto->isScriptValid(), qPrintable(proto->userScriptErrorText()));
+    QCOMPARE(frameValue(*proto, 0), QByteArray("\xde\xad\xbe\xef", 4));
+}
+
+void TestUserScript::memoryLimitStopsScript()
+{
+    const QString hog = "var a = []; for (;;) a.push('x'.repeat(1 << 20));\n";
+    {
+        StreamBase stream;
+        UserScriptProtocol proto(&stream);
+        setProgram(proto, hog);
+
+        QVERIFY(!proto.isScriptValid());
+        QCOMPARE(proto.userScriptErrorText(), kMemoryLimitText);
+        QCOMPARE(proto.userScriptErrorLineNumber(), 0);
+    }
+    {
+        StreamBase stream;
+        UserScriptProtocol proto(&stream);
+        setProgram(proto,
+            "protocol.protocolFrameSize = function (index) { return 1; }\n"
+            "protocol.protocolFrameValue = function (index) {\n"
+            "    if (index == 1) { " + hog + " }\n"
+            "    return [1];\n"
+            "}\n");
+        QVERIFY2(proto.isScriptValid(), qPrintable(proto.userScriptErrorText()));
+
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("out of memory"));
+        QCOMPARE(frameValue(proto, 1), QByteArray());
+        QVERIFY(!proto.isScriptValid());
+    }
+}
+
+void TestUserScript::deepRecursionInWorkerThread()
+{
+    const QString program =
+        "function f() { return f(); }\n"
+        "protocol.protocolFrameSize = function (index) { return 1; }\n"
+        "protocol.protocolFrameValue = function (index) { return f(); }\n";
+    {
+        StreamBase stream;
+        UserScriptProtocol proto(&stream);
+        setProgram(proto, program);
+
+        QVERIFY(!proto.isScriptValid());
+        QVERIFY(!proto.userScriptErrorText().isEmpty());
+        qInfo("deepRecursion (main thread): %s",
+              qPrintable(proto.userScriptErrorText()));
+    }
+    {
+        WorkerScript worker(program);
+
+        QVERIFY(!worker.proto->isScriptValid());
+        QVERIFY(!worker.proto->userScriptErrorText().isEmpty());
+        qInfo("deepRecursion (worker thread): %s",
+              qPrintable(worker.proto->userScriptErrorText()));
+    }
+}
+
+void TestUserScript::hostileResultConversionIsBounded_data()
+{
+    QTest::addColumn<QString>("result");   // what protocolFrameValue returns
+    QTest::addColumn<QString>("warning");  // regex of the warning, if empty
+    QTest::addColumn<QByteArray>("expected");
+
+    QTest::newRow("getter-hangs")
+        << "(function () { var a = [0]; Object.defineProperty(a, 0, "
+           "{ get: function () { while (true) {} } }); return a; })()"
+        << "time limit" << QByteArray();
+    QTest::newRow("length-throws")
+        << "new Proxy([1, 2], { get: function (t, k) { "
+           "if (k === 'length') throw new Error('len'); return t[k]; } })"
+        << "did not return an array" << QByteArray();
+    QTest::newRow("proxy")
+        << "new Proxy([1, 2, 3, 4], {})"
+        << "did not return an array" << QByteArray();
+}
+
+void TestUserScript::hostileResultConversionIsBounded()
+{
+    QFETCH(QString, result);
+    QFETCH(QString, warning);
+    QFETCH(QByteArray, expected);
+
+    StreamBase stream;
+    UserScriptProtocol proto(&stream);
+    setProgram(proto,
+        "protocol.protocolFrameSize = function (index) { return 1; }\n"
+        "protocol.protocolFrameValue = function (index) {\n"
+        "    if (index == 1) return " + result + ";\n"
+        "    return [1];\n"
+        "}\n");
+    QVERIFY2(proto.isScriptValid(), qPrintable(proto.userScriptErrorText()));
+
+    QElapsedTimer timer;
+    timer.start();
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(warning));
+    QCOMPARE(frameValue(proto, 1), expected);
+    QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+}
+
+void TestUserScript::catastrophicRegexTimesOut()
+{
+    StreamBase stream;
+    UserScriptProtocol proto(&stream);
+    QElapsedTimer timer;
+    timer.start();
+    setProgram(proto,
+        "protocol.protocolFrameSize = function (index) { return 1; }\n"
+        "protocol.protocolFrameValue = function (index) {\n"
+        "    /(a+)+$/.test('a'.repeat(30) + '!');\n"
+        "    return [1];\n"
+        "}\n");
+
+    QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+    QVERIFY(!proto.isScriptValid());
+    QCOMPARE(proto.userScriptErrorText(), kTimeLimitText);
+}
+
+void TestUserScript::noHostAccess()
+{
+    {
+        StreamBase stream;
+        UserScriptProtocol proto(&stream);
+        setProgram(proto, QString(kValidScript) +
+            "protocol.name = [typeof std, typeof os, typeof print,"
+            " typeof console, typeof scriptArgs, typeof require,"
+            " typeof process].join(',');\n");
+
+        QVERIFY2(proto.isScriptValid(), qPrintable(proto.userScriptErrorText()));
+        const QString expected = QStringList(7, "undefined").join(",");
+        QVERIFY2(proto.name().startsWith(expected + ":"), qPrintable(proto.name()));
+    }
+    {
+        StreamBase stream;
+        UserScriptProtocol proto(&stream);
+        setProgram(proto, QString("import * as os from 'os';\n") + kValidScript);
+
+        QVERIFY(!proto.isScriptValid());
+        QVERIFY2(proto.userScriptErrorText().contains("SyntaxError"),
+                 qPrintable(proto.userScriptErrorText()));
+        QCOMPARE(proto.userScriptErrorLineNumber(), 1);
+    }
+    {
+        // import() and a promise leave jobs that never run: they must be
+        // freed with the runtime (a Debug build asserts on a leak)
+        StreamBase stream;
+        UserScriptProtocol proto(&stream);
+        setProgram(proto, QString(kValidScript) +
+            "import('os');\n"
+            "Promise.resolve().then(function () {});\n");
+
+        QVERIFY2(proto.isScriptValid(), qPrintable(proto.userScriptErrorText()));
+    }
+}
+
+void TestUserScript::nestedScriptCallKeepsOneDeadline_data()
+{
+    QTest::addColumn<bool>("hangs");
+
+    QTest::newRow("passes") << false;
+    QTest::newRow("hangs") << true;
+}
+
+void TestUserScript::nestedScriptCallKeepsOneDeadline()
+{
+    QFETCH(bool, hangs);
+
+    // protocolFrameHeaderCksum() of the parent asks this same script for
+    // protocolFrameSize(): a nested call into the script. The hanging row
+    // spends 600 ms before it: with a deadline of its own the nested call
+    // would end the whole thing after 1600 ms, not 1000
+    const QString program = QString(
+        "var nested = 0, armed = false;\n"
+        "protocol.protocolFrameSize = function (i) {\n"
+        "    nested++;\n"
+        "    if (armed) while (true) {}\n"
+        "    return 4;\n"
+        "};\n"
+        "protocol.protocolFrameValue = function (i) {\n"
+        "    if (i == 1) {\n"
+        "        var t = Date.now();\n"
+        "        while (Date.now() - t < 600) {}\n"
+        "        armed = %1;\n"
+        "        protocol.protocolFrameHeaderCksum(i, Protocol.CksumIpPseudo);\n"
+        "    }\n"
+        "    return [nested & 0xff];\n"
+        "};\n").arg(hangs ? "true" : "false");
+
+    StreamBase stream;
+    makeScriptStream(stream, program);
+    UserScriptProtocol *proto = userScriptOf(stream);
+    QVERIFY(proto);
+    QVERIFY2(proto->isScriptValid(), qPrintable(proto->userScriptErrorText()));
+
+    QElapsedTimer timer;
+    timer.start();
+    if (hangs) {
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("time limit"));
+        QCOMPARE(frameValue(*proto, 1), QByteArray());
+        QVERIFY2(timer.elapsed() < 1500, qPrintable(QString::number(timer.elapsed())));
+        QVERIFY(!proto->isScriptValid());
+    } else {
+        const QByteArray before = frameValue(*proto, 0);
+        const QByteArray after = frameValue(*proto, 1);
+        QCOMPARE(before.size(), 1);
+        QCOMPARE(after.size(), 1);
+        // the nested protocolFrameSize() ran at least once
+        QVERIFY2(uchar(after.at(0)) > uchar(before.at(0)),
+                 qPrintable(QString("%1 -> %2").arg(uchar(before.at(0)))
+                                               .arg(uchar(after.at(0)))));
+        QVERIFY(proto->isScriptValid());
+    }
+}
+
+void TestUserScript::limitsArePerThreadContext()
+{
+    WorkerScript worker(
+        "protocol.protocolFrameSize = function (index) { return 4; }\n"
+        "protocol.protocolFrameValue = function (index) {\n"
+        "    if (index == 7) while (true) {}\n"
+        "    return [1, 2, 3, 4];\n"
+        "}\n");
+    UserScriptProtocol *proto = worker.proto;
+    QVERIFY(proto && proto->isScriptValid());
+
+    // The hang is in the context of the worker thread
+    QByteArray hung = "not called";
+    QElapsedTimer timer;
+    timer.start();
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression("time limit"));
+    worker.run([&] { hung = frameValue(*proto, 7); });
+    QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+    QVERIFY(hung.isEmpty());
+    QVERIFY(!proto->isScriptValid());
+
+    // Used from this thread: still disabled, and no second spent on it
+    timer.restart();
+    QVERIFY(frameValue(*proto, 0).isEmpty());
+    QVERIFY(frameValue(*proto, 7).isEmpty());
+    QVERIFY2(timer.elapsed() < 500, qPrintable(QString::number(timer.elapsed())));
+    QVERIFY(!proto->isScriptValid());
+
+    // A new program from this thread brings it back
+    setProgram(*proto, kValidScript);
+    QVERIFY2(proto->isScriptValid(), qPrintable(proto->userScriptErrorText()));
+    QCOMPARE(frameValue(*proto, 0), QByteArray("\xde\xad\xbe\xef", 4));
 }
 
 QTEST_GUILESS_MAIN(TestUserScript)

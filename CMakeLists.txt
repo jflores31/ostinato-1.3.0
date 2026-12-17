@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(ostinato VERSION 1.3.0 LANGUAGES CXX)
+project(ostinato VERSION 1.3.0 LANGUAGES C CXX)
 
 set(OSTINATO_REVISION "custom@" CACHE STRING "Revision string embedded in the binaries")
 
@@ -35,6 +35,9 @@ endif()
 # MSVC options above, so the bridge's C++ gets /permissive- /utf-8 and NOMINMAX.
 include(cmake/OstRust.cmake)
 
+# QuickJS-NG (user scripts): the static library ostquickjs, built as C
+include(cmake/OstQuickJS.cmake)
+
 add_subdirectory(extra/qhexedit2)
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_subdirectory(extra/modeltest)
@@ -58,6 +61,8 @@ if(WIN32)
 
     install(TARGETS ostinato drone RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(FILES COPYING rust/THIRD-PARTY-NOTICES.txt DESTINATION .)
+    install(FILES ${OST_QUICKJS_LICENSE_FILE} DESTINATION .
+            RENAME LICENSE-QuickJS-NG.txt)
 
     # windeployqt, with the plugins next to the executables (bin/platforms/
     # and so on: no qt.conf needed). The compiler runtime comes from
