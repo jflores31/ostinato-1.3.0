@@ -72,7 +72,7 @@ _stream_not_init:
     error = QString(tr("Internal Error: Streams not initialized\n%1\n%2"))
                 .arg(QString().fromStdString(
                             streams.InitializationErrorString()))
-                .arg(QString().fromStdString(streams.DebugString()));
+                .arg(text(streams));
     goto _fail;
 _fail:
     qDebug("%s", qPrintable(error));

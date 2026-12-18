@@ -81,7 +81,10 @@ private slots:
     void on_actionDisconnect_Port_Group_triggered();
     void on_actionSet_Port_Group_Token_triggered();
     void on_actionForget_Port_Group_Token_triggered();
+    void on_actionUse_TLS_triggered(bool checked);
+    void on_actionForget_Certificate_triggered();
 
+    // The token or, if the port group has a certificate to trust, that
     void showTokenPrompt(quint32 portGroupId);
 
     void on_actionExclusive_Control_triggered(bool checked);
@@ -99,6 +102,7 @@ private:
     QModelIndex currentSourceIndex() const;
     // 'current': index in the source model (may be invalid)
     void updateTokenActions(const QModelIndex &current);
+    void showCertificatePrompt(quint32 portGroupId);
 
     PortGroupList *plm;
     QString lastNewPortGroup;
@@ -106,7 +110,7 @@ private:
     ApplyMessage *applyMsg_;
     bool themedIconsUpdatePending_ = false;
     QString applyHintText_;     // {transmit}, {error}: see setApplyHint()
-    TokenPromptQueue tokenPrompts_;     // one token dialog at a time
+    TokenPromptQueue tokenPrompts_;     // one token or certificate dialog at a time
 };
 
 #endif

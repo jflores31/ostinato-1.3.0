@@ -22,7 +22,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // QTcpSocket created by the test (no real traffic).
 
 #include "pbrpcchannel.h"
+#include "rpcservertest.h"
 #include "pbrpccontroller.h"
+#include "rpcframe.h"
 #include "rpcserver.h"
 #include "rpctoken.h"
 #include "versioncheck.h"
@@ -31,8 +33,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QHostAddress>
 #include <QSignalSpy>
 #include <QTcpSocket>
+#include <QThread>
+#include <QTimer>
 #include <QtTest>
 
+#include <atomic>
+#include <chrono>
 #include <vector>
 
 namespace {
@@ -41,34 +47,6 @@ namespace {
 // implemented"); the tests never get to call one
 class EmptyService : public OstProto::OstService
 {
-};
-
-// checkVersion() applies the version check of drone (checkClientVersion()) with
-// a token, as MyService does; the other methods keep their default
-// implementation
-class VersionCheckService : public OstProto::OstService
-{
-public:
-    void checkVersion(::google::protobuf::RpcController *controller,
-                      const ::OstProto::VersionInfo *request,
-                      ::OstProto::VersionCompatibility *response,
-                      ::google::protobuf::Closure *done) override
-    {
-        applyVersionCheck(checkClientVersion(token, "1.3.0", *request,
-                                             response),
-                          *request, static_cast<PbRpcController*>(controller));
-        done->Run();
-    }
-
-    QByteArray token;
-};
-
-// Counts the runs of the closure of a call
-class CountClosure : public ::google::protobuf::Closure
-{
-public:
-    void Run() override { runs++; }
-    int runs{0};
 };
 
 // incomingConnection() made public to feed it an invalid descriptor
@@ -281,7 +259,268 @@ private slots:
                                   QAbstractSocket::UnconnectedState, 2000);
     }
 
+    // A client without rpc_features (1.3.0, python-ostinato) gets what it
+    // always got: v1 frames, and no field 4 in the reply
+    void v1ClientUnchanged()
+    {
+        VersionCheckService service;
+        TestRpcServer server;
+        QVERIFY(server.registerService(&service, QHostAddress::LocalHost, 0));
+        QTcpSocket client;
+        connectTo(&client, server);
+
+        OstProto::VersionInfo info;
+        info.set_version("1.3.0");
+        client.write(requestFrame(RpcFraming::V1, methodIndex("checkVersion"),
+                                  serialized(info)));
+        Reply reply;
+        QVERIFY(readReply(&client, RpcFraming::V1, &reply));
+        QCOMPARE(int(reply.h.type), PB_MSG_TYPE_RESPONSE);
+        QCOMPARE(int(reply.h.method), int(methodIndex("checkVersion")));
+        // Exactly result = kCompatible: no other field
+        QCOMPARE(reply.body, QByteArray::fromHex("0801"));
+        QCOMPARE(client.bytesAvailable(), qint64(0));
+
+        // Not implemented by VersionCheckService: an ERROR, v1 header
+        client.write(requestFrame(RpcFraming::V1, methodIndex("getPortIdList"),
+                                  QByteArray()));
+        QVERIFY(readReply(&client, RpcFraming::V1, &reply));
+        QCOMPARE(int(reply.h.type), PB_MSG_TYPE_ERROR);
+        QCOMPARE(int(reply.h.method), int(methodIndex("getPortIdList")));
+        QVERIFY2(reply.body.contains("not implemented"), reply.body.constData());
+        QCOMPARE(reply.h.length, quint32(reply.body.size()));
+        QTest::qWait(100);
+        QCOMPARE(client.bytesAvailable(), qint64(0));
+    }
+
+    // checkVersion answered in v1 with rpc_features = 1; from the next request
+    // on, 12-byte headers with the id of the call
+    void v2FramesAfterNegotiation()
+    {
+        PortIdsService service;
+        TestRpcServer server;
+        QVERIFY(server.registerService(&service, QHostAddress::LocalHost, 0));
+        QTcpSocket client;
+        connectTo(&client, server);
+        negotiate(&client, true);
+
+        client.write(requestFrame(RpcFraming::V2, methodIndex("getPortIdList"),
+                                  QByteArray(), 7));
+        Reply reply;
+        QVERIFY(readReply(&client, RpcFraming::V2, &reply));
+        QCOMPARE(int(reply.h.type), PB_MSG_TYPE_RESPONSE);
+        QCOMPARE(int(reply.h.method), int(methodIndex("getPortIdList")));
+        QCOMPARE(reply.h.callId, 7u);
+        OstProto::PortIdList ids;
+        QVERIFY(ids.ParseFromString(reply.body.toStdString()));
+        QCOMPARE(ids.port_id_size(), 1);
+        QCOMPARE(ids.port_id(0).id(), 42u);
+        QTest::qWait(100);
+        QCOMPARE(client.bytesAvailable(), qint64(0));
+    }
+
+    // The ERROR of a request carries its id too
+    void v2ErrorCarriesCallId()
+    {
+        VersionCheckService service;
+        TestRpcServer server;
+        QVERIFY(server.registerService(&service, QHostAddress::LocalHost, 0));
+        QTcpSocket client;
+        connectTo(&client, server);
+        negotiate(&client, true);
+
+        client.write(requestFrame(RpcFraming::V2, methodIndex("getPortIdList"),
+                                  QByteArray(), 9));
+        Reply reply;
+        QVERIFY(readReply(&client, RpcFraming::V2, &reply));
+        QCOMPARE(int(reply.h.type), PB_MSG_TYPE_ERROR);
+        QCOMPARE(reply.h.callId, 9u);
+    }
+
+    // 8 requests in a single write: all are served, in order, with their ids,
+    // without another write of the client
+    void pipelinedRequestsAllServed()
+    {
+        PortIdsService service;
+        TestRpcServer server;
+        QVERIFY(server.registerService(&service, QHostAddress::LocalHost, 0));
+        QTcpSocket client;
+        connectTo(&client, server);
+        negotiate(&client, true);
+
+        QByteArray all;
+        for (quint32 id = 1; id <= 8; id++)
+            all += requestFrame(RpcFraming::V2, methodIndex("getPortIdList"),
+                                QByteArray(), id);
+        client.write(all);
+        client.flush();
+
+        for (quint32 id = 1; id <= 8; id++) {
+            Reply reply;
+            QVERIFY2(readReply(&client, RpcFraming::V2, &reply),
+                     qPrintable(QString::number(id)));
+            QCOMPARE(int(reply.h.type), PB_MSG_TYPE_RESPONSE);
+            QCOMPARE(reply.h.callId, id);
+        }
+        QCOMPARE(service.calls.load(), 8);
+    }
+
+    // A service that replies later: a second request is refused in v1, as
+    // always, and waits for its turn in v2
+    void asyncReplyV1RefusesV2Waits_data()
+    {
+        QTest::addColumn<bool>("v2");
+        QTest::newRow("v1") << false;
+        QTest::newRow("v2") << true;
+    }
+
+    void asyncReplyV1RefusesV2Waits()
+    {
+        QFETCH(bool, v2);
+        const RpcFraming framing = v2 ? RpcFraming::V2 : RpcFraming::V1;
+
+        PortIdsService service;
+        service.delayMs = 200;
+        TestRpcServer server;
+        QVERIFY(server.registerService(&service, QHostAddress::LocalHost, 0));
+        QTcpSocket client;
+        connectTo(&client, server);
+        negotiate(&client, v2);
+
+        client.write(requestFrame(framing, methodIndex("getPortIdList"),
+                                  QByteArray(), 11)
+                     + requestFrame(framing, methodIndex("getPortIdList"),
+                                    QByteArray(), 12));
+        client.flush();
+
+        Reply first, second;
+        QVERIFY(readReply(&client, framing, &first));
+        QVERIFY(readReply(&client, framing, &second));
+
+        OstProto::PortIdList ids;
+        if (!v2) {
+            // The refusal comes at once, the reply of the first when it is
+            // ready; neither has its state touched by the other
+            QCOMPARE(int(first.h.type), PB_MSG_TYPE_ERROR);
+            QVERIFY2(first.body.contains("only one RPC allowed at a time"),
+                     first.body.constData());
+            QCOMPARE(int(first.h.method), int(methodIndex("getPortIdList")));
+            QCOMPARE(int(second.h.type), PB_MSG_TYPE_RESPONSE);
+            QCOMPARE(int(second.h.method), int(methodIndex("getPortIdList")));
+            QVERIFY(ids.ParseFromString(second.body.toStdString()));
+            QCOMPARE(service.calls.load(), 1);
+        }
+        else {
+            QCOMPARE(int(first.h.type), PB_MSG_TYPE_RESPONSE);
+            QCOMPARE(first.h.callId, 11u);
+            QCOMPARE(int(second.h.type), PB_MSG_TYPE_RESPONSE);
+            QCOMPARE(second.h.callId, 12u);
+            QVERIFY(ids.ParseFromString(second.body.toStdString()));
+            QCOMPARE(service.calls.load(), 2);
+        }
+        QCOMPARE(ids.port_id(0).id(), 42u);
+    }
+
+    // A client that sends requests and does not read the replies stops being
+    // served once drone holds more than kMaxUnsentReplyBytes of them: its
+    // requests wait in the kernel, and TCP slows the client down
+    void slowReaderStopsBeingServed()
+    {
+        PortIdsService service;
+        service.bigReply = true;
+        TestRpcServer server;
+        QVERIFY(server.registerService(&service, QHostAddress::LocalHost, 0));
+        QTcpSocket client;
+        connectTo(&client, server);
+        negotiate(&client, true);
+
+        QByteArray all;
+        for (quint32 id = 1; id <= 2000; id++)
+            all += requestFrame(RpcFraming::V2, methodIndex("getPortIdList"),
+                                QByteArray(), id);
+        client.write(all);
+        QVERIFY(client.waitForBytesWritten(3000));
+
+        // No event loop: the client takes nothing from its socket meanwhile
+        QThread::sleep(std::chrono::seconds(2));
+        const int served = service.calls.load();
+        qInfo("served %d of 2000 requests of a client that does not read",
+              served);
+        QVERIFY2(served < 1000, qPrintable(QString::number(served)));
+        QVERIFY(served > 0);
+        client.abort();
+
+        // The connection still holds requests: its thread uses 'service'
+        // until the connection closes
+        QTRY_COMPARE_WITH_TIMEOUT(server.connectionCount(), 0, 10000);
+    }
+
+    // The notifications use the frame of the connection, with call id 0
+    void notificationUsesTheFrameOfTheConnection_data()
+    {
+        QTest::addColumn<bool>("v2");
+        QTest::newRow("v1") << false;
+        QTest::newRow("v2") << true;
+    }
+
+    void notificationUsesTheFrameOfTheConnection()
+    {
+        QFETCH(bool, v2);
+        const RpcFraming framing = v2 ? RpcFraming::V2 : RpcFraming::V1;
+        qRegisterMetaType<SharedProtobufMessage>("SharedProtobufMessage");
+
+        PortIdsService service;
+        TestRpcServer server;
+        QVERIFY(server.registerService(&service, QHostAddress::LocalHost, 0));
+        QTcpSocket client;
+        connectTo(&client, server);
+        negotiate(&client, v2);
+
+        auto *notif = new OstProto::Notification;
+        notif->set_notif_type(OstProto::portConfigChanged);
+        notif->mutable_port_id_list()->add_port_id()->set_id(3);
+        emit server.notifyClients(OstProto::portConfigChanged,
+                                  SharedProtobufMessage(notif));
+
+        Reply reply;
+        QVERIFY(readReply(&client, framing, &reply));
+        QCOMPARE(int(reply.h.type), PB_MSG_TYPE_NOTIFY);
+        QCOMPARE(int(reply.h.method), int(OstProto::portConfigChanged));
+        QCOMPARE(reply.h.callId, 0u);
+        OstProto::Notification back;
+        QVERIFY(back.ParseFromString(reply.body.toStdString()));
+        QCOMPARE(back.port_id_list().port_id(0).id(), 3u);
+        QTest::qWait(100);
+        QCOMPARE(client.bytesAvailable(), qint64(0));
+    }
+
 private:
+    void connectTo(QTcpSocket *client, const RpcServer &server)
+    {
+        client->connectToHost(QHostAddress::LocalHost, server.serverPort());
+        QVERIFY(client->waitForConnected(5000));
+    }
+
+    // checkVersion in v1, offering v2 or not. With v2 offered, drone must
+    // answer rpc_features = 1; without, the field is not there.
+    void negotiate(QTcpSocket *client, bool offerV2)
+    {
+        OstProto::VersionInfo info;
+        info.set_version("1.3.0");
+        if (offerV2)
+            info.set_rpc_features(kRpcFeatureCallId);
+        client->write(requestFrame(RpcFraming::V1, methodIndex("checkVersion"),
+                                   serialized(info)));
+        Reply reply;
+        QVERIFY(readReply(client, RpcFraming::V1, &reply));
+        QCOMPARE(int(reply.h.type), PB_MSG_TYPE_RESPONSE);
+        OstProto::VersionCompatibility compat;
+        QVERIFY(compat.ParseFromString(reply.body.toStdString()));
+        QCOMPARE(compat.has_rpc_features(), offerV2);
+        if (offerV2)
+            QCOMPARE(compat.rpc_features(), kRpcFeatureCallId);
+    }
+
     static OstProto::VersionInfo *versionRequest(const char *version,
                                                  const QByteArray &token)
     {

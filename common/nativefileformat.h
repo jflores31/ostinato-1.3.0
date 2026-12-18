@@ -40,6 +40,10 @@ class NativeFileFormat
 public:
     NativeFileFormat();
 
+    // The text of a message for the error texts the user sees: what DebugString()
+    // gave before protobuf 36, which starts it with a "goo.gle/debugstr" line
+    static QString text(const google::protobuf::Message &msg);
+
     bool open(const QString fileName,
               OstProto::FileType fileType,
               OstProto::FileMeta &meta,

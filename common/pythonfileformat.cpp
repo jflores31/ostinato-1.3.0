@@ -89,24 +89,26 @@ bool PythonFileFormat::save(const OstProto::StreamConfigList streams,
                          fields.at(k)->message_type()->file()->name()) {
                     imports.insert(
                             QString("%1 import %2").arg(
-                                QString(fields.at(k)->message_type()
-                                        ->file()->name().c_str())
+                                QString::fromUtf8(fields.at(k)->message_type()
+                                        ->file()->name())
                                     .replace(".proto", "_pb2"),
-                                fields.at(k)->message_type()->name().c_str()));
+                                QString::fromUtf8(
+                                    fields.at(k)->message_type()->name())));
                     imports.insert(
                             QString("%1 import %2").arg(
-                                QString(fields.at(k)
-                                        ->file()->name().c_str())
+                                QString::fromUtf8(fields.at(k)
+                                        ->file()->name())
                                     .replace(".proto", "_pb2"),
-                                fields.at(k)->name().c_str()));
+                                QString::fromUtf8(fields.at(k)->name())));
                 }
                 else {
                     imports.insert(
                             QString("%1 import %2, %3").arg(
-                                QString(fields.at(k)->file()->name().c_str())
+                                QString::fromUtf8(fields.at(k)->file()->name())
                                 .replace(".proto", "_pb2"),
-                                fields.at(k)->message_type()->name().c_str(),
-                                fields.at(k)->name().c_str()));
+                                QString::fromUtf8(
+                                    fields.at(k)->message_type()->name()),
+                                QString::fromUtf8(fields.at(k)->name())));
                 }
             }
         }
@@ -155,7 +157,7 @@ bool PythonFileFormat::save(const OstProto::StreamConfigList streams,
 
         out << "\n";
         out << "    # stream " << stream.stream_id().id() << " " 
-            << stream.core().name().c_str() << "\n";
+            << QString::fromUtf8(stream.core().name()) << "\n";
         out << "    s = stream_cfg.stream.add()\n";
         out << "    s.stream_id.id = " 
             << stream.stream_id().id() << "\n";
@@ -165,7 +167,7 @@ bool PythonFileFormat::save(const OstProto::StreamConfigList streams,
         refl->ListFields(stream.core(), &fields);
         for (uint j = 0; j < fields.size(); j++) {
             writeFieldAssignment(out, QString("    s.core.")
-                                        .append(fields.at(j)->name().c_str()),
+                                        .append(QString::fromUtf8(fields.at(j)->name())),
                     stream.core(), refl, fields.at(j));
         }
          
@@ -174,7 +176,7 @@ bool PythonFileFormat::save(const OstProto::StreamConfigList streams,
         refl->ListFields(stream.control(), &fields);
         for (uint j = 0; j < fields.size(); j++) {
             writeFieldAssignment(out, QString("    s.control.")
-                                        .append(fields.at(j)->name().c_str()),
+                                        .append(QString::fromUtf8(fields.at(j)->name())),
                     stream.control(), refl, fields.at(j));
         }
 
@@ -185,9 +187,9 @@ bool PythonFileFormat::save(const OstProto::StreamConfigList streams,
             out << "\n"
                 << "    p = s.protocol.add()\n"
                 << "    p.protocol_id.id = "
-                << QString(OstProto::Protocol_k_descriptor()
+                << QString::fromUtf8(OstProto::Protocol_k_descriptor()
                             ->FindValueByNumber(protocol.protocol_id().id())
-                                ->full_name().c_str())
+                                ->full_name())
                         .replace("OstProto", "ost_pb");
             out << "\n";
             refl = protocol.GetReflection();
@@ -200,7 +202,7 @@ bool PythonFileFormat::save(const OstProto::StreamConfigList streams,
                     continue;
                 QString pfx("    p.Extensions[X]");
                 pfx.replace(fields.at(k)->is_extension()? "X": "Extensions[X]",
-                        fields.at(k)->name().c_str());
+                        QString::fromUtf8(fields.at(k)->name()));
                 writeFieldAssignment(out, pfx, protocol,
                         refl, fields.at(k));
             }
@@ -351,7 +353,7 @@ void PythonFileFormat::writeFieldAssignment(
     //     if index >= 0 => we are writing a repeated element 
     if (fieldDesc->is_repeated() && (index < 0)) {
         int n = refl->FieldSize(msg, fieldDesc);
-        QString var = singularize(fieldDesc->name().c_str());
+        QString var = singularize(QString::fromUtf8(fieldDesc->name()));
         for (int i = 0; i < n; i++) {
             out << "    " << var << " = " << fieldName.trimmed() << ".add()\n";
             writeFieldAssignment(out, QString("    ").append(var), 
@@ -468,9 +470,12 @@ void PythonFileFormat::writeFieldAssignment(
             // Fields defined in protocol.proto are within ost_pb scope
             QString module = fieldDesc->file()->name() == "protocol.proto" ? 
                                 "ost_pb." : "";
-            std::string val = fieldDesc->is_repeated() ?
-                refl->GetRepeatedEnum(msg, fieldDesc, index)->full_name() :
-                refl->GetEnum(msg, fieldDesc)->full_name();
+            // (GetEnum() and GetRepeatedEnum() are deprecated in protobuf 36)
+            const int number = fieldDesc->is_repeated() ?
+                refl->GetRepeatedEnumValue(msg, fieldDesc, index) :
+                refl->GetEnumValue(msg, fieldDesc);
+            std::string val(fieldDesc->enum_type()
+                                ->FindValueByNumber(number)->full_name());
             if (val != fieldDesc->default_value_enum()->full_name())
                 out << fieldName << " = " << QString::fromStdString(val)
                                                  .replace("OstProto.", module)
@@ -498,7 +503,7 @@ void PythonFileFormat::writeFieldAssignment(
             // We attempt a crude hack here to detect such fields and avoid
             // writing assignment statements for them
             for (uint i = 0; i < fields2.size(); i++) {
-                std::string name = fields2.at(i)->name();
+                std::string name(fields2.at(i)->name());
                 if ((fields2.at(i)->cpp_type() 
                             == FieldDescriptor::CPPTYPE_BOOL)
                         && (name.find("is_override_") == 0)
@@ -515,7 +520,7 @@ void PythonFileFormat::writeFieldAssignment(
 
                 writeFieldAssignment(out, 
                         QString("%1.%2").arg(pfxStr, 
-                                             fields2.at(i)->name().c_str()),
+                                             QString::fromUtf8(fields2.at(i)->name())),
                         msg2, refl2, fields2.at(i));
             }
             break;

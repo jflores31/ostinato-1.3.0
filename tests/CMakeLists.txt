@@ -165,12 +165,18 @@ ost_add_test(tst_rpcserver
     INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
     LIBS pbrpc ostproto Qt6::Network)
 
+# Optional TLS of the RPC: settings, certificate, modes of drone, pinned fingerprint (rpc/rpctls.*, rpcserver.*, rpcconn.*, pbrpcchannel.*); the certificates of tests/tls are for tests only
+ost_add_test(tst_rpctls
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
+    LIBS pbrpc ostproto Qt6::Network)
+target_compile_definitions(tst_rpctls PRIVATE OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
+
 # Optional RPC token: comparison, setting, redaction, version check (rpc/rpctoken.h, server/versioncheck.h)
 ost_add_test(tst_rpctoken
     INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
     LIBS ostprotogui ostproto pbrpc Qt6::Core)
 
-# Token dialog, prompt queue and token store of the GUI (client/tokendialog.*, tokenpromptqueue.*, rpctokenstore.h)
+# Token and certificate dialogs, prompt queue and token and TLS stores of the GUI (client/tokendialog.*, certtrustdialog.*, tokenpromptqueue.*, rpctokenstore.h, rpctlsstore.h)
 ost_add_test(tst_tokenprompt
     SOURCES
         ${PROJECT_SOURCE_DIR}/client/tokenpromptqueue.h
@@ -178,6 +184,9 @@ ost_add_test(tst_tokenprompt
         ${PROJECT_SOURCE_DIR}/client/tokendialog.h
         ${PROJECT_SOURCE_DIR}/client/tokendialog.cpp
         ${PROJECT_SOURCE_DIR}/client/rpctokenstore.h
+        ${PROJECT_SOURCE_DIR}/client/certtrustdialog.h
+        ${PROJECT_SOURCE_DIR}/client/certtrustdialog.cpp
+        ${PROJECT_SOURCE_DIR}/client/rpctlsstore.h
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS Qt6::Widgets)
 
@@ -355,6 +364,13 @@ ost_add_test(tst_pcapimportoptions
     INCLUDES ${PROJECT_SOURCE_DIR}/common
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto ostversion Qt6::Widgets)
+
+# Compatibility fixtures of 1.3.0 (tests/compat): the session, the streams file and the RPC frames read and written again byte for byte (F-17)
+ost_add_test(tst_compatfixtures
+    SOURCES linkstubs.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc
+    LIBS ostprotogui ostproto ostversion Qt6::Core)
+target_compile_definitions(tst_compatfixtures PRIVATE OST_COMPAT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/compat")
 
 # Not a test: a tshark that sleeps or fails, for tst_pdmlimport (FAKE_TSHARK_MODE)
 add_executable(faketshark faketshark.cpp)

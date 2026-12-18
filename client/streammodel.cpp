@@ -255,7 +255,7 @@ QMimeData* StreamModel::mimeData(const QModelIndexList &indexes) const
 
     QByteArray data;
     data.resize(qsizetype(streams.ByteSizeLong()));
-    streams.SerializeWithCachedSizesToArray((uint8*)data.data());
+    (void)streams.SerializeWithCachedSizesToArray((uint8*)data.data());
     //qDebug("copy %s", streams.DebugString().c_str());
     //TODO: copy DebugString as text/plain?
 
@@ -278,7 +278,7 @@ bool StreamModel::dropMimeData(const QMimeData *data, Qt::DropAction action,
 
     OstProto::StreamConfigList streamsData;
     QByteArray ba(data->data(kStreamsMimeType));
-    streamsData.ParseFromArray((void*)ba.constData(), ba.size());
+    (void)streamsData.ParseFromArray((void*)ba.constData(), ba.size());
     //qDebug("paste %s", streamsData.DebugString().c_str());
 
     QList<Stream*> streams;

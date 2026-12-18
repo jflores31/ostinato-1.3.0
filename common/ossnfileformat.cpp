@@ -73,7 +73,7 @@ _session_not_init:
     error = QString(tr("Internal Error: Session not initialized\n%1\n%2"))
                 .arg(QString().fromStdString(
                             session.InitializationErrorString()))
-                .arg(QString().fromStdString(session.DebugString()));
+                .arg(text(session));
     goto _fail;
 _fail:
     qDebug("%s", qPrintable(error));

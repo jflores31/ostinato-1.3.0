@@ -22,6 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "applyhinttext.h"
 #include "applymsg.h"
+#include "certtrustdialog.h"
 #include "deletebox.h"
 #include "deviceswidget.h"
 #include "fileformat.pb.h"
@@ -32,6 +33,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portwidget.h"
 #include "relativefont.h"
 #include "richtexticon.h"
+#include "rpctlsstore.h"
 #include "rpctokenstore.h"
 #include "sessioncheck.h"
 #include "settings.h"
@@ -90,6 +92,8 @@ PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
     tvPortList->addAction(actionDisconnect_Port_Group);
     tvPortList->addAction(actionSet_Port_Group_Token);
     tvPortList->addAction(actionForget_Port_Group_Token);
+    tvPortList->addAction(actionUse_TLS);
+    tvPortList->addAction(actionForget_Certificate);
 
     tvPortList->addAction(actionExclusive_Control);
     tvPortList->addAction(actionPort_Configuration);
@@ -131,8 +135,11 @@ PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
     connect(plm->getPortModel(), SIGNAL(modelReset()), 
         SLOT(when_portModel_reset()));
 
-    // Queued, so one token dialog never opens inside another
+    // Queued, so one token dialog never opens inside another; a certificate
+    // to trust waits in the same queue
     connect(plm, &PortGroupList::authenticationRequired,
+            &tokenPrompts_, &TokenPromptQueue::request);
+    connect(plm, &PortGroupList::certificateTrustRequired,
             &tokenPrompts_, &TokenPromptQueue::request);
     connect(&tokenPrompts_, &TokenPromptQueue::promptNeeded,
             this, &PortsWindow::showTokenPrompt, Qt::QueuedConnection);
@@ -570,14 +577,19 @@ _EXIT:
 }
 
 // Set and Forget go with Delete: enabled on a port group, not on a port or
-// without selection. Forget only when there is a token to forget.
+// without selection. Forget only when there is a token to forget. Use TLS goes
+// with them (checked when the port group uses it) and Forget Certificate needs
+// a certificate to forget.
 void PortsWindow::updateTokenActions(const QModelIndex &current)
 {
     const bool isGroup = current.isValid() && plm->isPortGroup(current);
 
     actionSet_Port_Group_Token->setEnabled(isGroup);
+    actionUse_TLS->setEnabled(isGroup);
     if (!isGroup) {
         actionForget_Port_Group_Token->setEnabled(false);
+        actionUse_TLS->setChecked(false);
+        actionForget_Certificate->setEnabled(false);
         return;
     }
 
@@ -585,6 +597,10 @@ void PortsWindow::updateTokenActions(const QModelIndex &current)
     actionForget_Port_Group_Token->setEnabled(
         rpcTokenMemory().canForget(pg.serverName(), pg.serverPort(),
                                    appSettings));
+    actionUse_TLS->setChecked(pg.useTls());
+    actionForget_Certificate->setEnabled(
+        appSettings && !pinnedRpcCertificate(*appSettings, pg.serverName(),
+                                             pg.serverPort()).isEmpty());
 }
 
 void PortsWindow::on_pbApply_clicked()
@@ -733,6 +749,10 @@ void PortsWindow::showTokenPrompt(quint32 portGroupId)
     }
 
     const PortGroup &pg = plm->portGroupByIndex(index);
+    if (!pg.pendingCertificate().isEmpty()) {
+        showCertificatePrompt(portGroupId);
+        return;
+    }
     const QString host = pg.serverName();
     const quint16 port = pg.serverPort();
 
@@ -754,6 +774,42 @@ void PortsWindow::showTokenPrompt(quint32 portGroupId)
                 removeRpcToken(*appSettings, host, port);  // not a wrong one
         }
         plm->portGroupByIndex(index).connectWithNewToken();
+    }
+
+    updateTokenActions(currentSourceIndex());
+    tokenPrompts_.finished();
+}
+
+// The drone showed a certificate that was not trusted yet: the user compares
+// its fingerprint with the one drone prints. The fingerprint is pinned only if
+// the user trusts it.
+void PortsWindow::showCertificatePrompt(quint32 portGroupId)
+{
+    int index = plm->indexOfPortGroup(portGroupId);
+    const PortGroup &pg = plm->portGroupByIndex(index);
+    const QString host = pg.serverName();
+    const quint16 port = pg.serverPort();
+    const QByteArray fingerprint = pg.pendingCertificate();
+
+    // One arg(): a zone id such as "fe80::1%1" holds a placeholder
+    CertTrustDialog dialog(QString("%1:%2").arg(host, QString::number(port)),
+                           fingerprint, this);
+    const bool accepted = dialog.exec() == QDialog::Accepted;
+
+    // The port group may have been deleted while the dialog was open
+    index = plm->indexOfPortGroup(portGroupId);
+    if (index >= 0) {
+        PortGroup &now = plm->portGroupByIndex(index);
+        now.clearPendingCertificate();
+        if (accepted && appSettings) {
+            pinRpcCertificate(*appSettings, host, port, fingerprint);
+            logInfo(portGroupId, "Certificate trusted");
+            now.connectWithNewToken();
+        }
+        else {
+            logInfo(portGroupId, "Certificate not trusted: the port group "
+                                 "stays disconnected");
+        }
     }
 
     updateTokenActions(currentSourceIndex());
@@ -823,6 +879,33 @@ void PortsWindow::on_actionForget_Port_Group_Token_triggered()
 
     logInfo(pg.id(), "Token forgotten");
     updateTokenActions(currentSourceIndex());
+}
+
+// Neither connects nor disconnects, as the token: TLS is used from the next
+// connection
+void PortsWindow::on_actionUse_TLS_triggered(bool checked)
+{
+    const QModelIndex current = currentSourceIndex();
+    if (!current.isValid() || !plm->isPortGroup(current))
+        return;
+
+    PortGroup &pg = plm->portGroup(current);
+    pg.setUseTls(checked);
+    logInfo(pg.id(), QString("TLS %1: the port group uses it from its next "
+                             "connection").arg(checked ? "on" : "off"));
+    updateTokenActions(current);
+}
+
+void PortsWindow::on_actionForget_Certificate_triggered()
+{
+    const QModelIndex current = currentSourceIndex();
+    if (!current.isValid() || !plm->isPortGroup(current) || !appSettings)
+        return;
+
+    const PortGroup &pg = plm->portGroup(current);
+    forgetRpcCertificate(*appSettings, pg.serverName(), pg.serverPort());
+    logInfo(pg.id(), "Certificate forgotten");
+    updateTokenActions(current);
 }
 
 void PortsWindow::on_actionExclusive_Control_triggered(bool checked)

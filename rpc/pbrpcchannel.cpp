@@ -18,34 +18,49 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
 #include "pbrpcchannel.h"
-#include "pbqtio.h"
 #include "rpcmsglimit.h"
+#include "rpctls.h"
 #include "rpctoken.h"
 
+#include <QMetaObject>
 #include <QtGlobal>
-#include <qendian.h>
 
+#include <climits>
 #include <memory>
+#include <utility>
+
+namespace {
+
+// 'rpc_features' of a checkVersion message (the request or the reply), by
+// reflection: the channel does not depend on the message types. 0 if absent.
+quint32 rpcFeaturesOf(const ::google::protobuf::Message &m)
+{
+    using ::google::protobuf::FieldDescriptor;
+    const FieldDescriptor *f = m.GetDescriptor()->FindFieldByName("rpc_features");
+    if (!f || f->is_repeated()
+            || f->cpp_type() != FieldDescriptor::CPPTYPE_UINT32)
+        return 0;
+
+    const ::google::protobuf::Reflection *r = m.GetReflection();
+    return r->HasField(m, f) ? r->GetUInt32(m, f) : 0;
+}
+
+QString text(const char *reason)
+{
+    return QString::fromLatin1(reason);
+}
+
+} // namespace
 
 PbRpcChannel::PbRpcChannel(QString serverName, quint16 port,
                            const ::google::protobuf::Message &notifProto)
     : notifPrototype(notifProto)
 {
-    isPending = false;
-    pendingMethodId = -1;    // don't care as long as isPending is false
-
-    method = NULL;
-    controller = NULL;
-    done = NULL;
-    response = NULL;
-
     mServerHost = serverName;
     mServerPort = port;
-    mpSocket = new QTcpSocket(this);
+    mpSocket = new QSslSocket(this);
 
-    outStream = new google::protobuf::io::CopyingOutputStreamAdaptor(
-            new PbQtOutputStream(mpSocket));
-    outStream->SetOwnsCopyingStream(true);
+    clock_.start();
 
     // FIXME: Not quite sure why this ain't working!
     // QMetaObject::connectSlotsByName(this);
@@ -58,11 +73,13 @@ PbRpcChannel::PbRpcChannel(QString serverName, quint16 port,
         this, SLOT(on_mpSocket_stateChanged(QAbstractSocket::SocketState)));
     connect(mpSocket, &QAbstractSocket::errorOccurred,
         this, &PbRpcChannel::on_mpSocket_error);
+    connect(mpSocket, &QSslSocket::sslErrors,
+        this, &PbRpcChannel::on_mpSocket_sslErrors);
+    connect(mpSocket, &QSslSocket::encrypted,
+        this, &PbRpcChannel::on_mpSocket_encrypted);
 
     connect(mpSocket, SIGNAL(readyRead()),
         this, SLOT(on_mpSocket_readyRead()));
-    connect(mpSocket, &QAbstractSocket::bytesWritten,
-        this, &PbRpcChannel::on_mpSocket_bytesWritten);
 
     callTimer_ = new QTimer(this);
     callTimer_->setSingleShot(true);
@@ -73,58 +90,113 @@ PbRpcChannel::PbRpcChannel(QString serverName, quint16 port,
 PbRpcChannel::~PbRpcChannel()
 {
     // The socket may emit disconnected() while it is deleted: the slot must
-    // not run on streams that are already gone
+    // not run on state that is already gone
     mpSocket->disconnect(this);
-    delete outStream;
+    callTimer_->stop();
+    mpSocket->abort();      // a done() that calls us again finds no connection
+
+    loseFinished(kRpcCallChannelClosed);
+    // Every call ends, and every done() that has not run yet runs now: a
+    // queued invocation does not outlive the channel (Qt drops it with its
+    // context). This is the only case in which a done() runs inside a method
+    // of the channel.
+    finishAllCalls(kRpcCallChannelClosed);
+    while (!finished_.isEmpty())
+        runNextDone();
+
     delete mpSocket;
 }
 
 void PbRpcChannel::setCallTimeout(int msecs)
 {
     callTimeoutMs_ = qMax(0, msecs);
-    if (callTimeoutMs_ == 0)
+    updateDeadline();
+}
+
+int PbRpcChannel::maxCallsInFlight() const
+{
+    return framing_ == RpcFraming::V2 ? kMaxCallsInFlight : 1;
+}
+
+PbRpcChannel::RpcCall *PbRpcChannel::findInFlight(quint32 id)
+{
+    for (RpcCall &call : inFlight_)
+        if (call.id == id)
+            return &call;
+    return nullptr;
+}
+
+// checkVersion goes alone: nothing is sent after it until its reply, which may
+// change the frame
+bool PbRpcChannel::checkVersionInFlight() const
+{
+    for (const RpcCall &call : inFlight_)
+        if (call.isCheckVersion)
+            return true;
+    return false;
+}
+
+// The deadline of a call is that of the first one in flight (drone serves in
+// order: the others cannot be blamed for what is ahead of them). It starts
+// when that call becomes the first.
+void PbRpcChannel::updateDeadline()
+{
+    if (inFlight_.isEmpty()) {
         callTimer_->stop();
+        return;
+    }
+
+    RpcCall &first = inFlight_.first();
+    if (first.start < 0)
+        first.start = clock_.elapsed();
+
+    if (callTimeoutMs_ <= 0) {
+        callTimer_->stop();
+        return;
+    }
+
+    const qint64 budget = qMax(qint64(callTimeoutMs_),
+                               qMax(first.requestBudgetMs, first.replyBudgetMs));
+    const qint64 left = first.start + budget - clock_.elapsed();
+    callTimer_->start(int(qBound(qint64(0), left, qint64(INT_MAX))));
 }
 
-// Progress of the pending call (a byte written or read): the timer runs
-// again from zero
-void PbRpcChannel::restartCallTimer()
-{
-    if (isPending && callTimeoutMs_ > 0)
-        callTimer_->start(callTimeoutMs_);
-}
-
-// There's no way to reset a stream adaptor, so we delete-create
-void PbRpcChannel::resetStreams()
-{
-    delete outStream;
-    outStream = new google::protobuf::io::CopyingOutputStreamAdaptor(
-                    new PbQtOutputStream(mpSocket));
-    outStream->SetOwnsCopyingStream(true);
-}
-
-// Nothing of a connection (the call in flight, the queue, the bytes of a
-// message half received) may survive into the next one. Safe to call twice.
+// Every state of a connection ends here: the calls that have not got their
+// reply (the ones in flight and then the queue, each in its order) fail
+// because the connection is lost. Nothing of a connection may survive into the
+// next one. Safe to call twice.
 void PbRpcChannel::resetConnectionState()
 {
-    connectionResets_++;
     callTimer_->stop();
 
-    pendingMethodId = -1;
-    method = NULL;
-    controller = NULL;
-    done = NULL;
-    response = NULL;
-    isPending = false;
     parsing = false;
-    pendingCallList.clear();
-
     cumLen = 0;
     type = 0;
     methodId = 0;
     len = 0;
+    callId_ = 0;
+    rxCallId_ = 0;
 
-    resetStreams();
+    framing_ = RpcFraming::V1;
+    nextCallId_ = 1;
+
+    loseFinished(kRpcCallDisconnected);
+    finishAllCalls(kRpcCallDisconnected);
+}
+
+// Ends every call that has no reply, the ones in flight first and then the
+// queue, each list in its order
+void PbRpcChannel::finishAllCalls(const char *reason)
+{
+    QList<RpcCall> inFlight;
+    QList<RpcCall> queued;
+    inFlight.swap(inFlight_);
+    queued.swap(queue_);
+
+    for (RpcCall &call : inFlight)
+        finishCall(call, reason, true);
+    for (RpcCall &call : queued)
+        finishCall(call, reason, true);
 }
 
 // Data we cannot make sense of: report it and drop the connection
@@ -140,11 +212,33 @@ void PbRpcChannel::abortBadData()
     resetConnectionState();
 }
 
+void PbRpcChannel::setTls(bool on, const QByteArray &pinnedFingerprint)
+{
+    tls_ = on;
+    pinnedFingerprint_ = pinnedFingerprint;
+}
+
 void PbRpcChannel::establish()
 {
     qDebug("In %s", __FUNCTION__);
 
-    mpSocket->connectToHost(mServerHost, mServerPort);
+    // An attempt in course goes on as it started (Qt ignores a new one)
+    if (mpSocket->state() != QAbstractSocket::UnconnectedState)
+        return;
+
+    tlsActive_ = tls_;
+    tlsReported_ = false;
+    tlsVerified_ = false;
+
+    if (!tlsActive_) {
+        mpSocket->connectToHost(mServerHost, mServerPort);
+        return;
+    }
+
+    QSslConfiguration config = QSslConfiguration::defaultConfiguration();
+    config.setProtocol(QSsl::TlsV1_2OrLater);
+    mpSocket->setSslConfiguration(config);
+    mpSocket->connectToHostEncrypted(mServerHost, mServerPort);
 }
 
 void PbRpcChannel::establish(QString serverName, quint16 port)
@@ -161,6 +255,63 @@ void PbRpcChannel::tearDown()
     mpSocket->disconnectFromHost();
 }
 
+// Queues the done() of a call that has ended: it runs from the event loop, in
+// the order the calls ended, one invocation for each (a done() that runs an
+// event loop lets the next ones run inside it)
+void PbRpcChannel::deferDone(::google::protobuf::Closure *done,
+                             PbRpcController *controller, bool keepsReply)
+{
+    finished_.append({done, controller, keepsReply});
+    QMetaObject::invokeMethod(this, &PbRpcChannel::runNextDone,
+                              Qt::QueuedConnection);
+}
+
+void PbRpcChannel::runNextDone()
+{
+    if (finished_.isEmpty())
+        return;
+
+    // Out of the list before it runs: it may call us
+    ::google::protobuf::Closure *done = finished_.takeFirst().done;
+    done->Run();
+}
+
+// A call that has ended, with its done() still waiting for the event loop, when
+// the connection is lost: the state the done() works on (the ports, ...) goes
+// with the connection, so from then on that call is a lost one too, even if it
+// failed already (an error of drone, which keeps its text). The reply of
+// checkVersion keeps itself: it works on no state of the connection, and it is
+// what tells the user that drone refused the token, which drone does by closing
+// right after the reply.
+void PbRpcChannel::loseFinished(const char *reason)
+{
+    for (const Finished &f : std::as_const(finished_))
+        if (f.controller && !f.keepsReply)
+            f.controller->SetConnectionLost(text(reason));
+}
+
+// The call is over: takes the hook of its controller away, marks the failure
+// (a null 'reason': the call got its reply) and hands its done() to the
+// event loop
+void PbRpcChannel::finishCall(RpcCall &call, const char *reason,
+                              bool connectionLost)
+{
+    if (call.controller) {
+        call.controller->setCancelHook(nullptr);
+        if (reason) {
+            if (connectionLost)
+                call.controller->SetConnectionLost(text(reason));
+            else
+                call.controller->SetFailed(text(reason));
+        }
+    }
+
+    if (call.done) {
+        deferDone(call.done, call.controller, call.isCheckVersion && !reason);
+        call.done = nullptr;
+    }
+}
+
 void PbRpcChannel::CallMethod(
     const ::google::protobuf::MethodDescriptor *method,
     ::google::protobuf::RpcController *controller,
@@ -168,109 +319,186 @@ void PbRpcChannel::CallMethod(
     ::google::protobuf::Message *response,
     ::google::protobuf::Closure* done)
 {
-    char* msg = (char*) &sendBuffer_[0];
-    int     len;
-    bool    ret;
+    PbRpcController *ctl = static_cast<PbRpcController*>(controller);
 
     // Nothing can be sent (and no reply will ever come) without a connection;
-    // leaving the call pending would block the channel for good
-    if (mpSocket->state() != QAbstractSocket::ConnectedState)
+    // leaving the call pending would block the channel for good. With TLS
+    // the connection is there once the certificate is the pinned one.
+    if (mpSocket->state() != QAbstractSocket::ConnectedState
+            || (tlsActive_ && !tlsVerified_))
     {
         qWarning("RpcChannel: method %s called while not connected",
-                method->name().c_str());
-        controller->SetFailed("Not connected to drone");
-        done->Run();
+                std::string(method->name()).c_str());
+        ctl->SetConnectionLost(text(kRpcCallNotConnected));
+        deferDone(done, ctl);
         return;
     }
 
-    if (isPending)
+    if (queue_.size() >= kMaxPendingRpcCalls)
     {
-        if (pendingCallList.size() >= kMaxPendingRpcCalls)
-        {
-            qWarning("RpcChannel: %d calls already waiting for drone; "
-                    "dropping method %s", int(pendingCallList.size()),
-                    method->name().c_str());
-            controller->SetFailed(QString("Call not sent: %1 calls are "
-                    "already waiting for drone")
-                    .arg(pendingCallList.size()).toStdString());
-            done->Run();
-            return;
-        }
-
-        RpcCall call;
-        qDebug("RpcChannel: queueing rpc since method %d is pending;<----\n "
-                "queued method = %d:%s\n"
-                "queued message = \n%s\n---->", 
-                pendingMethodId, method->index(), method->name().c_str(),
-                rpcRedactedDebugString(*req).c_str());
-
-        call.method = method;
-        call.controller = controller;
-        call.request = req;
-        call.response = response;
-        call.done = done;
-
-        pendingCallList.append(call);
-	qDebug("pendingCallList size = %lld", qlonglong(pendingCallList.size()));
-
+        qWarning("RpcChannel: %d calls already waiting for drone; "
+                "dropping method %s", int(queue_.size()),
+                std::string(method->name()).c_str());
+        ctl->SetFailed(QString("Call not sent: %1 calls are "
+                "already waiting for drone").arg(queue_.size()));
+        deferDone(done, ctl);
         return;
     }
 
     if (!req->IsInitialized())
     {
         qWarning("RpcChannel: missing required fields in request <----");
-        qDebug("req = %s\n%s", method->input_type()->name().c_str(),
+        qDebug("req = %s\n%s", std::string(method->input_type()->name()).c_str(),
                 rpcRedactedDebugString(*req).c_str());
         qDebug("error = \n%s\n--->", req->InitializationErrorString().c_str());
 
-        controller->SetFailed("Required fields missing");
-        done->Run();
+        ctl->SetFailed(QString("Required fields missing"));
+        deferDone(done, ctl);
         return;
     }
 
-    pendingMethodId = method->index();
-    this->method=method;
-    this->controller=controller;
-    this->done=done;
-    this->response=response;
-    isPending = true;
+    RpcCall call;
+    call.method = method;
+    call.controller = ctl;
+    call.request = req;
+    call.response = response;
+    call.done = done;
+    call.isCheckVersion = method->name() == "checkVersion";
+    if (call.isCheckVersion)
+        call.offeredFeatures = rpcFeaturesOf(*req);
 
-    len = int(req->ByteSizeLong());
-    *((quint16*)(msg+0)) = qToBigEndian(quint16(PB_MSG_TYPE_REQUEST)); // type
-    *((quint16*)(msg+2)) = qToBigEndian(quint16(method->index())); // method id
-    *((quint32*)(msg+4)) = qToBigEndian(quint32(len)); // len
+    // From now on the controller can cancel the call, until it ends
+    ctl->setCancelHook([this, ctl]() { cancelCall(ctl); });
 
-    // Avoid printing stats since it happens every couple of seconds
-    if (pendingMethodId != 13)
+    queue_.append(call);
+    sendQueued();
+}
+
+// Sends from the queue as long as there is room on the wire. The next call
+// leaves before the done() of the one that ended runs.
+void PbRpcChannel::sendQueued()
+{
+    while (!queue_.isEmpty()
+            && mpSocket->state() == QAbstractSocket::ConnectedState
+            && inFlight_.size() < maxCallsInFlight()
+            && !checkVersionInFlight()
+            && (!queue_.first().isCheckVersion || inFlight_.isEmpty()))
+        sendCall(queue_.takeFirst());
+
+    updateDeadline();
+}
+
+void PbRpcChannel::sendCall(RpcCall call)
+{
+    const quint64 bodyLen = call.request->ByteSizeLong();
+    if (bodyLen > quint64(INT_MAX - kRpcHeaderSizeV2))
     {
-        qDebug("client(%s) sending %d bytes <----", __FUNCTION__, 
-                PB_HDR_SIZE + len);
-        BUFDUMP(msg, PB_HDR_SIZE);
-        qDebug("method = %d:%s\n req = %s\n%s\n---->",
-                method->index(), method->name().c_str(),
-                method->input_type()->name().c_str(),
-                rpcRedactedDebugString(*req).c_str());
+        qWarning("RpcChannel: request of method %s is too large (%llu bytes)",
+                std::string(call.method->name()).c_str(),
+                static_cast<unsigned long long>(bodyLen));
+        call.controller->SetFailed(QString("Request too large (%1 bytes)")
+                                       .arg(bodyLen));
+        finishCall(call, nullptr, false);
+        return;
     }
 
-    mpSocket->write(msg, PB_HDR_SIZE);
-    ret = req->SerializeToZeroCopyStream(outStream);
-    if (!ret)
-        qWarning("RpcChannel: failed to write request of method %d",
-                pendingMethodId);
-    outStream->Flush();
+    call.id = nextCallId_;
+    nextCallId_ = rpcNextCallId(nextCallId_);
 
-    // From now on drone has to keep advancing on this call
-    if (callTimeoutMs_ > 0)
-        callTimer_->start(callTimeoutMs_);
+    const int headerSize = rpcHeaderSize(framing_);
+    QByteArray msg(headerSize + int(bodyLen), Qt::Uninitialized);
+
+    RpcHeader h;
+    h.type = PB_MSG_TYPE_REQUEST;
+    h.method = quint16(call.method->index());
+    h.length = quint32(bodyLen);
+    h.callId = call.id;
+    writeRpcHeader(msg.data(), framing_, h);
+    if (!call.request->SerializeToArray(msg.data() + headerSize, int(bodyLen)))
+        qWarning("RpcChannel: failed to write request of method %d",
+                call.method->index());
+
+    // Avoid printing stats since it happens every couple of seconds
+    if (call.method->index() != 13)
+    {
+        qDebug("client(%s) sending %d bytes (call %u) <----", __FUNCTION__,
+                int(msg.size()), call.id);
+        BUFDUMP(msg.constData(), headerSize);
+        qDebug("method = %d:%s\n req = %s\n%s\n---->",
+                call.method->index(), std::string(call.method->name()).c_str(),
+                std::string(call.method->input_type()->name()).c_str(),
+                rpcRedactedDebugString(*call.request).c_str());
+    }
+
+    if (mpSocket->write(msg) != msg.size())
+        qWarning("RpcChannel: failed to write request of method %d",
+                call.method->index());
+
+    call.requestBudgetMs = rpcTransferBudgetMs(bodyLen);
+    call.start = -1;
+    inFlight_.append(call);
+}
+
+// A call is cancelled by its controller (StartCancel())
+void PbRpcChannel::cancelCall(PbRpcController *controller)
+{
+    // Not sent yet: it just leaves the queue
+    for (int i = 0; i < queue_.size(); i++) {
+        if (queue_.at(i).controller == controller) {
+            RpcCall call = queue_.takeAt(i);
+            finishCall(call, kRpcCallCancelled, false);
+            return;
+        }
+    }
+
+    // On the wire: it ends now, and stays in flight without a controller
+    // until its reply comes (and is dropped), so that the window stays honest
+    // and the reply is not taken for another call's
+    for (RpcCall &inFlight : inFlight_) {
+        if (inFlight.controller == controller) {
+            RpcCall ended = inFlight;
+            inFlight.controller = nullptr;
+            inFlight.response = nullptr;
+            inFlight.done = nullptr;
+            finishCall(ended, kRpcCallCancelled, false);
+            return;
+        }
+    }
+}
+
+// The call has its reply: it ends and the next ones leave
+void PbRpcChannel::completeInFlight(quint32 id)
+{
+    for (int i = 0; i < inFlight_.size(); i++) {
+        if (inFlight_.at(i).id == id) {
+            RpcCall call = inFlight_.takeAt(i);
+            finishCall(call, nullptr, false);
+            break;
+        }
+    }
+
+    sendQueued();
+}
+
+// The reply of checkVersion decides the frame from the next header on, which
+// is why it is applied while the reply is parsed, and not in done() (deferred,
+// and drone sends its notifications in v2 as soon as it has answered)
+void PbRpcChannel::applyNegotiation(const RpcCall &call,
+                                    const ::google::protobuf::Message &reply)
+{
+    const quint32 accepted = call.offeredFeatures & rpcFeaturesOf(reply)
+                                & kRpcFeaturesSupported;
+    if (accepted & kRpcFeatureCallId) {
+        qDebug("RpcChannel: v2 frame with %s:%u", qPrintable(mServerHost),
+                mServerPort);
+        framing_ = RpcFraming::V2;
+    }
 }
 
 // Checks the header just read, before waiting for the body. Anything that
 // makes no sense drops the connection (and returns false).
 bool PbRpcChannel::headerAcceptable()
 {
-    //BUFDUMP(msg, PB_HDR_SIZE);
-    //qDebug("type = %hu, method = %hu, len = %u", type, methodId, len);
-
     // Only these types can come from drone; anything else would make us wait
     // for a body of up to 4 GiB
     if (type != PB_MSG_TYPE_RESPONSE && type != PB_MSG_TYPE_BINBLOB
@@ -294,20 +522,46 @@ bool PbRpcChannel::headerAcceptable()
         return false;
     }
 
-    // A response, an error or a binary blob only make sense as the answer to
-    // the call in flight
-    if (type != PB_MSG_TYPE_NOTIFY
-            && (!isPending || pendingMethodId != methodId))
+    rxCallId_ = 0;
+
+    // A notification belongs to no call
+    if (type == PB_MSG_TYPE_NOTIFY)
     {
-        qWarning("unexpected message type %d for method %d (pending = %d)",
-                type, methodId, isPending ? pendingMethodId : -1);
+        if (callId_ != 0)
+        {
+            qWarning("notification %d with call id %u", methodId, callId_);
+            abortBadData();
+            return false;
+        }
+        return true;
+    }
+
+    // A response, an error or a binary blob only make sense as the answer to
+    // a call in flight: in v1 the first one, in v2 the one with that id
+    RpcCall *call = nullptr;
+    if (framing_ == RpcFraming::V1)
+    {
+        if (!inFlight_.isEmpty())
+            call = &inFlight_.first();
+    }
+    else
+    {
+        call = findInFlight(callId_);
+    }
+
+    if (!call || call->method->index() != methodId)
+    {
+        qWarning("unexpected message type %d for method %d (call %u, "
+                "in flight = %d)", type, methodId, callId_,
+                int(inFlight_.size()));
         abortBadData();
         return false;
     }
 
-    // ... and a blob needs a device to go to
-    if (type == PB_MSG_TYPE_BINBLOB
-            && static_cast<PbRpcController*>(controller)->binaryBlob() == NULL)
+    // ... and a blob needs a device to go to (the reply to a cancelled call
+    // has no one to go to: it is dropped)
+    if (type == PB_MSG_TYPE_BINBLOB && call->controller
+            && call->controller->binaryBlob() == NULL)
     {
         qWarning("binary blob for method %d, which has no device to "
                 "receive it", methodId);
@@ -315,16 +569,25 @@ bool PbRpcChannel::headerAcceptable()
         return false;
     }
 
+    rxCallId_ = call->id;
+
+    // The header of its reply says how long drone will need
+    if ((type == PB_MSG_TYPE_RESPONSE || type == PB_MSG_TYPE_BINBLOB)
+            && call == &inFlight_.first())
+    {
+        call->replyBudgetMs = qMax(call->replyBudgetMs,
+                                   rpcTransferBudgetMs(len));
+        updateDeadline();
+    }
+
     return true;
 }
 
-// Writes the body of a binary blob to the device of the call, as it arrives.
-// Returns true when the whole body is in.
+// Writes the body of a binary blob to the device of the call, as it arrives
+// (or drops it, if the call was cancelled). Returns true when the whole body
+// is in.
 bool PbRpcChannel::receiveBlobBody()
 {
-    // The header check made sure of a pending call with a blob
-    QIODevice *blob = static_cast<PbRpcController*>(controller)->binaryBlob();
-
     while (cumLen < len)
     {
         qint64 avail = mpSocket->bytesAvailable();
@@ -336,12 +599,18 @@ bool PbRpcChannel::receiveBlobBody()
         if (chunk.isEmpty())
             return false;
 
+        // The call may have been cancelled since the last piece: then its
+        // controller (and its device) are not ours to touch
+        RpcCall *call = findInFlight(rxCallId_);
+        PbRpcController *controller = call ? call->controller : nullptr;
+        QIODevice *blob = controller ? controller->binaryBlob() : nullptr;
+
         // A write that fails fails the call, once; the rest of the blob is
         // still read, so that the next message starts where it should
-        if (!static_cast<PbRpcController*>(controller)->Failed()
+        if (blob && !controller->Failed()
                 && blob->write(chunk) != chunk.size())
         {
-            static_cast<PbRpcController*>(controller)->SetFailed(
+            controller->SetFailed(
                 QString("Failed to write the data received from drone: %1")
                     .arg(blob->errorString()));
         }
@@ -354,21 +623,42 @@ bool PbRpcChannel::receiveBlobBody()
 }
 
 // The body of a response, an error or a notification has arrived entire.
-// Returns true if the message completes the call in flight.
+// Returns true if the message completes the call it belongs to.
 bool PbRpcChannel::handleBody(const QByteArray &body)
 {
     switch (type)
     {
         case PB_MSG_TYPE_RESPONSE:
         {
-            // The header check made sure of a pending call for this method
-            bool ok = (len == 0) || response->ParsePartialFromArray(
+            // The header check made sure of the call in flight
+            RpcCall *call = findInFlight(rxCallId_);
+            if (!call)
+                return false;
+
+            // The reply to a cancelled call is dropped, except that of
+            // checkVersion, which drone may have changed the frame with:
+            // that one is read into a message of our own
+            ::google::protobuf::Message *target = call->response;
+            std::unique_ptr< ::google::protobuf::Message> scratch;
+            if (!target)
+            {
+                if (!call->isCheckVersion)
+                    return true;
+                scratch.reset(::google::protobuf::MessageFactory
+                        ::generated_factory()->GetPrototype(
+                            call->method->output_type())->New());
+                target = scratch.get();
+            }
+
+            bool ok = (len == 0) || target->ParsePartialFromArray(
                                         body.constData(), int(len));
             if (!ok)
             {
                 qWarning("RpcChannel: malformed response for method %d",
                         methodId);
-                controller->SetFailed("Malformed reply from drone");
+                if (call->controller)
+                    call->controller->SetFailed(
+                            QString("Malformed reply from drone"));
                 return true;
             }
 
@@ -377,30 +667,38 @@ bool PbRpcChannel::handleBody(const QByteArray &body)
             {
                 qDebug("client(%s): Received Msg <---- ", __FUNCTION__);
                 qDebug("method = %d:%s\nresp = %s\n%s\n---->",
-                        methodId, this->method->name().c_str(),
-                        this->method->output_type()->name().c_str(),
-                        response->DebugString().c_str());
+                        methodId, std::string(call->method->name()).c_str(),
+                        std::string(call->method->output_type()->name()).c_str(),
+                        target->DebugString().c_str());
             }
 
-            if (!response->IsInitialized())
+            if (!target->IsInitialized())
             {
                 qWarning("RpcChannel: missing required fields in response <----");
                 qDebug("resp = %s\n%s",
-                        this->method->output_type()->name().c_str(),
-                        response->DebugString().c_str());
+                        std::string(call->method->output_type()->name()).c_str(),
+                        target->DebugString().c_str());
                 qDebug("error = \n%s\n--->",
-                        response->InitializationErrorString().c_str());
+                        target->InitializationErrorString().c_str());
 
-                controller->SetFailed("Required fields missing");
+                if (call->controller)
+                    call->controller->SetFailed(
+                            QString("Required fields missing"));
             }
+            else if (call->isCheckVersion)
+                applyNegotiation(*call, *target);
+
             return true;
         }
 
         case PB_MSG_TYPE_ERROR:
-            // The header check made sure of a pending call for this method
-            static_cast<PbRpcController*>(controller)->SetFailed(
-                    QString::fromUtf8(body));
-            return true;
+        {
+            // The header check made sure of the call in flight
+            RpcCall *call = findInFlight(rxCallId_);
+            if (call && call->controller)
+                call->controller->SetFailed(QString::fromUtf8(body));
+            return call != nullptr;
+        }
 
         case PB_MSG_TYPE_NOTIFY:
         {
@@ -441,73 +739,35 @@ bool PbRpcChannel::handleBody(const QByteArray &body)
     return false;
 }
 
-// The answer to the call in flight is complete: report it and go on with the
-// next call of the queue
-void PbRpcChannel::finishCall()
-{
-    // done may send the next call: the timer of this one is over
-    callTimer_->stop();
-
-    const quint64 resets = connectionResets_;
-    done->Run();
-
-    // A modal dialog inside done() runs the event loop: the connection may
-    // have dropped and come back with a new call already sent. That state
-    // (and that queue) belongs to the new connection: leave it alone.
-    if (connectionResets_ != resets)
-        return;
-
-    pendingMethodId = -1;
-    this->method = NULL;
-    controller = NULL;
-    done = NULL;
-    response = NULL;
-    isPending = false;
-
-    if (pendingCallList.size())
-    {
-        RpcCall call = pendingCallList.takeFirst();
-        qDebug("RpcChannel: executing queued method <----\n"
-               "method = %d:%s\n"
-               "req = %s\n%s\n---->",
-                call.method->index(), call.method->name().c_str(),
-                call.method->input_type()->name().c_str(),
-                rpcRedactedDebugString(*call.request).c_str());
-        CallMethod(call.method, call.controller, call.request, call.response,
-                call.done);
-    }
-}
-
 // Reads whole messages as long as the data lasts. What is left of a message
 // stays in the socket until the rest arrives (a header split across two
 // reads, a body in pieces).
 void PbRpcChannel::on_mpSocket_readyRead()
 {
-    // drone is making progress on the call
-    restartCallTimer();
-
-    // A done() or a notification slot may close the connection: look again
-    // after each message
+    // A notification slot may close the connection: look again after each
+    // message
     while (mpSocket->state() == QAbstractSocket::ConnectedState)
     {
         if (!parsing)
         {
             // Do we have an entire header? If not, we'll wait ...
-            if (mpSocket->bytesAvailable() < PB_HDR_SIZE)
+            const int headerSize = rpcHeaderSize(framing_);
+            if (mpSocket->bytesAvailable() < headerSize)
                 return;
 
-            uchar hdr[PB_HDR_SIZE];
-            if (mpSocket->read(reinterpret_cast<char*>(hdr), PB_HDR_SIZE)
-                    != PB_HDR_SIZE)
+            char hdr[kRpcHeaderSizeV2];
+            if (mpSocket->read(hdr, headerSize) != headerSize)
             {
                 qWarning("RpcChannel: failed to read the message header");
                 abortBadData();
                 return;
             }
 
-            type = qFromBigEndian<quint16>(hdr+0);
-            methodId = qFromBigEndian<quint16>(hdr+2);
-            len = qFromBigEndian<quint32>(hdr+4);
+            const RpcHeader h = readRpcHeader(hdr, framing_);
+            type = h.type;
+            methodId = h.method;
+            len = h.length;
+            callId_ = h.callId;
 
             if (!headerAcceptable())
                 return;
@@ -549,7 +809,7 @@ void PbRpcChannel::on_mpSocket_readyRead()
         parsing = false;
         cumLen = 0;
         if (endsCall)
-            finishCall();
+            completeInFlight(rxCallId_);
     }
 }
 
@@ -563,7 +823,65 @@ void PbRpcChannel::on_mpSocket_stateChanged(
 void PbRpcChannel::on_mpSocket_connected()
 {
     qDebug("In %s", __FUNCTION__);
-    emit connected(); 
+
+    // With TLS this is only the TCP connection: nothing is sent before the
+    // handshake has ended and the certificate is the pinned one
+    // (on_mpSocket_encrypted())
+    if (tlsActive_)
+        return;
+
+    emit connected();
+}
+
+// Is this the certificate pinned for drone? If it is not, the connection is
+// aborted and the user is told (once, later, from the event loop): nothing is
+// pinned yet (first use), or what is pinned is another certificate.
+bool PbRpcChannel::peerIsPinned(const QSslCertificate &certificate)
+{
+    const QByteArray presented = rpcCertificateFingerprint(certificate);
+    if (!presented.isEmpty() && presented == pinnedFingerprint_)
+        return true;
+
+    if (!tlsReported_) {
+        tlsReported_ = true;
+        const QByteArray pinned = pinnedFingerprint_;
+        if (pinned.isEmpty())
+            QMetaObject::invokeMethod(this, [this, presented]() {
+                emit tlsCertificateUnknown(presented);
+            }, Qt::QueuedConnection);
+        else
+            QMetaObject::invokeMethod(this, [this, pinned, presented]() {
+                emit tlsCertificateMismatch(pinned, presented);
+            }, Qt::QueuedConnection);
+    }
+
+    mpSocket->abort();
+    return false;
+}
+
+// The certificate of drone is self signed: it is accepted if it is the pinned
+// one, and only then. The check does not change if a backend emits this twice
+// in a handshake (schannel does).
+void PbRpcChannel::on_mpSocket_sslErrors(const QList<QSslError> &errors)
+{
+    QSslCertificate certificate = mpSocket->peerCertificate();
+    if (certificate.isNull() && !errors.isEmpty())
+        certificate = errors.first().certificate();
+
+    if (peerIsPinned(certificate))
+        mpSocket->ignoreSslErrors(errors);
+}
+
+// The handshake ended: the certificate is checked again, so that one that the
+// system trusts but is not the pinned one is refused too
+void PbRpcChannel::on_mpSocket_encrypted()
+{
+    qDebug("In %s", __FUNCTION__);
+
+    if (tlsActive_ && peerIsPinned(mpSocket->peerCertificate())) {
+        tlsVerified_ = true;
+        emit connected();
+    }
 }
 
 void PbRpcChannel::on_mpSocket_disconnected()
@@ -571,30 +889,31 @@ void PbRpcChannel::on_mpSocket_disconnected()
     qDebug("In %s", __FUNCTION__);
 
     // This can run inside on_mpSocket_readyRead() (abort of bad data, or a
-    // done that calls tearDown()), which uses only the members afterwards
+    // notification slot that calls tearDown()), which uses only the members
+    // afterwards
     resetConnectionState();
 
     emit disconnected();
 }
 
-void PbRpcChannel::on_mpSocket_bytesWritten()
-{
-    // A big request on a slow link keeps advancing
-    restartCallTimer();
-}
-
 void PbRpcChannel::on_callTimer_timeout()
 {
-    if (!isPending)
+    if (inFlight_.isEmpty())
         return;
 
-    qWarning("RpcChannel: no progress on method %d:%s from %s:%u in %d ms; "
-            "aborting", pendingMethodId,
-            method ? method->name().c_str() : "?",
+    RpcCall first = inFlight_.takeFirst();
+    const int timedOutMethod = first.method->index();
+    qWarning("RpcChannel: no reply to method %d:%s from %s:%u in time (%d ms "
+            "of budget); aborting", timedOutMethod,
+            std::string(first.method->name()).c_str(),
             qPrintable(mServerHost), mServerPort, callTimeoutMs_);
 
+    // That call is the one that timed out; the others are lost with the
+    // connection
+    finishCall(first, kRpcCallTimedOut, true);
+
     // Not error(): that one is for bad data and stops the reconnection
-    emit callTimedOut(pendingMethodId);
+    emit callTimedOut(timedOutMethod);
     mpSocket->abort();
 
     // abort() emits no disconnected() if the socket was not connected
@@ -606,4 +925,3 @@ void PbRpcChannel::on_mpSocket_error(QAbstractSocket::SocketError socketError)
     qDebug("In %s", __FUNCTION__);
     emit error(socketError);
 }
-

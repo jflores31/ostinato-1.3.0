@@ -346,6 +346,76 @@ private slots:
         QCOMPARE(reply.auth_failed(), authFailed);
     }
 
+    // rpc_features (RPC v2): drone answers the bits the client offered that it
+    // supports, only to a client that sends the field and is accepted
+    void rpcFeatures_data()
+    {
+        QTest::addColumn<QByteArray>("droneToken");
+        QTest::addColumn<QByteArray>("sentToken");
+        QTest::addColumn<QString>("clientVersion");
+        QTest::addColumn<bool>("offers");
+        QTest::addColumn<quint32>("offered");
+        QTest::addColumn<VersionCheck>("outcome");
+        QTest::addColumn<bool>("answers");
+        QTest::addColumn<quint32>("answered");
+
+        const QByteArray T("0123456789abcdef");
+        const QByteArray other("fedcba9876543210");
+
+        QTest::newRow("all the bits: the supported one")
+            << QByteArray() << QByteArray() << "1.3.0" << true
+            << quint32(0xFFFF) << VersionCheck::Accepted << true << quint32(1);
+        QTest::newRow("bit 0")
+            << QByteArray() << QByteArray() << "1.3.0" << true << quint32(1)
+            << VersionCheck::Accepted << true << quint32(1);
+        QTest::newRow("only reserved bits")
+            << QByteArray() << QByteArray() << "1.3.0" << true << quint32(0xFE)
+            << VersionCheck::Accepted << true << quint32(0);
+        QTest::newRow("offers 0")
+            << QByteArray() << QByteArray() << "1.3.0" << true << quint32(0)
+            << VersionCheck::Accepted << true << quint32(0);
+        QTest::newRow("no field in the request, no field in the reply")
+            << QByteArray() << QByteArray() << "1.3.0" << false << quint32(0)
+            << VersionCheck::Accepted << false << quint32(0);
+        QTest::newRow("right token")
+            << T << T << "1.3.0" << true << quint32(1)
+            << VersionCheck::Accepted << true << quint32(1);
+        QTest::newRow("refused: wrong token")
+            << T << other << "1.3.0" << true << quint32(1)
+            << VersionCheck::Refused << false << quint32(0);
+        QTest::newRow("refused: old version")
+            << QByteArray() << QByteArray() << "0.9" << true << quint32(1)
+            << VersionCheck::Refused << false << quint32(0);
+        QTest::newRow("invalid version")
+            << QByteArray() << QByteArray() << "1" << true << quint32(1)
+            << VersionCheck::Invalid << false << quint32(0);
+    }
+
+    void rpcFeatures()
+    {
+        QFETCH(QByteArray, droneToken);
+        QFETCH(QByteArray, sentToken);
+        QFETCH(QString, clientVersion);
+        QFETCH(bool, offers);
+        QFETCH(quint32, offered);
+        QFETCH(VersionCheck, outcome);
+        QFETCH(bool, answers);
+        QFETCH(quint32, answered);
+
+        OstProto::VersionInfo request;
+        request.set_version(clientVersion.toStdString());
+        if (!sentToken.isEmpty())
+            request.set_auth_token(sentToken.toStdString());
+        if (offers)
+            request.set_rpc_features(offered);
+
+        OstProto::VersionCompatibility reply;
+        QCOMPARE(checkClientVersion(droneToken, "1.3.0", request, &reply),
+                 outcome);
+        QCOMPARE(reply.has_rpc_features(), answers);
+        QCOMPARE(reply.rpc_features(), answered);
+    }
+
     void sessionHasNoTokenField()
     {
         QVERIFY(OstProto::PortGroupContent::descriptor()->FindFieldByName(

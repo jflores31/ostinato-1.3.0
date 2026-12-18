@@ -582,7 +582,7 @@ void TestCaptureImport::unknownFormatConvertedByTshark()
         if (!fmt.open(path, streams, error))
             return QStringLiteral("failed: ") + error;
         std::string out;
-        google::protobuf::TextFormat::PrintToString(streams, &out);
+        (void)google::protobuf::TextFormat::PrintToString(streams, &out);
         return QStringLiteral("%1 streams\n").arg(streams.stream_size())
                + QString::fromStdString(out);
     };
