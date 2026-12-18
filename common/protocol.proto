@@ -25,6 +25,9 @@ message VersionInfo {
     required string version = 1;
     optional string client_name = 2;
     optional string auth_token = 3;
+    // RPC features the client offers (bit 0: the v2 frame, with call ids; see
+    // rpc/rpcframe.h). Absent from 1.3.0 and python-ostinato clients.
+    optional uint32 rpc_features = 4;
 }
 
 message VersionCompatibility {
@@ -35,6 +38,10 @@ message VersionCompatibility {
     required Compatibility result = 1;
     optional string notes = 2;
     optional bool auth_failed = 3;
+    // RPC features drone accepts: those the client offered and drone supports.
+    // Absent when the client offered none (1.3.0, python-ostinato) or was
+    // refused.
+    optional uint32 rpc_features = 4;
 }
 
 message StreamId {

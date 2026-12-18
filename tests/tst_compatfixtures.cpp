@@ -58,12 +58,19 @@ std::unique_ptr<Message> newMessage(const google::protobuf::Descriptor *d)
             ->GetPrototype(d)->New());
 }
 
-// The message every .req/.resp holds: its type filled by fillMessage()
+// The message every .req/.resp holds: its type filled by fillMessage(), without
+// the fields that came after the fixtures (compatFieldsAfterFixtures())
 std::unique_ptr<Message> expectedBody(const google::protobuf::MethodDescriptor *m,
                                       bool request)
 {
     auto msg = newMessage(request ? m->input_type() : m->output_type());
     fillMessage(msg.get());
+    const auto *pool = google::protobuf::DescriptorPool::generated_pool();
+    for (const std::string &name : compatFieldsAfterFixtures()) {
+        const auto *f = pool->FindFieldByName(name);
+        if (f && f->containing_type() == msg->GetDescriptor())
+            msg->GetReflection()->ClearField(msg.get(), f);
+    }
     return msg;
 }
 
@@ -130,6 +137,7 @@ private slots:
     void rpcFramesReencodeIdentical_data();
     void rpcFramesReencodeIdentical();
     void notifyAndErrorFrames();
+    void fieldsAfterFixturesAreOptional();
 };
 
 void TestCompatFixtures::initTestCase()
@@ -375,6 +383,21 @@ void TestCompatFixtures::notifyAndErrorFrames()
     QCOMPARE(int(qFromBigEndian<quint16>(p + 2)), 0);
     QCOMPARE(qFromBigEndian<quint32>(p + 4), quint32(error.size() - PB_HDR_SIZE));
     QCOMPARE(QString::fromUtf8(error.mid(PB_HDR_SIZE)), QString("compat error"));
+}
+
+// A field the fixtures do not have must not be required: a 1.3.0 peer does not
+// send it, and the old fixtures must still parse
+void TestCompatFixtures::fieldsAfterFixturesAreOptional()
+{
+    const auto fields = compatFieldsAfterFixtures();
+    QVERIFY(!fields.empty());
+    const auto *pool = google::protobuf::DescriptorPool::generated_pool();
+    for (const std::string &name : fields) {
+        const auto *f = pool->FindFieldByName(name);
+        QVERIFY2(f, name.c_str());
+        QVERIFY2(!f->is_required() && !f->is_repeated() && f->has_presence(),
+                 name.c_str());
+    }
 }
 
 QTEST_GUILESS_MAIN(TestCompatFixtures)

@@ -12,6 +12,10 @@ Binary files that pin the formats a user's data and the RPC depend on (finding F
 
 An RPC frame is the 8 byte header (message type u16, method index or notification type u16, body length u32, big endian: `rpc/pbrpccommon.h`) and the body, a serialized message of the type of the method (the error text is plain UTF-8). Every message is filled by `fillMessage()` (`tests/compatfixtures.h`): every field, extensions included, with values that depend only on the number of the field and the depth, so nothing here comes from a real capture, host or user.
 
+## Fields after the fixtures
+
+The fixtures are the frames of 1.3.0. A field added to a message after them (all `optional`) is not in the files, so `expectedBody()` in `tests/tst_compatfixtures.cpp` clears it after `fillMessage()`, and `compatFieldsAfterFixtures()` (`tests/compatfixtures.h`) lists them by full name; `fieldsAfterFixturesAreOptional` checks that each one exists and is not required. Today: `OstProto.VersionInfo.rpc_features` and `OstProto.VersionCompatibility.rpc_features` (field 4 of both: RPC v2, OST-303a). Add a field to that list when a `.proto` grows one in a message of a fixture; do not regenerate the files. The frames here are the v1 frames, which every peer of 1.3.0 speaks; the v2 frame (12 bytes, with a call id) is tested in `tst_pbrpcchannel` and `tst_rpcserver`.
+
 ## Where they come from
 
 - Written by the code of the base, with protobuf 3.21.12 (`OST_COMPAT_WRITE_FIXTURES=1`, below), on Windows. A Linux build writes the same bytes.

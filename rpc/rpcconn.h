@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _RPC_CONNECTION_H
 #define _RPC_CONNECTION_H
 
+#include "rpcframe.h"
 #include "sharedprotobufmessage.h"
 
 #include <QAbstractSocket>
@@ -31,7 +32,6 @@ namespace google {
     namespace protobuf {
         class Service;
         namespace io {
-            class CopyingInputStreamAdaptor;
             class CopyingOutputStreamAdaptor;
         }
         class Message;
@@ -51,10 +51,15 @@ public:
                                  const QMessageLogContext &context,
                                  const QString &msg);
 private:
-    void writeHeader(char* header, quint16 type, quint16 method, 
-                     quint32 length);
+    // Writes the header of the frame of this connection (rpcHeaderSize()
+    // bytes) and returns its size
+    int writeHeader(char* header, quint16 type, quint16 method,
+                    quint32 length, quint32 callId);
     void sendRpcReply(const ::google::protobuf::MethodDescriptor *method,
                       PbRpcController *controller);
+    void replyError(quint16 method, quint32 callId, const QString &error,
+                    bool disconnect);
+    bool serveOneRequest();
 
 signals:
     void closed();
@@ -65,6 +70,8 @@ public slots:
 private slots:
     void start();
     void on_clientSock_dataAvail();
+    void on_clientSock_bytesWritten();
+    void serveRequests();
     void on_clientSock_error(QAbstractSocket::SocketError socketError);
     void on_clientSock_disconnected();
 
@@ -73,11 +80,20 @@ private:
     QTcpSocket *clientSock;
 
     ::google::protobuf::Service *service;
-    ::google::protobuf::io::CopyingInputStreamAdaptor  *inStream;
     ::google::protobuf::io::CopyingOutputStreamAdaptor *outStream;
 
+    // The frame of the connection: v1 until the reply to checkVersion
+    // negotiates v2 (rpc/rpcframe.h)
+    RpcFraming framing_{RpcFraming::V1};
+
+    // The request being served: a service may reply after CallMethod() returns
     bool isPending;
     int pendingMethodId;
+    quint32 pendingCallId_{0};
+
+    // serveRequests() is running: a reply given inside it does not start
+    // another one
+    bool serving_{false};
 
     bool isCompatCheckDone;
     bool isNotifEnabled;

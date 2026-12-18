@@ -43,6 +43,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QtEndian>
 
 #include <algorithm>
+#include <string>
 #include <vector>
 
 #ifndef OST_COMPAT_DIR
@@ -172,6 +173,17 @@ inline void fill(Message *msg, int depth, int maxDepth, bool requiredOnly)
 inline void fillMessage(google::protobuf::Message *msg, int maxDepth = 4)
 {
     compatdetail::fill(msg, 0, maxDepth, false);
+}
+
+// The fields added after the fixtures of 1.3.0 were written (all optional): the
+// fixtures of tests/compat do not have them, so the test that rebuilds the
+// message of a fixture takes them out after fillMessage(). Full names. Add a
+// field here when a .proto grows one that a fixture's message holds (see
+// tests/compat/README.md).
+inline std::vector<std::string> compatFieldsAfterFixtures()
+{
+    return {"OstProto.VersionInfo.rpc_features",
+            "OstProto.VersionCompatibility.rpc_features"};
 }
 
 // A stream with the protocol of the given id, whose extension is filled

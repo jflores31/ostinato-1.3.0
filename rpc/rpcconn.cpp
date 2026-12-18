@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pbrpccommon.h"
 #include "pbrpccontroller.h"
 #include "rpcblob.h"
+#include "rpcframe.h"
 #include "rpcmsglimit.h"
 #include "rpctoken.h"
 
@@ -33,6 +34,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QDateTime>
 #include <QHostAddress>
+#include <QMetaObject>
 #include <QString>
 #include <QTcpSocket>
 #include <QThreadStorage>
@@ -44,12 +46,24 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 static QThreadStorage<QString*> connId;
 
+// 'rpc_features' of a reply, by reflection (as 'notes' is read below): 0 if it
+// has none
+static quint32 rpcFeaturesOf(const google::protobuf::Message &m)
+{
+    using google::protobuf::FieldDescriptor;
+    const FieldDescriptor *f = m.GetDescriptor()->FindFieldByName("rpc_features");
+    if (!f || f->is_repeated()
+            || f->cpp_type() != FieldDescriptor::CPPTYPE_UINT32)
+        return 0;
+    const google::protobuf::Reflection *r = m.GetReflection();
+    return r->HasField(m, f) ? r->GetUInt32(m, f) : 0;
+}
+
 RpcConnection::RpcConnection(qintptr socketDescriptor, 
                              ::google::protobuf::Service *service)
     : socketDescriptor(socketDescriptor),
       service(service)
 {
-    inStream = NULL;
     outStream = NULL;
 
     isPending = false;
@@ -71,7 +85,6 @@ RpcConnection::~RpcConnection()
         clientSock->waitForDisconnected();
     }
 
-    delete inStream;
     delete outStream;
 
     delete clientSock;
@@ -97,27 +110,35 @@ void RpcConnection::start()
     qDebug("accepting new connection from %s: %d", 
             qPrintable(clientSock->peerAddress().toString()),
             clientSock->peerPort());
-    inStream = new google::protobuf::io::CopyingInputStreamAdaptor(
-                            new PbQtInputStream(clientSock));
-    inStream->SetOwnsCopyingStream(true);
+    // A client that sends requests and does not take the replies must not make
+    // us read them all: what does not fit stays in the kernel, and TCP slows
+    // the client down (serveRequests() adds the same for the replies)
+    clientSock->setReadBufferSize(qint64(kRpcHeaderSizeV2) + kMaxRpcMsgLen);
+
     outStream = new google::protobuf::io::CopyingOutputStreamAdaptor(
                             new PbQtOutputStream(clientSock));
     outStream->SetOwnsCopyingStream(true);
 
     connect(clientSock, SIGNAL(readyRead()), 
         this, SLOT(on_clientSock_dataAvail()));
+    connect(clientSock, &QAbstractSocket::bytesWritten,
+        this, &RpcConnection::on_clientSock_bytesWritten);
     connect(clientSock, SIGNAL(disconnected()), 
         this, SLOT(on_clientSock_disconnected()));
     connect(clientSock, &QAbstractSocket::errorOccurred,
         this, &RpcConnection::on_clientSock_error);
 }
 
-void RpcConnection::writeHeader(char* header, quint16 type, quint16 method, 
-                                quint32 length)
+int RpcConnection::writeHeader(char* header, quint16 type, quint16 method,
+                               quint32 length, quint32 callId)
 {
-    *((quint16*)(header+0)) = qToBigEndian(type);
-    *((quint16*)(header+2)) = qToBigEndian(method);
-    *((quint32*)(header+4)) = qToBigEndian(length);
+    RpcHeader h;
+    h.type = type;
+    h.method = method;
+    h.length = length;
+    h.callId = callId;
+    writeRpcHeader(header, framing_, h);
+    return rpcHeaderSize(framing_);
 }
 
 void RpcConnection::sendRpcReply(
@@ -126,9 +147,10 @@ void RpcConnection::sendRpcReply(
 {
     google::protobuf::Message *response = controller->response();
     QIODevice *blob;
-    char msgBuf[PB_HDR_SIZE];
+    char msgBuf[kRpcHeaderSizeV2];
     char* const msg = &msgBuf[0];
     int len;
+    int hdrLen;
     qint64 blobLen;
 
     // The length of a blob is declared in 32 bits: a larger one fails the call
@@ -147,8 +169,9 @@ void RpcConnection::sendRpcReply(
 
         qWarning("rpc failed (%s)", qPrintable(controller->ErrorString()));
         len = err.size();
-        writeHeader(msg, PB_MSG_TYPE_ERROR, pendingMethodId, len);
-        clientSock->write(msg, PB_HDR_SIZE);
+        hdrLen = writeHeader(msg, PB_MSG_TYPE_ERROR, pendingMethodId, len,
+                             pendingCallId_);
+        clientSock->write(msg, hdrLen);
         clientSock->write(err.constData(), len);
 
         goto _exit;
@@ -158,8 +181,9 @@ void RpcConnection::sendRpcReply(
     {
         qDebug("is binary blob of len %lld", qlonglong(blobLen));
 
-        writeHeader(msg, PB_MSG_TYPE_BINBLOB, pendingMethodId, quint32(blobLen));
-        clientSock->write(msg, PB_HDR_SIZE);
+        hdrLen = writeHeader(msg, PB_MSG_TYPE_BINBLOB, pendingMethodId,
+                             quint32(blobLen), pendingCallId_);
+        clientSock->write(msg, hdrLen);
 
         // Exactly the declared length; if that cannot be sent the frame is
         // broken, so the connection is closed rather than left misaligned
@@ -186,21 +210,22 @@ void RpcConnection::sendRpcReply(
     }
 
     len = int(response->ByteSizeLong());
-    writeHeader(msg, PB_MSG_TYPE_RESPONSE, pendingMethodId, len);
+    hdrLen = writeHeader(msg, PB_MSG_TYPE_RESPONSE, pendingMethodId, len,
+                         pendingCallId_);
 
     // Avoid printing stats since it happens once every couple of seconds
     if (pendingMethodId != 13)
     {
         qDebug("Server(%s): sending %d bytes to client <----",
-            __FUNCTION__, len + PB_HDR_SIZE);
-        BUFDUMP(msg, 8);
+            __FUNCTION__, len + hdrLen);
+        BUFDUMP(msg, hdrLen);
         qDebug("method = %d:%s\nresp = %s\n%s---->",
             pendingMethodId, method ? std::string(method->name()).c_str() : "",
             method ? std::string(method->output_type()->name()).c_str() : "",
             response->DebugString().c_str());
     }
 
-    clientSock->write(msg, PB_HDR_SIZE);
+    clientSock->write(msg, hdrLen);
     (void)response->SerializeToZeroCopyStream(outStream);
     (void)outStream->Flush();
 
@@ -209,6 +234,11 @@ void RpcConnection::sendRpcReply(
         // past the gate, even if it sent more requests before the close
         isCompatCheckDone = !controller->Disconnect();
         isNotifEnabled = controller->NotifEnabled();
+
+        // The reply above is the last frame in v1: if it accepts v2, what
+        // follows (the notifications, the replies) is in v2
+        if (isCompatCheckDone && (rpcFeaturesOf(*response) & kRpcFeatureCallId))
+            framing_ = RpcFraming::V2;
     }
 
 _exit:
@@ -239,14 +269,21 @@ _exit:
 
     delete controller;
     isPending = false;
+
+    // A service that replied after CallMethod() returned: the requests that
+    // waited for this reply can go on
+    if (!serving_)
+        QMetaObject::invokeMethod(this, &RpcConnection::serveRequests,
+                                  Qt::QueuedConnection);
 }
 
 void RpcConnection::sendNotification(int notifType,
         SharedProtobufMessage notifData)
 {
-    char msgBuf[PB_HDR_SIZE];
+    char msgBuf[kRpcHeaderSizeV2];
     char* const msg = &msgBuf[0];
     int len;
+    int hdrLen;
 
     if (!isCompatCheckDone)
         return;
@@ -266,15 +303,15 @@ void RpcConnection::sendNotification(int notifType,
     }
 
     len = int(notifData->ByteSizeLong());
-    writeHeader(msg, PB_MSG_TYPE_NOTIFY, notifType, len);
+    hdrLen = writeHeader(msg, PB_MSG_TYPE_NOTIFY, notifType, len, 0);
 
     qDebug("Server(%s): sending %d bytes to client <----",
-        __FUNCTION__, len + PB_HDR_SIZE);
-    BUFDUMP(msg, 8);
+        __FUNCTION__, len + hdrLen);
+    BUFDUMP(msg, hdrLen);
     qDebug("notif = %d\ndata = \n%s---->", 
         notifType, notifData->DebugString().c_str());
 
-    clientSock->write(msg, PB_HDR_SIZE);
+    clientSock->write(msg, hdrLen);
     (void)notifData->SerializeToZeroCopyStream(outStream);
     (void)outStream->Flush();
 }
@@ -296,120 +333,154 @@ void RpcConnection::on_clientSock_error(QAbstractSocket::SocketError socketError
 
 void RpcConnection::on_clientSock_dataAvail()
 {
-    uchar    msg[PB_HDR_SIZE];
-    int      msgLen;
-    quint16 type, method;
-    quint32 len;
+    serveRequests();
+}
+
+// The replies the client has not taken yet are going out: serving can go on
+void RpcConnection::on_clientSock_bytesWritten()
+{
+    serveRequests();
+}
+
+// Serves every complete request that is in the socket, one after the other,
+// and stops when
+//  - the socket is not connected (a reply that disconnects, or the client);
+//  - a request is not complete: readyRead() will come with the rest;
+//  - a service has not replied yet. In v1 the next request is still read, to
+//    refuse it as 1.3.0 does; in v2 it waits in the socket, and the reply
+//    (see sendRpcReply()) starts this again;
+//  - drone holds more than kMaxUnsentReplyBytes of replies that the client
+//    has not taken (bytesWritten() starts it again). Without this a client
+//    that does not read could make drone's write buffer grow without limit.
+void RpcConnection::serveRequests()
+{
+    // Writing a reply can emit bytesWritten(): the loop that is serving
+    // takes care of what is left
+    if (serving_)
+        return;
+
+    serving_ = true;
+    while (clientSock->state() == QAbstractSocket::ConnectedState
+            && clientSock->bytesToWrite() <= kMaxUnsentReplyBytes
+            && (framing_ == RpcFraming::V1 || !isPending)
+            && serveOneRequest())
+        ;
+    serving_ = false;
+}
+
+// Reads and serves the first request of the socket. Returns false if there is
+// none (or not all of it yet), true if it has consumed one.
+bool RpcConnection::serveOneRequest()
+{
+    char     msg[kRpcHeaderSizeV2];
+    const int hdrSize = rpcHeaderSize(framing_);
     const ::google::protobuf::MethodDescriptor    *methodDesc = nullptr;
     ::google::protobuf::Message    *req, *resp;
     PbRpcController *controller;
     QString error;
-    bool disconnect = false;
-
-    // After a reply that disconnects (msg too large, version check pending)
-    // the socket is closing, but the rejected header is still in its buffer
-    // (it was only peeked): don't process it again on another readyRead
-    if (clientSock->state() != QAbstractSocket::ConnectedState)
-        return;
 
     // Do we have enough bytes for a msg header?
     // If yes, peek into the header and get msg length
-    if (clientSock->bytesAvailable() < PB_HDR_SIZE)
-        return;
+    if (clientSock->bytesAvailable() < hdrSize)
+        return false;
 
-    msgLen = clientSock->peek((char*)msg, PB_HDR_SIZE);
-    if (msgLen != PB_HDR_SIZE) {
-        qWarning("asked to peek %d bytes, was given only %d bytes",
-                PB_HDR_SIZE, msgLen);
-        return;
+    if (clientSock->peek(msg, hdrSize) != hdrSize) {
+        qWarning("asked to peek %d bytes, was given less", hdrSize);
+        return false;
     }
 
-    len = qFromBigEndian<quint32>(&msg[4]);
+    const RpcHeader hdr = readRpcHeader(msg, framing_);
+    const quint16 method = hdr.method;
+    const quint32 len = hdr.length;
 
     // The length comes from an unauthenticated peer: reject a msg that is too
     // large now, without waiting for (and buffering) its body. The body has
-    // not been read, so we cannot skip it (not _error_exit): the error reply
-    // disconnects instead
+    // not been read, so we cannot skip it: the error reply disconnects
+    // instead. The rejected header stays in the buffer (it was only peeked),
+    // but the socket is closing: serveRequests() does not come back.
     if (!rpcMessageLengthAcceptable(len, isCompatCheckDone)) {
         const quint32 limit = rpcMaxMessageLength(isCompatCheckDone);
-        method = qFromBigEndian<quint16>(&msg[2]);
         qWarning("server(%s): RPC message too large (%u bytes; limit %u bytes)"
                  ", closing connection", __FUNCTION__, len, limit);
-        error = QString("RPC message too large (%1 bytes; limit %2 bytes)")
-                    .arg(len).arg(limit);
-        disconnect = true;
-        goto _error_exit2;
+        replyError(method, hdr.callId,
+                   QString("RPC message too large (%1 bytes; limit %2 bytes)")
+                        .arg(len).arg(limit), true);
+        return false;
     }
 
     // Is the full msg available to read? If not, wait till such time
-    // (64 bit: PB_HDR_SIZE+len must not wrap around)
-    if (clientSock->bytesAvailable() < (qint64(PB_HDR_SIZE) + len))
-        return;
+    // (64 bit: header+len must not wrap around)
+    if (clientSock->bytesAvailable() < (qint64(hdrSize) + len))
+        return false;
 
-    msgLen = clientSock->read((char*)msg, PB_HDR_SIZE);
-    Q_ASSERT(msgLen == PB_HDR_SIZE);
+    // All of it, and nothing more: the next request starts right after
+    clientSock->read(msg, hdrSize);
+    const QByteArray body = len ? clientSock->read(len) : QByteArray();
+    if (quint32(body.size()) != len) {
+        qWarning("server(%s): short read of a request body", __FUNCTION__);
+        replyError(method, hdr.callId, "error reading the request", true);
+        return false;
+    }
 
-    type = qFromBigEndian<quint16>(&msg[0]);
-    method = qFromBigEndian<quint16>(&msg[2]);
-    len = qFromBigEndian<quint32>(&msg[4]);
-    //qDebug("type = %d, method = %d, len = %d", type, method, len);
-
-    if (type != PB_MSG_TYPE_REQUEST)
+    if (hdr.type != PB_MSG_TYPE_REQUEST)
     {
         qDebug("server(%s): unexpected msg type %d (expected %d)", __FUNCTION__,
-            type, PB_MSG_TYPE_REQUEST);
-        error = QString("unexpected msg type %1; expected %2")
-                .arg(type).arg(PB_MSG_TYPE_REQUEST);
-        goto _error_exit;
+            hdr.type, PB_MSG_TYPE_REQUEST);
+        replyError(method, hdr.callId,
+                   QString("unexpected msg type %1; expected %2")
+                        .arg(hdr.type).arg(PB_MSG_TYPE_REQUEST), false);
+        return true;
     }
 
     // If RPC is not checkVersion, ensure compat check is already done
     if (!isCompatCheckDone && method != 15) {
         qDebug("server(%s): version compatibility check pending", 
                 __FUNCTION__);
-        error = "version compatibility check pending";
-        disconnect = true;
-        goto _error_exit;
+        replyError(method, hdr.callId, "version compatibility check pending",
+                   true);
+        return true;
     }
 
     if (method >= service->GetDescriptor()->method_count())
     {
         qDebug("server(%s): invalid method id %d", __FUNCTION__, method);
-        error = QString("invalid RPC method %1").arg(method);
-        goto _error_exit;
+        replyError(method, hdr.callId, QString("invalid RPC method %1")
+                        .arg(method), false);
+        return true;
     }
 
     methodDesc = service->GetDescriptor()->method(method);
     if (!methodDesc)
     {
         qDebug("server(%s): invalid method id %d", __FUNCTION__, method);
-        error = QString("invalid RPC method %1").arg(method);
-        goto _error_exit;
+        replyError(method, hdr.callId, QString("invalid RPC method %1")
+                        .arg(method), false);
+        return true;
     }
 
+    // Only in v1: in v2 serveRequests() leaves this request in the socket
+    // until the reply is sent. It is refused without touching the state of the
+    // call that is pending.
     if (isPending)
     {
         qDebug("server(%s): rpc pending, try again", __FUNCTION__);
-        error = QString("RPC %1() is pending; only one RPC allowed at a time; "
-                        "try again!").arg(QString::fromUtf8(
-                            service->GetDescriptor()->method(
-                                pendingMethodId)->name()));
-        goto _error_exit;
+        replyError(method, hdr.callId,
+                   QString("RPC %1() is pending; only one RPC allowed at a "
+                           "time; try again!").arg(QString::fromUtf8(
+                               service->GetDescriptor()->method(
+                                   pendingMethodId)->name())), false);
+        return true;
     }
-
-    pendingMethodId = method;
-    isPending = true;
 
     req = service->GetRequestPrototype(methodDesc).New();
     resp = service->GetResponsePrototype(methodDesc).New();
 
     if (len) {
         // len is bounded by kMaxRpcMsgLen (checked above): fits an int
-        bool ok = req->ParseFromBoundedZeroCopyStream(inStream, int(len));
-        if (!ok)
-            qWarning("ParseFromBoundedZeroCopyStream fail "
+        if (!req->ParseFromArray(body.constData(), int(len)))
+            qWarning("ParseFromArray fail "
                      "for method %d:%s and len %d",
-                     method, std::string(methodDesc->name()).c_str(),len);
+                     method, std::string(methodDesc->name()).c_str(), len);
     }
 
     if (!req->IsInitialized())
@@ -423,16 +494,19 @@ void RpcConnection::on_clientSock_dataAvail()
                 rpcRedactedDebugString(*req).c_str(),
                 req->InitializationErrorString().c_str());
         error = QString("RPC %1() missing required fields in request - %2")
-                    .arg(QString::fromUtf8(
-                                service->GetDescriptor()->method(
-                                    pendingMethodId)->name()),
+                    .arg(QString::fromUtf8(methodDesc->name()),
                         QString(req->InitializationErrorString().c_str()));
         delete req;
         delete resp;
 
-        goto _error_exit2;
+        replyError(method, hdr.callId, error, false);
+        return true;
     }
-    
+
+    pendingMethodId = method;
+    pendingCallId_ = hdr.callId;
+    isPending = true;
+
     if (method != 13) {
         qDebug("Server(%s): successfully received/parsed msg <----", __FUNCTION__);
         qDebug("method = %d:%s\n"
@@ -450,21 +524,33 @@ void RpcConnection::on_clientSock_dataAvail()
         google::protobuf::NewCallback(this, &RpcConnection::sendRpcReply, 
                                       methodDesc, controller));
 
-    return;
+    return true;
+}
 
-_error_exit:
-    (void)inStream->Skip(len);
-_error_exit2:
+// The reply to a request that never reached the service: an ERROR (that
+// disconnects, if asked to). The call that is pending, if any, is not touched.
+void RpcConnection::replyError(quint16 method, quint32 callId,
+                               const QString &error, bool disconnect)
+{
     qDebug("server(%s): return error %s for msg from client", __FUNCTION__,
             qPrintable(error));
+
+    const bool wasPending = isPending;
+    const int pendingMethod = pendingMethodId;
+    const quint32 pendingId = pendingCallId_;
+
     pendingMethodId = method;
+    pendingCallId_ = callId;
     isPending = true;
-    controller = new PbRpcController(NULL, NULL);
+    PbRpcController *controller = new PbRpcController(NULL, NULL);
     controller->SetFailed(error);
     if (disconnect)
         controller->TriggerDisconnect();
-    sendRpcReply(methodDesc, controller);
-    return;
+    sendRpcReply(nullptr, controller);
+
+    isPending = wasPending;
+    pendingMethodId = pendingMethod;
+    pendingCallId_ = pendingId;
 }
 
 void RpcConnection::connIdMsgHandler(QtMsgType /*type*/,
