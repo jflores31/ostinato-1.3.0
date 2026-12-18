@@ -18,6 +18,7 @@
         "CMAKE_PREFIX_PATH": "C:/Qt/6.12.1/msvc2022_64",
         "NPCAP_SDK_DIR": "D:/SDK/npcap-sdk"
       },
+      "environment": { "VSLANG": "1033" },
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
     },
     {

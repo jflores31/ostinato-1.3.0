@@ -28,6 +28,21 @@ endif()
 if(MSVC)
     add_compile_options(/permissive- /Zc:__cplusplus /utf-8)
     add_compile_definitions(NOMINMAX _CRT_SECURE_NO_WARNINGS)
+
+    # Ninja keeps the header dependencies of a source from the /showIncludes
+    # lines that begin with this prefix, byte for byte. CMake keeps the prefix
+    # in UTF-8 and cl writes it in the console code page of the build, so a
+    # prefix that is not ASCII (a localized compiler) matches only from a
+    # console in UTF-8: from any other, no dependency is recorded and a changed
+    # header leaves stale objects behind. VSLANG=1033 (msvc-base preset) gives
+    # the English prefix, with the English language pack of Visual Studio.
+    if(CMAKE_CXX_CL_SHOWINCLUDES_PREFIX MATCHES "[^ -~]")
+        message(WARNING "The /showIncludes prefix of cl, "
+                "\"${CMAKE_CXX_CL_SHOWINCLUDES_PREFIX}\", is not ASCII: a build "
+                "from a console in another code page records no header "
+                "dependencies. Add the English language pack to Visual Studio "
+                "and configure again with --fresh (the presets set VSLANG=1033).")
+    endif()
 endif()
 
 # Rust (rust/): Corrosion and the CXX bridge target ostcapture_ffi. After the
