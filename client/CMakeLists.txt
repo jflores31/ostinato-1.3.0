@@ -61,6 +61,7 @@ qt_add_executable(ostinato WIN32
     streamstatsmodel.cpp
     streamstatswindow.cpp
     tokendialog.cpp
+    certtrustdialog.cpp
     tokenpromptqueue.cpp
     streamswidget.cpp
     thememanager.cpp

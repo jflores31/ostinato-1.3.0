@@ -78,6 +78,8 @@ All pinned by commit SHA.
 
 ## Linux packages (CI, not redistributed)
 
+The TLS of the RPC (OST-303b) adds no package: on Linux Qt's OpenSSL backend loads the system's OpenSSL 3 (`libssl.so.3`, Apache-2.0; Ubuntu 24.04 has it installed), which is not redistributed. On Windows Qt uses schannel, which is part of the system (`tls/qschannelbackend.dll` is in the list above).
+
 `build-essential cmake ninja-build pkg-config clang libpcap-dev libnl-3-dev libnl-route-3-dev libgl1-mesa-dev libegl-dev libxkbcommon-dev libfontconfig1 libfreetype6 libdbus-1-3 libglib2.0-0t64 p7zip-full`. protobuf and Abseil come from vcpkg (the one of the runner image, `VCPKG_ROOT` from `$VCPKG_INSTALLATION_ROOT`), which needs `zip` and `unzip` (on the runner image). **[observed]** `.github/workflows/linux.yml` ("Install packages", "Set environment"). Qt 6.12.1 for Linux comes from `.github/scripts/install-qt-linux.sh:14-19` with pinned SHA-256 hashes.
 
 ## License gaps (G7)

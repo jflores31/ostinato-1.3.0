@@ -20,8 +20,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _PB_RPC_CHANNEL_H
 #define _PB_RPC_CHANNEL_H
 
+#include <QByteArray>
 #include <QElapsedTimer>
 #include <QList>
+#include <QSslCertificate>
+#include <QSslError>
+#include <QSslSocket>
 #include <QString>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -89,7 +93,16 @@ class PbRpcChannel : public QObject, public ::google::protobuf::RpcChannel
 
     QString            mServerHost;
     quint16            mServerPort;
-    QTcpSocket        *mpSocket;
+    QSslSocket        *mpSocket;
+
+    // TLS (setTls()): what the next establish() does, and what the attempt in
+    // course does. A channel with TLS never goes on in clear text, and emits
+    // connected() only when the certificate of drone is the pinned one.
+    bool       tls_{false};
+    QByteArray pinnedFingerprint_;
+    bool       tlsActive_{false};
+    bool       tlsReported_{false};     // the signals about the certificate
+    bool       tlsVerified_{false};     // the pinned one: calls may go
 
     // The frame of the connection: v1 until the reply to checkVersion
     // negotiates v2
@@ -128,6 +141,8 @@ class PbRpcChannel : public QObject, public ::google::protobuf::RpcChannel
     void applyNegotiation(const RpcCall &call,
                           const ::google::protobuf::Message &reply);
 
+    bool peerIsPinned(const QSslCertificate &certificate);
+
     void resetConnectionState();
     void abortBadData();
     bool headerAcceptable();
@@ -139,15 +154,31 @@ public:
                  const ::google::protobuf::Message &notifProto);
     ~PbRpcChannel();
 
+    // TLS from the next establish(): connects encrypted (TLS 1.2 or later) and
+    // trusts the certificate of drone only if its SHA-256 fingerprint (see
+    // rpcCertificateFingerprint()) is 'pinnedFingerprint'. Without TLS it
+    // connects in clear text, as always.
+    void setTls(bool on, const QByteArray &pinnedFingerprint);
+
+    // The certificate of drone was not the pinned one in this attempt (until
+    // the next establish()): the disconnected() and error() that follow are
+    // that, and tlsCertificateUnknown() or tlsCertificateMismatch() comes
+    // after them
+    bool certificateRefused() const { return tlsReported_; }
+
     void establish();
     void establish(QString serverName, quint16 port);
     void tearDown();
 
+    // The name of the drone as it was given, also before the first connection
     const QString serverName() const
     {
-        return mpSocket->peerName();
+        return mServerHost;
     }
     quint16 serverPort() const { return mServerPort; }
+
+    // Why the socket failed last
+    QString errorString() const { return mpSocket->errorString(); }
 
     QAbstractSocket::SocketState state() const
         { return mpSocket->state(); }
@@ -181,11 +212,22 @@ signals:
     // connection is aborted right after this signal
     void callTimedOut(int methodId);
 
+    // With TLS, the certificate of drone is not the pinned one: no connection
+    // was made. Both are emitted from the event loop, never inside sslErrors(),
+    // and at most one of them for each establish().
+    //  - Unknown: nothing is pinned yet; 'fingerprint' is the one drone showed
+    //  - Mismatch: 'pinned' is not the one drone showed ('presented')
+    void tlsCertificateUnknown(const QByteArray &fingerprint);
+    void tlsCertificateMismatch(const QByteArray &pinned,
+                                const QByteArray &presented);
+
 private slots:
     void on_mpSocket_connected();
     void on_mpSocket_disconnected();
     void on_mpSocket_stateChanged(QAbstractSocket::SocketState socketState);
     void on_mpSocket_error(QAbstractSocket::SocketError socketError);
+    void on_mpSocket_sslErrors(const QList<QSslError> &errors);
+    void on_mpSocket_encrypted();
 
     void on_mpSocket_readyRead();
     void on_callTimer_timeout();

@@ -21,13 +21,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define _RPC_CONNECTION_H
 
 #include "rpcframe.h"
+#include "rpctls.h"
 #include "sharedprotobufmessage.h"
 
 #include <QAbstractSocket>
+#include <QSslConfiguration>
 
 // forward declarations
 class PbRpcController;
-class QTcpSocket;
+class QSslSocket;
+class QTimer;
 namespace google {
     namespace protobuf {
         class Service;
@@ -44,7 +47,12 @@ class RpcConnection : public QObject
     Q_OBJECT
 
 public:
-    RpcConnection(qintptr socketDescriptor, ::google::protobuf::Service *service);
+    // 'tlsMode': what to do with a client that starts a TLS handshake or does
+    // not (see rpctls.h); the handshake must end within 'tlsHandshakeMs'
+    RpcConnection(qintptr socketDescriptor, ::google::protobuf::Service *service,
+                  RpcTlsMode tlsMode = RpcTlsMode::Off,
+                  const QSslConfiguration &tlsConfig = QSslConfiguration(),
+                  int tlsHandshakeMs = kRpcTlsHandshakeTimeoutMs);
     virtual ~RpcConnection();
 
     static void connIdMsgHandler(QtMsgType type,
@@ -60,6 +68,13 @@ private:
     void replyError(quint16 method, quint32 callId, const QString &error,
                     bool disconnect);
     bool serveOneRequest();
+    // The first byte of the connection: TLS handshake, or clear text (false:
+    // wait for it)
+    bool decideTls();
+    void startTls();
+    void dropConnection();
+    // Replies that are not on the wire yet, also those already encrypted
+    qint64 unsentBytes() const;
 
 signals:
     void closed();
@@ -73,11 +88,23 @@ private slots:
     void on_clientSock_bytesWritten();
     void serveRequests();
     void on_clientSock_error(QAbstractSocket::SocketError socketError);
+    void on_clientSock_encrypted();
+    void on_handshakeTimer_timeout();
     void on_clientSock_disconnected();
 
 private:
     qintptr socketDescriptor;
-    QTcpSocket *clientSock;
+    QSslSocket *clientSock;
+
+    // TLS (rpctls.h): decided by the first byte
+    RpcTlsMode tlsMode_;
+    QSslConfiguration tlsConfig_;
+    int tlsHandshakeMs_;
+    bool tlsDecided_{false};        // the first byte has been looked at
+    bool tlsStarted_{false};        // the handshake has begun
+    bool tlsEncrypted_{false};      // ... and ended
+    bool tlsRequiredRefusal_{false};    // clear text where TLS is required
+    QTimer *handshakeTimer_{nullptr};
 
     ::google::protobuf::Service *service;
     ::google::protobuf::io::CopyingOutputStreamAdaptor *outStream;

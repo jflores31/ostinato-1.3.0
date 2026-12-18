@@ -71,6 +71,9 @@ The wire format and the `.proto` files of 1.3.0 must stay compatible (Plan Maest
      - `RpcServer/Tls` is `off`, `optional` or `required`; `off` by default.
      - `RpcServer/TlsCertificate` is the path of a PKCS#12 file that holds the certificate and its RSA private key (2048 bits or more), with no passphrase. The file is protected by its permissions, like `drone.ini` with its token.
      - A value other than the three, or a certificate that cannot be read while `Tls` is not `off`, makes drone fail to start with a message on stderr, as a bad token or address does.
+     - **Relative path:** a relative `TlsCertificate` is resolved against the folder of the settings file (`drone.ini`), not the working directory. With `Tls` other than `off` the setting is required.
+     - **Key check at start:** drone checks that the key is RSA of 2048 bits or more when it loads the file (`loadRpcTlsCertificate()`), so a weak or EC key stops the start instead of failing at the first handshake.
+     - **Fingerprint:** SHA-256 of the DER certificate, in upper case hexadecimal separated by `:`, as `openssl x509 -noout -fingerprint -sha256` prints it. drone prints it on stderr at start (`TLS <mode>: certificate SHA-256 fingerprint ...`), and the GUI shows the same text.
      - The plan proposed a PEM certificate and key (`RpcServer/TlsKey`), with an ECDSA P-256 key. Neither works on Windows: Qt's schannel backend loads no PEM key and no EC key, in PEM or in PKCS#12. PKCS#12 with RSA works with schannel and with OpenSSL. **[prototype]**
    - **Detection, by the first byte:**
      - `0x16` starts a TLS handshake record. Any RPC frame, v1 or v2, starts with `0x00`, the high byte of its type.
@@ -79,12 +82,14 @@ The wire format and the `.proto` files of 1.3.0 must stay compatible (Plan Maest
    - **`required`:** a client in clear gets a v1 ERROR frame, "TLS required by this drone", and the connection is closed. A 1.3.0 GUI shows that text.
    - **Protocol and handshake:**
      - TLS 1.2 or later (`QSsl::TlsV1_2OrLater`). Both backends negotiated TLS 1.3 with `TLS_AES_256_GCM_SHA384` **[prototype]**.
-     - A handshake that does not end within 10 s closes the connection.
+     - A handshake that does not end within 10 s closes the connection. Only the tests change that time (`RpcServer::setTlsHandshakeTimeout()`).
+     - **Write brake:** with TLS, the brake of decision 4 counts `bytesToWrite() + encryptedBytesToWrite()` and also restarts on `encryptedBytesWritten()`: `bytesToWrite()` of a `QSslSocket` only counts what is not encrypted yet. **[documented]** (Qt 6.12, `QSslSocket::encryptedBytesToWrite()`). The brake counts the second term only on an encrypted connection.
    - **GUI:**
      - **Turning TLS on:** "Use TLS" per endpoint, in the port group menu next to "Set token...". It is stored in the QSettings group `RpcTls` with the key `<host>:<port>`, as the tokens are in `RpcTokens` (`client/rpctokenstore.h:31-38`). Port groups live in session files (`client/portswindow.cpp:307-308`), and this setting belongs to this machine, as the token does: the session format does not change.
      - **Pinning:** the client pins the SHA-256 fingerprint of the certificate, in the group `RpcCertificates` with the key `<host>:<port>`.
      - **First use:** there is no pin yet. The client aborts the handshake and shows the fingerprint. If the user trusts it, the client stores it and connects again. It never asks inside `sslErrors()`.
      - **Matching pin:** the client ignores the errors of a self-signed certificate. The check is idempotent, because schannel emits `sslErrors()` twice per handshake **[prototype]**. The pin is checked again on `encrypted()`, so a certificate trusted by the system but different from the pin is refused too.
+     - **One queue for both dialogs:** a certificate to trust enters the same prompt queue as the token (`TokenPromptQueue`, unchanged), so the GUI never shows two dialogs at once. "Cancel" is the default button of the certificate dialog: Enter does not trust, and Cancel leaves the port group disconnected.
      - **Different pin:** an error that shows both fingerprints, with no connection. The client never falls back to clear text. "Forget certificate" in the port group menu removes the pin.
      - **"TLS required":** the error tells the user to turn on "Use TLS" for that port group.
      - **The local drone:** the GUI's own drone stays in clear on 127.0.0.1, with the automatic token of OST-021.
@@ -92,7 +97,7 @@ The wire format and the `.proto` files of 1.3.0 must stay compatible (Plan Maest
      - **Windows:** the distribution already has `bin/tls/qschannelbackend.dll` and `qcertonlybackend.dll` from windeployqt (`docs/next/DEPENDENCIES.md:15`). No OpenSSL DLL is needed or shipped.
      - **Linux:** Qt's OpenSSL backend loads the system's `libssl.so.3`.
      - OST-303b checks with `dist-test.ps1` that `bin/tls/` is in the distribution.
-   - **Test certificate:** `tests/tls/test-rsa.p12` is committed for the tests only, with no passphrase, and its `README.md` says so. It holds an RSA 2048 key, the CN `ostinato-test` and the SAN `localhost` and `127.0.0.1`, valid for 10 years. drone never uses it unless a test points `RpcServer/TlsCertificate` at it.
+   - **Test certificate:** `tests/tls/test-rsa.p12` is committed for the tests only, with no passphrase, and its `README.md` says so. It holds an RSA 2048 key, the CN `ostinato-test` and the SAN `localhost` and `127.0.0.1`, valid for 10 years. drone never uses it unless a test points `RpcServer/TlsCertificate` at it. Three files are committed in `tests/tls/`: `test-rsa.p12` (good), `test-rsa1024.p12` and `test-ec.p12` (the two that `loadRpcTlsCertificate()` must refuse), and a `README.md` with the commands that made them and the fingerprint of the first.
 8. **The system key store (ADR-0003, improvement 6) waits for Phase 4** (SEC-001, SEC-005). On Linux it needs libsecret, a new dependency. With TLS the token no longer travels in clear, which was the urgent part.
 9. **Challenge-response (ADR-0003, improvement 7) is rejected** while TLS covers confidentiality. It is reconsidered if TLS turns out to be little used.
 

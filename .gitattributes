@@ -14,6 +14,7 @@
 *.gz binary
 *.ossn binary
 *.ostm binary
+*.p12 binary
 
 # Compatibility fixtures: bytes written by 1.3.0 code, never touched by line endings
 tests/compat/** binary

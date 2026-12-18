@@ -35,8 +35,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QDateTime>
 #include <QHostAddress>
 #include <QMetaObject>
+#include <QSslSocket>
 #include <QString>
-#include <QTcpSocket>
+#include <QStringList>
+#include <QTimer>
 #include <QThreadStorage>
 #include <QtGlobal>
 #include <qendian.h>
@@ -60,8 +62,14 @@ static quint32 rpcFeaturesOf(const google::protobuf::Message &m)
 }
 
 RpcConnection::RpcConnection(qintptr socketDescriptor, 
-                             ::google::protobuf::Service *service)
+                             ::google::protobuf::Service *service,
+                             RpcTlsMode tlsMode,
+                             const QSslConfiguration &tlsConfig,
+                             int tlsHandshakeMs)
     : socketDescriptor(socketDescriptor),
+      tlsMode_(tlsMode),
+      tlsConfig_(tlsConfig),
+      tlsHandshakeMs_(tlsHandshakeMs),
       service(service)
 {
     outStream = NULL;
@@ -93,7 +101,7 @@ RpcConnection::~RpcConnection()
 void RpcConnection::start()
 {
     QString id = QString("[%1:%2] ");
-    clientSock = new QTcpSocket;
+    clientSock = new QSslSocket;
     if (!clientSock->setSocketDescriptor(socketDescriptor)) {
         qWarning("Unable to initialize TCP socket for incoming connection");
         // Close like any other connection so that the thread ends and the
@@ -127,6 +135,33 @@ void RpcConnection::start()
         this, SLOT(on_clientSock_disconnected()));
     connect(clientSock, &QAbstractSocket::errorOccurred,
         this, &RpcConnection::on_clientSock_error);
+
+    if (tlsMode_ != RpcTlsMode::Off) {
+        // Encrypted bytes that are not out yet are replies too
+        connect(clientSock, &QSslSocket::encryptedBytesWritten,
+            this, &RpcConnection::on_clientSock_bytesWritten);
+        connect(clientSock, &QSslSocket::encrypted,
+            this, &RpcConnection::on_clientSock_encrypted);
+        connect(clientSock, &QSslSocket::sslErrors, this,
+            [this](const QList<QSslError> &errors) {
+                // A client certificate is not asked for: any error is a
+                // failed handshake
+                QStringList texts;
+                for (const QSslError &e : errors)
+                    texts << e.errorString();
+                fprintf(stderr, "Client %s:%d TLS handshake failed: %s\n",
+                        qPrintable(clientSock->peerAddress().toString()),
+                        clientSock->peerPort(),
+                        qPrintable(texts.join("; ")));
+                fflush(stderr);
+                dropConnection();
+            });
+
+        handshakeTimer_ = new QTimer(this);
+        handshakeTimer_->setSingleShot(true);
+        connect(handshakeTimer_, &QTimer::timeout,
+            this, &RpcConnection::on_handshakeTimer_timeout);
+    }
 }
 
 int RpcConnection::writeHeader(char* header, quint16 type, quint16 method,
@@ -329,6 +364,90 @@ void RpcConnection::on_clientSock_disconnected()
 void RpcConnection::on_clientSock_error(QAbstractSocket::SocketError socketError)
 {
     qDebug("%s (%d)", qPrintable(clientSock->errorString()), socketError);
+
+    // A handshake that fails: said on stderr, and the connection closes
+    if (tlsStarted_ && !tlsEncrypted_) {
+        fprintf(stderr, "Client %s:%d TLS handshake failed: %s\n",
+                qPrintable(clientSock->peerAddress().toString()),
+                clientSock->peerPort(), qPrintable(clientSock->errorString()));
+        fflush(stderr);
+        dropConnection();
+    }
+}
+
+void RpcConnection::on_clientSock_encrypted()
+{
+    tlsEncrypted_ = true;
+    handshakeTimer_->stop();
+    qDebug("TLS connection with %s: %d, protocol %d",
+            qPrintable(clientSock->peerAddress().toString()),
+            clientSock->peerPort(), int(clientSock->sessionProtocol()));
+}
+
+void RpcConnection::on_handshakeTimer_timeout()
+{
+    if (tlsEncrypted_)
+        return;
+
+    fprintf(stderr, "Client %s:%d TLS handshake did not end in %d ms: closing "
+            "the connection\n", qPrintable(clientSock->peerAddress().toString()),
+            clientSock->peerPort(), tlsHandshakeMs_);
+    fflush(stderr);
+    dropConnection();
+}
+
+// Closes now, without waiting for the client: on_clientSock_disconnected() ends
+// the connection. A socket that is already down ends it here.
+void RpcConnection::dropConnection()
+{
+    if (handshakeTimer_)
+        handshakeTimer_->stop();
+
+    if (clientSock->state() != QAbstractSocket::UnconnectedState)
+        clientSock->abort();
+}
+
+// The replies that are not on the wire. A socket that encrypts has them in two
+// places: bytesToWrite() counts what is not encrypted yet, and
+// encryptedBytesToWrite() what is, in the buffer of the socket underneath.
+qint64 RpcConnection::unsentBytes() const
+{
+    qint64 n = clientSock->bytesToWrite();
+    if (clientSock->isEncrypted())
+        n += clientSock->encryptedBytesToWrite();
+    return n;
+}
+
+// The first byte of the connection says what it is: 0x16 starts a TLS
+// handshake, and a frame of the RPC starts with 0x00 (the high byte of its
+// type). Returns false to wait for that byte, or when the handshake has
+// started (the requests come encrypted, later).
+bool RpcConnection::decideTls()
+{
+    if (tlsMode_ == RpcTlsMode::Off || tlsDecided_)
+        return true;
+
+    char first;
+    if (clientSock->peek(&first, 1) != 1)
+        return false;
+    tlsDecided_ = true;
+
+    if (static_cast<unsigned char>(first) == 0x16) {
+        startTls();
+        return false;
+    }
+
+    // Clear text: serveOneRequest() refuses it where TLS is required
+    tlsRequiredRefusal_ = tlsMode_ == RpcTlsMode::Required;
+    return true;
+}
+
+void RpcConnection::startTls()
+{
+    tlsStarted_ = true;
+    handshakeTimer_->start(tlsHandshakeMs_);
+    clientSock->setSslConfiguration(tlsConfig_);
+    clientSock->startServerEncryption();
 }
 
 void RpcConnection::on_clientSock_dataAvail()
@@ -361,7 +480,8 @@ void RpcConnection::serveRequests()
 
     serving_ = true;
     while (clientSock->state() == QAbstractSocket::ConnectedState
-            && clientSock->bytesToWrite() <= kMaxUnsentReplyBytes
+            && decideTls()
+            && unsentBytes() <= kMaxUnsentReplyBytes
             && (framing_ == RpcFraming::V1 || !isPending)
             && serveOneRequest())
         ;
@@ -392,6 +512,20 @@ bool RpcConnection::serveOneRequest()
     const RpcHeader hdr = readRpcHeader(msg, framing_);
     const quint16 method = hdr.method;
     const quint32 len = hdr.length;
+
+    // Clear text where TLS is required: the request, as far as its header
+    // says, gets the error, and the connection closes
+    if (tlsRequiredRefusal_) {
+        // The version check prints why it refused (sendRpcReply())
+        if (method != 15) {
+            fprintf(stderr, "Client %s:%d refused: %s\n",
+                    qPrintable(clientSock->peerAddress().toString()),
+                    clientSock->peerPort(), kRpcTlsRequiredError);
+            fflush(stderr);
+        }
+        replyError(method, hdr.callId, kRpcTlsRequiredError, true);
+        return false;
+    }
 
     // The length comes from an unauthenticated peer: reject a msg that is too
     // large now, without waiting for (and buffering) its body. The body has

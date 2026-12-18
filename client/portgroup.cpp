@@ -22,8 +22,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "framecutwarning.h"
 #include "jumpurl.h"
 #include "log.h"
+#include "rpctlsstore.h"
 #include "rpctokenstore.h"
 #include "settings.h"
+
+#include "rpctls.h"
 
 #include "emulproto.pb.h"
 #include "fileformat.pb.h"
@@ -97,6 +100,10 @@ PortGroup::PortGroup(QString serverName, quint16 port)
     rpcChannel->setCallTimeout(callTimeout);
     connect(rpcChannel, &PbRpcChannel::callTimedOut,
         this, &PortGroup::on_rpcChannel_callTimedOut);
+    connect(rpcChannel, &PbRpcChannel::tlsCertificateUnknown,
+        this, &PortGroup::on_rpcChannel_tlsCertificateUnknown);
+    connect(rpcChannel, &PbRpcChannel::tlsCertificateMismatch,
+        this, &PortGroup::on_rpcChannel_tlsCertificateMismatch);
 
     // FIXME(LOW):Can't for my life figure out why this ain't working!
     //QMetaObject::connectSlotsByName(this);
@@ -142,6 +149,47 @@ void PortGroup::setConfigAtConnect(const OstProto::PortGroupContent *config)
     if (!atConnectConfig_)
         atConnectConfig_ = new OstProto::PortGroupContent;
     atConnectConfig_->CopyFrom(*config);
+}
+
+void PortGroup::connectToHost()
+{
+    applyTlsSettings(rpcChannel->serverName(), rpcChannel->serverPort());
+    reconnect = true;
+    compat = kUnknown;
+    rpcChannel->establish();
+}
+
+void PortGroup::connectToHost(QString serverName, quint16 port)
+{
+    applyTlsSettings(serverName, port);
+    reconnect = true;
+    compat = kUnknown;
+    rpcChannel->establish(serverName, port);
+}
+
+// TLS is decided at each connection, from the settings: what the user changed
+// since the last one counts, and a pinned certificate is the one of this drone
+void PortGroup::applyTlsSettings(const QString &host, quint16 port)
+{
+    const bool on = appSettings && storedUseRpcTls(*appSettings, host, port);
+
+    tlsRequested_ = on;
+    tlsEstablished_ = false;
+    pendingCertificate_.clear();
+    rpcChannel->setTls(on, on ? pinnedRpcCertificate(*appSettings, host, port)
+                              : QByteArray());
+}
+
+bool PortGroup::useTls() const
+{
+    return appSettings
+           && storedUseRpcTls(*appSettings, serverName(), serverPort());
+}
+
+void PortGroup::setUseTls(bool on)
+{
+    if (appSettings)
+        storeUseRpcTls(*appSettings, serverName(), serverPort(), on);
 }
 
 int PortGroup::numReservedPorts() const
@@ -191,6 +239,9 @@ void PortGroup::on_rpcChannel_stateChanged(QAbstractSocket::SocketState state)
 
 void PortGroup::on_rpcChannel_connected()
 {
+    // With TLS this comes after the handshake: the token is sent encrypted
+    tlsEstablished_ = true;
+
     OstProto::VersionInfo *verInfo = new OstProto::VersionInfo;
     OstProto::VersionCompatibility *verCompat = 
             new OstProto::VersionCompatibility;
@@ -229,6 +280,17 @@ void PortGroup::processVersionCompatibility(PbRpcController *controller)
     Q_ASSERT(verCompat != NULL);
 
     qDebug("got version result ...");
+
+    if (controller->Failed()
+            && controller->ErrorString() == kRpcTlsRequiredError)
+    {
+        // drone answered in clear text and closes the connection
+        logError(id(), "Drone requires TLS: turn on Use TLS for this port "
+                       "group");
+        reconnect = false;
+        reconnectTimer->stop();
+        goto _error_exit;
+    }
 
     if (controller->Failed())
     {
@@ -320,6 +382,11 @@ void PortGroup::on_rpcChannel_disconnected()
     // loop, and return at once (ConnectionLost()): they find nothing of this
     viewCapturePending_.clear();
 
+    // A refused certificate: the user decides (the signal of the channel about
+    // it comes later), no reconnection meanwhile
+    if (rpcChannel->certificateRefused())
+        reconnect = false;
+
     if (reconnect)
     {
         qDebug("starting reconnect timer for %d ms ...", reconnectAfter);
@@ -357,11 +424,49 @@ void PortGroup::on_rpcChannel_callTimedOut(int methodId)
                         .arg(double(rpcChannel->callTimeout()) / 1000.0));
 }
 
+void PortGroup::on_rpcChannel_tlsCertificateUnknown(
+        const QByteArray &fingerprint)
+{
+    // The channel has aborted the connection: no reconnection until the user
+    // decides (PortsWindow asks, and connects again if the answer is yes)
+    logWarn(id(), QString("The drone's certificate is not trusted yet: "
+                          "SHA-256 fingerprint %1").arg(
+                              QString::fromLatin1(fingerprint)));
+    reconnect = false;
+    reconnectTimer->stop();
+    pendingCertificate_ = fingerprint;
+    emit certificateTrustRequired(mPortGroupId);
+}
+
+void PortGroup::on_rpcChannel_tlsCertificateMismatch(
+        const QByteArray &pinned, const QByteArray &presented)
+{
+    logError(id(), QString("The drone's certificate does not match the one "
+                           "trusted for this port group: trusted %1, "
+                           "presented %2. If it changed on purpose, use "
+                           "Forget Certificate")
+                        .arg(QString::fromLatin1(pinned),
+                             QString::fromLatin1(presented)));
+    reconnect = false;
+    reconnectTimer->stop();
+}
+
 void PortGroup::on_rpcChannel_error(QAbstractSocket::SocketError socketError)
 {
     qDebug("%s: error %d %s:%u", __FUNCTION__, socketError,
             qPrintable(rpcChannel->serverName()), rpcChannel->serverPort());
     emit portGroupDataChanged(mPortGroupId);
+
+    // The handshake did not end: never goes on in clear text (the channel
+    // retries with TLS, as long as the port group reconnects). Not when there
+    // was no TCP connection (drone not running), nor for a refused
+    // certificate, which the port group reports by itself.
+    if (tlsRequested_ && !tlsEstablished_ && !rpcChannel->certificateRefused()
+            && (socketError == QAbstractSocket::SslHandshakeFailedError
+                || socketError == QAbstractSocket::RemoteHostClosedError))
+        logError(id(), QString("TLS connection to drone failed: %1. Is TLS on "
+                               "in its drone.ini?")
+                            .arg(rpcChannel->errorString()));
 
     switch(socketError)
     {

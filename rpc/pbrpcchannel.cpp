@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "pbrpcchannel.h"
 #include "rpcmsglimit.h"
+#include "rpctls.h"
 #include "rpctoken.h"
 
 #include <QMetaObject>
@@ -57,7 +58,7 @@ PbRpcChannel::PbRpcChannel(QString serverName, quint16 port,
 {
     mServerHost = serverName;
     mServerPort = port;
-    mpSocket = new QTcpSocket(this);
+    mpSocket = new QSslSocket(this);
 
     clock_.start();
 
@@ -72,6 +73,10 @@ PbRpcChannel::PbRpcChannel(QString serverName, quint16 port,
         this, SLOT(on_mpSocket_stateChanged(QAbstractSocket::SocketState)));
     connect(mpSocket, &QAbstractSocket::errorOccurred,
         this, &PbRpcChannel::on_mpSocket_error);
+    connect(mpSocket, &QSslSocket::sslErrors,
+        this, &PbRpcChannel::on_mpSocket_sslErrors);
+    connect(mpSocket, &QSslSocket::encrypted,
+        this, &PbRpcChannel::on_mpSocket_encrypted);
 
     connect(mpSocket, SIGNAL(readyRead()),
         this, SLOT(on_mpSocket_readyRead()));
@@ -207,11 +212,33 @@ void PbRpcChannel::abortBadData()
     resetConnectionState();
 }
 
+void PbRpcChannel::setTls(bool on, const QByteArray &pinnedFingerprint)
+{
+    tls_ = on;
+    pinnedFingerprint_ = pinnedFingerprint;
+}
+
 void PbRpcChannel::establish()
 {
     qDebug("In %s", __FUNCTION__);
 
-    mpSocket->connectToHost(mServerHost, mServerPort);
+    // An attempt in course goes on as it started (Qt ignores a new one)
+    if (mpSocket->state() != QAbstractSocket::UnconnectedState)
+        return;
+
+    tlsActive_ = tls_;
+    tlsReported_ = false;
+    tlsVerified_ = false;
+
+    if (!tlsActive_) {
+        mpSocket->connectToHost(mServerHost, mServerPort);
+        return;
+    }
+
+    QSslConfiguration config = QSslConfiguration::defaultConfiguration();
+    config.setProtocol(QSsl::TlsV1_2OrLater);
+    mpSocket->setSslConfiguration(config);
+    mpSocket->connectToHostEncrypted(mServerHost, mServerPort);
 }
 
 void PbRpcChannel::establish(QString serverName, quint16 port)
@@ -295,8 +322,10 @@ void PbRpcChannel::CallMethod(
     PbRpcController *ctl = static_cast<PbRpcController*>(controller);
 
     // Nothing can be sent (and no reply will ever come) without a connection;
-    // leaving the call pending would block the channel for good
-    if (mpSocket->state() != QAbstractSocket::ConnectedState)
+    // leaving the call pending would block the channel for good. With TLS
+    // the connection is there once the certificate is the pinned one.
+    if (mpSocket->state() != QAbstractSocket::ConnectedState
+            || (tlsActive_ && !tlsVerified_))
     {
         qWarning("RpcChannel: method %s called while not connected",
                 std::string(method->name()).c_str());
@@ -794,7 +823,65 @@ void PbRpcChannel::on_mpSocket_stateChanged(
 void PbRpcChannel::on_mpSocket_connected()
 {
     qDebug("In %s", __FUNCTION__);
+
+    // With TLS this is only the TCP connection: nothing is sent before the
+    // handshake has ended and the certificate is the pinned one
+    // (on_mpSocket_encrypted())
+    if (tlsActive_)
+        return;
+
     emit connected();
+}
+
+// Is this the certificate pinned for drone? If it is not, the connection is
+// aborted and the user is told (once, later, from the event loop): nothing is
+// pinned yet (first use), or what is pinned is another certificate.
+bool PbRpcChannel::peerIsPinned(const QSslCertificate &certificate)
+{
+    const QByteArray presented = rpcCertificateFingerprint(certificate);
+    if (!presented.isEmpty() && presented == pinnedFingerprint_)
+        return true;
+
+    if (!tlsReported_) {
+        tlsReported_ = true;
+        const QByteArray pinned = pinnedFingerprint_;
+        if (pinned.isEmpty())
+            QMetaObject::invokeMethod(this, [this, presented]() {
+                emit tlsCertificateUnknown(presented);
+            }, Qt::QueuedConnection);
+        else
+            QMetaObject::invokeMethod(this, [this, pinned, presented]() {
+                emit tlsCertificateMismatch(pinned, presented);
+            }, Qt::QueuedConnection);
+    }
+
+    mpSocket->abort();
+    return false;
+}
+
+// The certificate of drone is self signed: it is accepted if it is the pinned
+// one, and only then. The check does not change if a backend emits this twice
+// in a handshake (schannel does).
+void PbRpcChannel::on_mpSocket_sslErrors(const QList<QSslError> &errors)
+{
+    QSslCertificate certificate = mpSocket->peerCertificate();
+    if (certificate.isNull() && !errors.isEmpty())
+        certificate = errors.first().certificate();
+
+    if (peerIsPinned(certificate))
+        mpSocket->ignoreSslErrors(errors);
+}
+
+// The handshake ended: the certificate is checked again, so that one that the
+// system trusts but is not the pinned one is refused too
+void PbRpcChannel::on_mpSocket_encrypted()
+{
+    qDebug("In %s", __FUNCTION__);
+
+    if (tlsActive_ && peerIsPinned(mpSocket->peerCertificate())) {
+        tlsVerified_ = true;
+        emit connected();
+    }
 }
 
 void PbRpcChannel::on_mpSocket_disconnected()

@@ -23,9 +23,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "params.h"
 #include "rpclisten.h"
 #include "rpcserver.h"
+#include "rpctls.h"
 #include "rpctoken.h"
 #include "settings.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QMetaType>
 
 #include <cstdio>
@@ -106,6 +109,44 @@ bool Drone::init(const QString &environmentToken)
         else
             fprintf(stderr, "Clients must send the token given in %s\n",
                     kRpcTokenEnvVar);
+        fflush(stderr);
+    }
+
+    RpcTlsMode tlsMode;
+    if (!rpcTlsModeFromSetting(appSettings->value(kRpcServerTls), &tlsMode,
+                               &problem)) {
+        fprintf(stderr, "RpcServer/Tls %s\n", qPrintable(problem));
+        fflush(stderr);
+        return false;
+    }
+    if (tlsMode != RpcTlsMode::Off) {
+        const QString certFile =
+            appSettings->value(kRpcServerTlsCertificate).toString();
+        if (certFile.isEmpty()) {
+            fprintf(stderr, "RpcServer/TlsCertificate is not set: "
+                    "RpcServer/Tls needs a PKCS#12 file with the certificate "
+                    "and its RSA key\n");
+            fflush(stderr);
+            return false;
+        }
+
+        // A relative path is relative to the folder of the settings file
+        const QString path = QDir(QFileInfo(appSettings->fileName())
+                                      .absolutePath()).absoluteFilePath(certFile);
+        QSslConfiguration tlsConfig = QSslConfiguration::defaultConfiguration();
+        if (!loadRpcTlsCertificate(path, &tlsConfig, &problem)) {
+            fprintf(stderr, "RpcServer/TlsCertificate %s: %s\n",
+                    qPrintable(QDir::toNativeSeparators(path)),
+                    qPrintable(problem));
+            fflush(stderr);
+            return false;
+        }
+
+        rpcServer->setTls(tlsMode, tlsConfig);
+        fprintf(stderr, "TLS %s: certificate SHA-256 fingerprint %s\n",
+                tlsMode == RpcTlsMode::Required ? "required" : "optional",
+                rpcCertificateFingerprint(tlsConfig.localCertificate())
+                    .constData());
         fflush(stderr);
     }
 

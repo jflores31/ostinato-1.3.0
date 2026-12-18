@@ -17,8 +17,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 // Unit tests for the token prompts of the GUI: the queue that asks for one
 // token at a time (client/tokenpromptqueue.h), the dialog (client/tokendialog.h)
-// and the token store in the settings (client/rpctokenstore.h).
+// and the token store in the settings (client/rpctokenstore.h); and the
+// certificate of a drone the user is asked to trust (client/certtrustdialog.h)
+// and the TLS store in the settings (client/rpctlsstore.h).
 
+#include "certtrustdialog.h"
+#include "rpctlsstore.h"
 #include "rpctokenstore.h"
 #include "tokendialog.h"
 #include "tokenpromptqueue.h"
@@ -26,6 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialogButtonBox>
+#include <QFontDatabase>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -289,6 +294,145 @@ private slots:
 
         edit->clear();
         QVERIFY(!ok->isEnabled());
+    }
+
+    // The user compares the fingerprint with the one drone prints: it can be
+    // selected and copied, and Enter does not trust it
+    void certTrustDialogShowsFingerprint()
+    {
+        const QByteArray fingerprint(
+            "B0:78:45:ED:6C:B4:70:E9:EE:31:52:65:DE:B6:F1:3D:89:00:CF:C3:7E:3F:"
+            "14:AA:93:84:6A:65:95:72:27:CD");
+        CertTrustDialog dlg("192.0.2.10:7878", fingerprint);
+        QCOMPARE(dlg.windowTitle(), QString("Trust Drone Certificate"));
+
+        bool foundInfo = false;
+        for (auto *label : dlg.findChildren<QLabel*>()) {
+            if (label->text().contains("192.0.2.10:7878")
+                    && label->text().contains("has not trusted yet"))
+                foundInfo = true;
+        }
+        QVERIFY(foundInfo);
+
+        auto *label = dlg.findChild<QLabel*>("fingerprintLabel");
+        QVERIFY(label != nullptr);
+        QCOMPARE(label->text(), QString::fromLatin1(fingerprint));
+        QVERIFY(label->textInteractionFlags() & Qt::TextSelectableByMouse);
+        QVERIFY(label->textInteractionFlags() & Qt::TextSelectableByKeyboard);
+        QVERIFY(label->font().fixedPitch());
+
+        auto *buttons = dlg.findChild<QDialogButtonBox*>();
+        QVERIFY(buttons != nullptr);
+        QPushButton *trust = nullptr;
+        QPushButton *defaultButton = nullptr;
+        for (auto *button : buttons->findChildren<QPushButton*>()) {
+            if (button->text() == "Trust and Connect")
+                trust = button;
+            if (button->isDefault())
+                defaultButton = button;
+        }
+        QVERIFY(trust != nullptr);
+        QCOMPARE(buttons->buttonRole(trust), QDialogButtonBox::AcceptRole);
+        QVERIFY(defaultButton != nullptr);
+        QCOMPARE(buttons->buttonRole(defaultButton),
+                 QDialogButtonBox::RejectRole);
+
+        trust->click();
+        QCOMPARE(dlg.result(), int(QDialog::Accepted));
+
+        CertTrustDialog cancelled("192.0.2.10:7878", fingerprint);
+        auto *cancel = cancelled.findChild<QDialogButtonBox*>()->button(
+                           QDialogButtonBox::Cancel);
+        QVERIFY(cancel != nullptr);
+        cancel->click();
+        QCOMPARE(cancelled.result(), int(QDialog::Rejected));
+    }
+
+    // No key trusts by accident: the focus starts on Cancel (Space presses the
+    // button with the focus, Enter the default one). Otherwise the focus goes
+    // to the first button of the tab chain ("Trust and Connect" on Windows),
+    // which the offscreen platform does not show: the dialog chooses it itself
+    // when shown, before the window is activated
+    void certTrustDialogFocusStartsOnCancel()
+    {
+        CertTrustDialog dlg("192.0.2.10:7878", QByteArray("B0:78"));
+        QWidget *cancel = dlg.findChild<QDialogButtonBox*>()->button(
+                              QDialogButtonBox::Cancel);
+        dlg.show();
+        QCOMPARE(dlg.focusWidget(), cancel);
+    }
+
+    // A theme sets the family of every widget ("*"): the fingerprint stays in
+    // the fixed font
+    void certTrustDialogKeepsFixedFontUnderTheme()
+    {
+        const QString fixedFamily =
+            QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+        const QString other = fixedFamily == "Arial" ? "Verdana" : "Arial";
+        qApp->setStyleSheet(QString("* { font-family: \"%1\"; }").arg(other));
+        CertTrustDialog dlg("192.0.2.10:7878", QByteArray("B0:78"));
+        auto *label = dlg.findChild<QLabel*>("fingerprintLabel");
+        QVERIFY(label != nullptr);
+        label->ensurePolished();
+        const QString family = label->font().family();
+        qApp->setStyleSheet(QString());
+        QCOMPARE(family, fixedFamily);
+    }
+
+    void tlsStoreRoundTrip()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString ini = dir.filePath("tls.ini");
+        const QByteArray fingerprint("B0:78:45:ED:6C:B4:70:E9:EE:31:52:65:DE:B6:"
+                                     "F1:3D:89:00:CF:C3:7E:3F:14:AA:93:84:6A:"
+                                     "65:95:72:27:CD");
+        const QByteArray token("0123456789abcdef");
+
+        QSettings s(ini, QSettings::IniFormat);
+        QVERIFY(!storedUseRpcTls(s, "127.0.0.1", 7878));
+        QCOMPARE(pinnedRpcCertificate(s, "127.0.0.1", 7878), QByteArray());
+        QCOMPARE(rpcTlsSettingsKey("127.0.0.1", 7878),
+                 QString("RpcTls/127.0.0.1:7878"));
+        QCOMPARE(rpcCertificateSettingsKey("127.0.0.1", 7878),
+                 QString("RpcCertificates/127.0.0.1:7878"));
+        // A zone id holds "%3": the port must not replace it
+        QCOMPARE(rpcTlsSettingsKey("fe80::1%3", 7878),
+                 QString("RpcTls/fe80::1%3:7878"));
+
+        storeUseRpcTls(s, "127.0.0.1", 7878, true);
+        QVERIFY(s.contains("RpcTls/127.0.0.1:7878"));
+        QVERIFY(storedUseRpcTls(s, "127.0.0.1", 7878));
+        QVERIFY(!storedUseRpcTls(s, "127.0.0.1", 7879));
+        QVERIFY(!storedUseRpcTls(s, "localhost", 7878));
+
+        pinRpcCertificate(s, "127.0.0.1", 7878, fingerprint);
+        QVERIFY(s.contains("RpcCertificates/127.0.0.1:7878"));
+        QCOMPARE(pinnedRpcCertificate(s, "127.0.0.1", 7878), fingerprint);
+        QCOMPARE(pinnedRpcCertificate(s, "127.0.0.1", 7879), QByteArray());
+
+        // What QSettings writes, for the README
+        s.sync();
+        QFile f(ini);
+        QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString text = QString::fromUtf8(f.readAll());
+        f.close();
+        qInfo().noquote() << "INI written by QSettings:\n" << text;
+        QVERIFY(text.contains("[RpcTls]"));
+        QVERIFY(text.contains("[RpcCertificates]"));
+
+        // Forgetting the certificate leaves the token and the TLS setting
+        storeRpcToken(s, "127.0.0.1", 7878, token);
+        forgetRpcCertificate(s, "127.0.0.1", 7878);
+        QVERIFY(!s.contains("RpcCertificates/127.0.0.1:7878"));
+        QCOMPARE(pinnedRpcCertificate(s, "127.0.0.1", 7878), QByteArray());
+        QCOMPARE(storedRpcToken(s, "127.0.0.1", 7878), token);
+        QVERIFY(storedUseRpcTls(s, "127.0.0.1", 7878));
+
+        // Turning TLS off removes the key
+        storeUseRpcTls(s, "127.0.0.1", 7878, false);
+        QVERIFY(!s.contains("RpcTls/127.0.0.1:7878"));
+        QVERIFY(!storedUseRpcTls(s, "127.0.0.1", 7878));
     }
 };
 
