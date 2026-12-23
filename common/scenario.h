@@ -66,6 +66,9 @@ bool parseAgentAddress(const QString &text, QString *host, quint16 *port);
 // interface of an IPv6 link-local address: it has case); empty if bad
 QString normalizedAgent(const QString &text);
 
+// The average frame length of the stream, FCS included
+double averageFrameLen(const OstProto::StreamCore &);
+
 // All the checks of the document; nullopt with at least one issue
 std::optional<Scenario> scenarioFromJson(const QByteArray &json,
                                          QList<ValidationIssue> *issues);

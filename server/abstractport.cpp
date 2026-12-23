@@ -529,11 +529,9 @@ int AbstractPort::updatePacketListInterleaved()
 {
     FrameValueAttrib packetListAttrib;
     int numStreams = 0;
-    quint64 minGap = ULLONG_MAX;
-    quint64 duration = quint64(1e3); // 1000ns (1us)
 
     QList<int> streamId;
-    QList<InterleavedStream> sched;
+    QList<InterleavedRate> rates;
     QList<bool> isVariable;
     QList<bool> hasTtag;
     QList<QByteArray> pktBuf;
@@ -559,99 +557,29 @@ int AbstractPort::updatePacketListInterleaved()
     // First sort the streams by ordinalValue
     std::sort(streamList_.begin(), streamList_.end(), StreamBase::StreamLessThan);
 
-    // FIXME: we are calculating n[bp][12], i[bp]g[12] for a duration of 1sec;
-    // this was fine when the actual packet list duration was also 1sec. But
-    // in the current code (post Turbo changes), the latter can be different!
     for (int i = 0; i < streamList_.size(); i++)
     {
         if (!streamList_[i]->isEnabled())
             continue;
 
-        streamId.append(i);
-
-        double numBursts = 0;
-        double numPackets = 0;
-
-        quint64 _burstSize = 0;
-        double ibg = 0;
-        quint64 _ibg1 = 0, _ibg2 = 0;
-        quint64 _nb1 = 0;
-        double ipg = 0;
-        quint64 _ipg1 = 0, _ipg2 = 0;
-        quint64 _np1 = 0;
-
-
+        InterleavedRate rate;
         switch (streamList_[i]->sendUnit())
         {
         case StreamBase::e_su_bursts:
-            numBursts = streamList_[i]->burstRate();
-            _burstSize = streamList_[i]->burstSize();
-            if (streamList_[i]->burstRate() > 0)
-            {
-                ibg = 1e9/double(streamList_[i]->burstRate());
-                _ibg1 = quint64(ceil(ibg));
-                _ibg2 = quint64(floor(ibg));
-                _nb1 = quint64((ibg - double(_ibg2)) * double(numBursts));
-            }
+            rate.bursts = true;
+            rate.rate = streamList_[i]->burstRate();
+            rate.burstSize = streamList_[i]->burstSize();
             break;
         case StreamBase::e_su_packets:
-            numPackets = streamList_[i]->packetRate();
-            _burstSize = 1;
-            if (streamList_[i]->packetRate() > 0)
-            {
-                ipg = 1e9/double(streamList_[i]->packetRate());
-                _ipg1 = llrint(ceil(ipg));
-                _ipg2 = quint64(floor(ipg));
-                _np1 = quint64((ipg - double(_ipg2)) * double(numPackets));
-            }
+            rate.rate = streamList_[i]->packetRate();
             break;
         default:
             qWarning("Unhandled stream control unit %d",
                 streamList_[i]->sendUnit());
             continue;
         }
-        qDebug("numBursts = %g, numPackets = %g\n", numBursts, numPackets);
-
-        qDebug("ibg  = %g", ibg);
-        qDebug("ibg1 = %llu", _ibg1);
-        qDebug("nb1  = %llu", _nb1);
-        qDebug("ibg2 = %llu\n", _ibg2);
-
-        qDebug("ipg  = %g", ipg);
-        qDebug("ipg1 = %llu", _ipg1);
-        qDebug("np1  = %llu", _np1);
-        qDebug("ipg2 = %llu\n", _ipg2);
-
-
-        if (_ibg2 && (_ibg2 < minGap))
-            minGap = _ibg2;
-
-        if (_ibg1 && (_ibg1 > duration))
-            duration = _ibg1;
-
-        if (_ipg2 && (_ipg2 < minGap))
-            minGap = _ipg2;
-
-        if (_np1)
-        {
-            if (_ipg1 && (_ipg1 > duration))
-                duration = _ipg1;
-        }
-        else
-        {
-            if (_ipg2 && (_ipg2 > duration))
-                duration = _ipg2;
-        }
-
-        InterleavedStream st;
-        st.burstSize = _burstSize;
-        st.ipg1 = _ipg1;
-        st.ipg2 = _ipg2;
-        st.np1 = _np1;
-        st.ibg1 = _ibg1;
-        st.ibg2 = _ibg2;
-        st.nb1 = _nb1;
-        sched.append(st);
+        rates.append(rate);
+        streamId.append(i);
 
         if (streamList_[i]->isFrameVariable())
         {
@@ -676,23 +604,13 @@ int AbstractPort::updatePacketListInterleaved()
         numStreams++;
     } // for i
 
-    // handle burst/packet rate = 0
-    // i.e. send all streams "simultaneously" as fast as possible
-    // as a result all streams will be at the same rate e.g. for 2 streams,
-    // it would 50% each; for 3 streams - all at 33.3% and so on
-    // FIXME: Should we calc minGap based on max line rate and avg pkt size?
-    if (minGap == ULLONG_MAX) {
-        minGap = 1;
-        duration = 1;
-    }
+    const InterleavedPlan plan = interleavedPlan(rates);
+    const QList<InterleavedStream> &sched = plan.streams;
+    const quint64 minGap = plan.minGap;
+    const quint64 duration = plan.durationNs;
 
     qDebug("minGap   = %llu", minGap);
     qDebug("duration = %llu", duration);
-
-    if (duration < minGap*100) {
-        duration = minGap*100;
-        qDebug("increase duration to %llu for better accuracy", duration);
-    }
 
     const quint64 durSec = duration/ulong(1e9);
     const quint64 durNsec = duration % ulong(1e9);

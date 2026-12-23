@@ -217,6 +217,11 @@ ost_add_test(tst_packetlistcount
     INCLUDES ${PROJECT_SOURCE_DIR}/server
     LIBS Qt6::Core)
 
+# What the interleaved schedule gives each stream (server/schedulereport.h)
+ost_add_test(tst_schedulereport
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+
 # Memory limit of the packet list of a port: sequence buffer, reservations, PacketList/MaxMemory (server/packetlistmemory.h)
 ost_add_test(tst_packetlistmemory
     SOURCES ${PROJECT_SOURCE_DIR}/server/packetlistmemory.cpp

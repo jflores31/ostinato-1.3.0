@@ -211,4 +211,85 @@ bool forEachInterleavedPacket(const QList<InterleavedStream> &streams,
     return true;
 }
 
+// The rate of a stream: packets per second, or bursts of burstSize packets
+struct InterleavedRate {
+    bool bursts = false;
+    double rate = 0;
+    quint64 burstSize = 1;
+};
+
+// What the port builds for them and then repeats: a turn of durationNs
+struct InterleavedPlan {
+    QList<InterleavedStream> streams;
+    quint64 minGap = 1;
+    quint64 durationNs = 100;
+};
+
+// A rate that is not finite and over 0 counts as 0: top speed
+inline double interleavedUsableRate(double rate)
+{
+    return std::isfinite(rate) && rate > 0 ? rate : 0;
+}
+
+// The gaps of each stream, the step (the shortest gap) and the turn: the
+// longest gap, at least 1000 ns and at least 100 steps
+// FIXME: the gaps add up over a duration of 1 sec (np1, nb1); this was fine
+// when the actual packet list duration was also 1sec. But in the current code
+// (post Turbo changes), the latter can be different!
+inline InterleavedPlan interleavedPlan(const QList<InterleavedRate> &rates)
+{
+    constexpr quint64 kNoGap = ~quint64(0);
+    constexpr double kMaxGapNs = 1e18; // so that it fits in 64 bits
+    InterleavedPlan plan;
+    quint64 minGap = kNoGap;
+    quint64 duration = 1000; // ns
+
+    for (const InterleavedRate &r : rates) {
+        const double rate = interleavedUsableRate(r.rate);
+        // Gaps between packets, or bursts: the first 'n1' of them are 'gap1'
+        quint64 gap1 = 0, gap2 = 0, n1 = 0;
+        if (rate > 0) {
+            const double gap = qMin(1e9 / rate, kMaxGapNs);
+            gap1 = quint64(std::ceil(gap));
+            gap2 = quint64(std::floor(gap));
+            n1 = quint64((gap - double(gap2)) * rate);
+        }
+
+        if (gap2 && gap2 < minGap)
+            minGap = gap2;
+        duration = qMax(duration, r.bursts || n1 ? gap1 : gap2);
+
+        InterleavedStream st;
+        if (r.bursts) {
+            st.burstSize = r.burstSize;
+            st.ibg1 = gap1;
+            st.ibg2 = gap2;
+            st.nb1 = n1;
+        } else {
+            st.ipg1 = gap1;
+            st.ipg2 = gap2;
+            st.np1 = n1;
+        }
+        plan.streams.append(st);
+    }
+
+    // handle burst/packet rate = 0
+    // i.e. send all streams "simultaneously" as fast as possible
+    // as a result all streams will be at the same rate e.g. for 2 streams,
+    // it would 50% each; for 3 streams - all at 33.3% and so on
+    // FIXME: Should we calc minGap based on max line rate and avg pkt size?
+    if (minGap == kNoGap) {
+        minGap = 1;
+        duration = 1;
+    }
+
+    // For better accuracy, unless 100 steps do not fit in 64 bits
+    if (minGap <= kNoGap / 100)
+        duration = qMax(duration, minGap * 100);
+
+    plan.minGap = minGap;
+    plan.durationNs = duration;
+    return plan;
+}
+
 #endif

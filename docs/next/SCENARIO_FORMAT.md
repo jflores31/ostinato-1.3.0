@@ -5,6 +5,7 @@ A scenario is a JSON document that says what each port of each drone transmits, 
 ```powershell
 ostinato-cli validate <scenario.json> [--online [--allow-agent host[:port]]... [connection]]
 ostinato-cli run --scenario <scenario.json> [--replace-streams] [--timeout seconds] [--report file.json] [--allow-agent host[:port]]... [connection]
+ostinato-cli schedule <scenario.json> [--speed Mbps]
 # connection: [--token-file file] [--tls --pin <SHA-256 fingerprint>]
 ```
 
@@ -103,6 +104,36 @@ These are fields of the stream (`common/protocol.proto`). They need a drone that
 - `--token-file`, `--tls` and `--pin` are used for every agent: a scenario cannot yet span drones with different tokens or certificates.
 - **The token does not go where only the document says.** With a token (`--token-file` or `OSTINATO_DRONE_TOKEN`), each agent must be on this machine (`localhost`, `127.0.0.0/8`, `::1`), be named with `--allow-agent` (one per agent, port 7878 by default), or prove the certificate of `--tls --pin`. Otherwise the CLI connects to none and ends with exit code 2, `error.code` `agent_not_allowed` and the agents in `error.agents`. `validate` without `--online` lists the agents of a document without connecting. Without `--tls` the token travels in clear text to the agents you allow.
 - The result has `ports`, one object per port of the document with `agent`, `port`, `transmit_mode`, `streams`, `tx_pkts`, `tx_bytes`, `tx_attempts`, `tx_failures`, `tx_seconds` and `stream_stats`. An error about one port names it in `error.agent` and `error.port`.
+
+## schedule
+
+`schedule` says what the schedule of each `interleaved` port gives its streams, without connecting to any drone. `sequential` ports and disabled streams are left out.
+
+drone builds one turn of the schedule and repeats it. The step is the shortest gap between packets (or bursts) of the port, and the turn is the longest one, at least 1000 ns and at least 100 steps. So the rate of a stream is its packets in a turn divided by the turn, which is not always the rate asked for (Ostinato 1.3.0 does the same). With 1000, 7 and 5 pps the turn is 200 ms, the longest gap (5 pps): it holds 200, 2 and 1 packets. The stream of 7 pps sends at 0 and at 143 ms, and again when the turn starts over, so it goes out at 10 pps, 42.9 % over.
+
+`--speed` is the speed of the ports in Mbps. `line_percent` rates need it, and so does the load of the line, `line_load_pct` (`null` without it). A load over 100 % means the port cannot keep up: drone sends the list in order and no faster than the line, so the turn is taken to be longer in that proportion, and the rates and the gaps are given for that longer turn. It is an estimate. The report counts frames of 4 bytes or less (FCS included), which drone does not send.
+
+The report of that example, with only the first of its three streams:
+
+```json
+{"command":"schedule","ok":true,"ports":[{"agent":"127.0.0.1:7878","port":"1","turn_ns":200000000,
+ "fairness":0.9697,"line_load_pct":null,"order_hash":"87b542f55cdb9ea7","starvation":false,
+ "streams":[{"stream_id":1,"packets":200,"target_pps":1000,"scheduled_pps":1000,"deviation_pct":0,"max_gap_ns":1000000,"starved":false}]}]}
+```
+
+| Key | What it holds |
+|---|---|
+| `turn_ns` | duration of the turn |
+| `fairness` | Jain's index of scheduled / asked rate, 1 when all get the same share; streams at top speed do not count, unless all are |
+| `order_hash` | FNV-1a (64 bits) of the order of the packets of a turn: the same schedule gives the same value |
+| `starvation` | some stream is `starved` |
+| `packets` | packets of the stream in a turn |
+| `target_pps`, `scheduled_pps` | rate asked (0: top speed) and given, in packets per second |
+| `deviation_pct` | difference between them; `null` at top speed |
+| `max_gap_ns` | longest time between two packets, or bursts, of the stream, also from one turn to the next |
+| `starved` | `max_gap_ns` is over twice the period asked |
+
+A deviation or a starved stream is not an error (exit code 0). A scenario with no `interleaved` port gives exit code 2 and `no_interleaved_port`; a turn of more than 10 000 000 packets, or of more than 1 000 000 000 steps multiplied by streams, 2 and `schedule_too_long`; a problem of a stream, `invalid_scenario` as below.
 
 ## Issues
 

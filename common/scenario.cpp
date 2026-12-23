@@ -246,31 +246,6 @@ std::optional<quint64> readSeed(const QJsonValue &value)
     return std::nullopt;
 }
 
-// FCS included. Not StreamBase::frameLenAvg(): it rounds to an integer
-double averageFrameLen(const OstProto::StreamCore &core)
-{
-    switch (core.len_mode()) {
-    case OstProto::StreamCore::e_fl_fixed:
-        return core.frame_len();
-    case OstProto::StreamCore::e_fl_imix: // 64, 594 and 1518 as 7:4:1
-        return (7 * 64 + 4 * 594 + 1518) / 12.0;
-    case OstProto::StreamCore::e_fl_list: {
-        if (!lengthListProblem(core).isEmpty())
-            return 64; // as StreamBase::frameLen() with such a list
-        double bytes = 0, weights = 0;
-        for (const OstProto::LengthEntry &entry : core.length_list()) {
-            bytes += double(entry.length()) * entry.weight();
-            weights += entry.weight();
-        }
-        return bytes / weights;
-    }
-    default:
-        if (core.frame_len_min() > core.frame_len_max())
-            return core.frame_len_min();
-        return (double(core.frame_len_min()) + core.frame_len_max()) / 2;
-    }
-}
-
 // Applies 'rate' and 'duration_sec' to the stream. Without a speed (a check of
 // the document alone) a line_percent rate is only checked, not applied
 void applyEntry(const ScenarioStream &entry, bool interleaved,
@@ -379,6 +354,31 @@ void applyEntry(const ScenarioStream &entry, bool interleaved,
 }
 
 } // namespace
+
+// FCS included. Not StreamBase::frameLenAvg(): it rounds to an integer
+double averageFrameLen(const OstProto::StreamCore &core)
+{
+    switch (core.len_mode()) {
+    case OstProto::StreamCore::e_fl_fixed:
+        return core.frame_len();
+    case OstProto::StreamCore::e_fl_imix: // 64, 594 and 1518 as 7:4:1
+        return (7 * 64 + 4 * 594 + 1518) / 12.0;
+    case OstProto::StreamCore::e_fl_list: {
+        if (!lengthListProblem(core).isEmpty())
+            return 64; // as StreamBase::frameLen() with such a list
+        double bytes = 0, weights = 0;
+        for (const OstProto::LengthEntry &entry : core.length_list()) {
+            bytes += double(entry.length()) * entry.weight();
+            weights += entry.weight();
+        }
+        return bytes / weights;
+    }
+    default:
+        if (core.frame_len_min() > core.frame_len_max())
+            return core.frame_len_min();
+        return (double(core.frame_len_min()) + core.frame_len_max()) / 2;
+    }
+}
 
 bool parseAgentAddress(const QString &text, QString *host, quint16 *port)
 {

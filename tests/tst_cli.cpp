@@ -221,7 +221,27 @@ QJsonObject scenarioPort(const QString &agent, const QString &port,
              extra.isEmpty() ? QString() : "," + extra);
     return QJsonDocument::fromJson(text.toUtf8()).object();
 }
+
+// An entry of a port, with its id and rate
+QJsonObject scenarioEntry(int id, double value, const char *unit = "pps",
+                          bool enabled = true)
+{
+    const QString text = QStringLiteral(
+        R"({"stream":{"stream_id":{"id":%1},)"
+        R"("core":{"is_enabled":%2,"frame_len":64},)"
+        R"("protocol":[{"protocol_id":{"id":100},"[OstProto.mac]":{}}]},%3})")
+        .arg(id)
+        .arg(enabled ? "true" : "false", rate(value, unit));
+    return QJsonDocument::fromJson(text.toUtf8()).object();
+}
 #endif
+
+QJsonObject interleavedPort(const QString &agent, const QString &port,
+                            const QJsonArray &entries)
+{
+    return {{"agent", agent}, {"port", port},
+            {"transmit_mode", "interleaved"}, {"streams", entries}};
+}
 
 bool writeScenario(const QString &path, const QJsonArray &ports,
                    const QJsonValue &seed = QJsonValue::Undefined)
@@ -1261,6 +1281,129 @@ private slots:
             QCOMPARE(error.value("agents").toArray(),
                      QJsonArray::fromStringList(refused));
         }
+    }
+
+    void scheduleReport()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        QTcpServer agent;
+        QVERIFY(agent.listen(QHostAddress::LocalHost, 0));
+        const QString address =
+            QStringLiteral("127.0.0.1:%1").arg(agent.serverPort());
+        QVERIFY(writeScenario(file, {
+            scenarioPort(address, "2"), // sequential: not reported
+            interleavedPort(address, "1", {
+                scenarioEntry(1, 1000), scenarioEntry(4, 500, "pps", false),
+                scenarioEntry(2, 7), scenarioEntry(3, 5)})}));
+
+        const Run run = runCli({"schedule", file});
+        CLI_COMPARE(run, "0 ok");
+        const QJsonArray ports = run.doc.value("ports").toArray();
+        QCOMPARE(ports.size(), 1);
+        const QJsonObject port = ports[0].toObject();
+        QCOMPARE(port.value("agent").toString(), address);
+        QCOMPARE(port.value("port").toString(), QString("1"));
+        QCOMPARE(port.value("turn_ns").toInteger(), qint64(200000000));
+        QVERIFY(qAbs(port.value("fairness").toDouble() - 0.969697) < 1e-6);
+        QVERIFY(port.value("line_load_pct").isNull());
+        QCOMPARE(port.value("order_hash").toString(),
+                 QString("87b542f55cdb9ea7"));
+        QCOMPARE(port.value("starvation"), QJsonValue(false));
+
+        const QJsonArray streams = port.value("streams").toArray();
+        QCOMPARE(streams.size(), 3);
+        const QJsonObject thousand = streams[0].toObject();
+        QCOMPARE(thousand.value("stream_id").toInt(), 1);
+        QCOMPARE(thousand.value("packets").toInt(), 200);
+        QCOMPARE(thousand.value("target_pps").toDouble(), 1000.0);
+        QCOMPARE(thousand.value("scheduled_pps").toDouble(), 1000.0);
+        QCOMPARE(thousand.value("deviation_pct").toDouble(-1), 0.0);
+        QCOMPARE(thousand.value("max_gap_ns").toInteger(), qint64(1000000));
+        QCOMPARE(thousand.value("starved"), QJsonValue(false));
+        const QJsonObject seven = streams[1].toObject();
+        QCOMPARE(seven.value("stream_id").toInt(), 2);
+        QCOMPARE(seven.value("scheduled_pps").toDouble(), 10.0);
+        QVERIFY(qAbs(seven.value("deviation_pct").toDouble() - 42.8571)
+                < 1e-4);
+        QCOMPARE(streams[2].toObject().value("stream_id").toInt(), 3);
+        QVERIFY(!agent.hasPendingConnections());
+
+        // A percent of the line needs the speed of the port
+        QVERIFY(writeScenario(file, {interleavedPort(
+            address, "1", {scenarioEntry(1, 10, "line_percent")})}));
+        const Run noSpeed = runCli({"schedule", file});
+        CLI_COMPARE(noSpeed, "2 invalid_scenario");
+        QCOMPARE(issuesOf(noSpeed), QStringList(
+                     "out_of_range ports[0].streams[0].rate.value"));
+        QVERIFY(noSpeed.doc.value("issues").toArray()[0].toObject()
+                    .value("recommendation").toString().contains("--speed"));
+
+        const Run fast = runCli({"schedule", file, "--speed", "1000"});
+        CLI_COMPARE(fast, "0 ok");
+        const QJsonObject loaded =
+            fast.doc.value("ports").toArray()[0].toObject();
+        QVERIFY(qAbs(loaded.value("line_load_pct").toDouble() - 10) < 0.01);
+        const QJsonObject stream =
+            loaded.value("streams").toArray()[0].toObject();
+        QVERIFY(qAbs(stream.value("target_pps").toDouble() - 148809.5) < 0.1);
+        QVERIFY(!agent.hasPendingConnections());
+    }
+
+    void scheduleRefuses_data()
+    {
+        QTest::addColumn<QStringList>("args");
+        QTest::addColumn<QString>("expected");
+        const QStringList run{"schedule", "{interleaved}"};
+
+        QTest::newRow("no interleaved port")
+            << QStringList{"schedule", "{sequential}"}
+            << "2 no_interleaved_port";
+        QTest::newRow("turn too long")
+            << QStringList{"schedule", "{long}"} << "2 schedule_too_long";
+        const std::pair<const char *, const char *> speeds[] = {
+            {"--speed 0", "0"}, {"--speed negative", "-1"},
+            {"--speed text", "fast"}, {"--speed infinite", "inf"}};
+        for (const auto &[name, value] : speeds)
+            QTest::newRow(name)
+                << (run + QStringList{"--speed", value}) << "1 usage";
+        QTest::newRow("--drone")
+            << (run + QStringList{"--drone", "127.0.0.1:1"}) << "1 usage";
+        QTest::newRow("--token-file")
+            << (run + QStringList{"--token-file", "x"}) << "1 usage";
+        QTest::newRow("--tls")
+            << (run + QStringList{"--tls", "--pin", kPin}) << "1 usage";
+        QTest::newRow("no file") << QStringList{"schedule"} << "1 usage";
+    }
+
+    void scheduleRefuses()
+    {
+        QFETCH(QStringList, args);
+        QFETCH(QString, expected);
+        QTemporaryDir dir;
+        const QString interleaved = dir.filePath("i.json");
+        const QString sequential = dir.filePath("q.json");
+        const QString tooLong = dir.filePath("l.json");
+        QVERIFY(writeScenario(interleaved, {interleavedPort(
+            "127.0.0.1:1", "1", {scenarioEntry(1, 1000)})}));
+        QVERIFY(writeScenario(sequential,
+                              {scenarioPort("127.0.0.1:1", "1")}));
+        // 10^8 steps of the fast stream in a gap of the slow one
+        QVERIFY(writeScenario(tooLong, {interleavedPort(
+            "127.0.0.1:1", "eth9",
+            {scenarioEntry(1, 100000000), scenarioEntry(2, 1)})}));
+        for (QString &arg : args) {
+            arg.replace("{interleaved}", interleaved);
+            arg.replace("{sequential}", sequential);
+            arg.replace("{long}", tooLong);
+        }
+
+        const Run result = runCli(args);
+        QCOMPARE(result.summary(), expected);
+        QVERIFY(!result.doc.contains("ports"));
+        if (result.code() == "schedule_too_long")
+            QVERIFY(result.doc.value("error").toObject().value("message")
+                        .toString().contains("eth9"));
     }
 
     void helpAndVersion()

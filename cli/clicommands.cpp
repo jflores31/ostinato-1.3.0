@@ -22,10 +22,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "framecutwarning.h"
 #include "ostmfileformat.h"
 #include "ostprotolib.h"
+#include "packet.h"
 #include "pcapfileformat.h"
 #include "rpcframe.h"
 #include "rpctoken.h"
 #include "scenario.h"
+#include "schedulereport.h"
 #include "streamrandom.h"
 #include "version.h"
 
@@ -44,6 +46,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QTimer>
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <map>
 
@@ -75,6 +78,7 @@ const char kUsage[] =
     "  ostinato-cli validate <file.json> [--online "
     "[--allow-agent host[:port]]...\n"
     "               [connection]]\n"
+    "  ostinato-cli schedule <file.json> [--speed <Mbps>]\n"
     "  ostinato-cli --help | --version\n"
     "\n"
     "connection: [--token-file file] [--tls --pin <sha256>]\n"
@@ -973,6 +977,112 @@ CliExit validateCommand(const QCommandLineParser &parser, QJsonObject &doc)
     return CliExit::Ok;
 }
 
+// What the schedule of each interleaved port of a scenario gives its streams;
+// no drone is connected to
+CliExit scheduleCommand(const QCommandLineParser &parser, QJsonObject &doc)
+{
+    std::optional<double> speed; // Mbps
+    if (parser.isSet("speed")) {
+        bool ok = false;
+        speed = parser.value("speed").toDouble(&ok);
+        if (!ok || !(*speed > 0) || !std::isfinite(*speed))
+            return usage(doc, "--speed is a number of Mbps over 0");
+    }
+    Scenario scenario;
+    const CliExit exit =
+        readScenario(parser.positionalArguments().at(0), &scenario, doc);
+    if (exit != CliExit::Ok)
+        return exit;
+
+    // The problems of every port before the first report
+    QList<ValidationIssue> issues;
+    QList<std::pair<qsizetype, OstProto::StreamConfigList>> interleaved;
+    for (qsizetype p = 0; p < scenario.ports.size(); p++) {
+        const ScenarioPort &port = scenario.ports.at(p);
+        if (port.mode != OstProto::kInterleavedTransmit)
+            continue;
+        QList<ValidationIssue> found;
+        // 0: the speed is not known
+        interleaved.append(
+            {p, scenarioStreams(port, speed.value_or(0), &found)});
+        for (ValidationIssue &issue : found) {
+            issue.field.prepend(QStringLiteral("ports[%1].").arg(p));
+            if (!speed && issue.reason == "the speed of the port is not known")
+                issue.recommendation =
+                    "give --speed, or use pps, bps_l1 or bps_l2";
+        }
+        issues.append(found.mid(0, kMaxValidationIssues - issues.size()));
+    }
+    if (!issues.isEmpty())
+        return invalidScenario(doc, issues);
+    if (interleaved.isEmpty())
+        return fail(doc, CliExit::Input, "no_interleaved_port",
+                    "no port of the scenario is interleaved");
+
+    QJsonArray ports;
+    for (const auto &[p, streams] : interleaved) {
+        const ScenarioPort &port = scenario.ports.at(p);
+        QList<InterleavedRate> rates;
+        QList<double> wireNs;
+        QList<quint32> ids;
+        for (const OstProto::Stream &stream : streams.stream()) {
+            if (!stream.core().is_enabled())
+                continue;
+            const OstProto::StreamControl &control = stream.control();
+            if (control.unit() == OstProto::StreamControl::e_su_bursts)
+                rates.append({true, control.bursts_per_sec(),
+                              control.packets_per_burst()});
+            else
+                rates.append({false, control.packets_per_sec()});
+            if (speed)
+                wireNs.append((averageFrameLen(stream.core())
+                               + Packet::kEthOverhead) * 8000 / *speed);
+            ids.append(stream.stream_id().id());
+        }
+
+        const auto report = interleavedScheduleReport(rates, wireNs);
+        if (!report)
+            return fail(
+                doc, CliExit::Input, "schedule_too_long",
+                QStringLiteral("ports[%1] (port %2 of %3): a turn of the "
+                               "schedule has more than %4 packets, or more "
+                               "than %5 steps by streams")
+                    .arg(QString::number(p), port.port.left(200),
+                         port.agent.left(200),
+                         QString::number(kMaxReportPackets),
+                         QString::number(kMaxReportVisits)));
+
+        QJsonArray shares;
+        bool starvation = false;
+        for (qsizetype i = 0; i < ids.size(); i++) {
+            const StreamShare &share = report->streams.at(i);
+            starvation = starvation || share.starved;
+            shares.append(QJsonObject{
+                {"stream_id", qint64(ids.at(i))},
+                {"packets", qint64(share.packets)},
+                {"target_pps", share.targetPps},
+                {"scheduled_pps", share.scheduledPps},
+                {"deviation_pct", share.deviationPct
+                     ? QJsonValue(*share.deviationPct) : QJsonValue()},
+                {"max_gap_ns", double(share.maxGapNs)},
+                {"starved", share.starved}});
+        }
+        ports.append(QJsonObject{
+            {"agent", port.agent},
+            {"port", port.port},
+            {"turn_ns", double(report->turnNs)},
+            {"fairness", report->fairness},
+            {"line_load_pct",
+             speed ? QJsonValue(report->lineLoadPct) : QJsonValue()},
+            {"order_hash", QStringLiteral("%1").arg(report->orderHash, 16, 16,
+                                                    QLatin1Char('0'))},
+            {"starvation", starvation},
+            {"streams", shares}});
+    }
+    doc["ports"] = ports;
+    return CliExit::Ok;
+}
+
 // run --scenario
 CliExit scenarioCommand(const QCommandLineParser &parser, QJsonObject &doc)
 {
@@ -1134,6 +1244,7 @@ CliExit runCommand(const QStringList &arguments, QJsonObject &doc)
          transmitCommand},
         {"validate", 1, {"online", "allow-agent", "token-file", "tls", "pin"},
          validateCommand},
+        {"schedule", 1, {"speed"}, scheduleCommand},
     };
 
     const QString name = arguments.value(1);

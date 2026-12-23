@@ -541,15 +541,15 @@ ScheduleReport interleavedScheduleReport(const QList<InterleavedStream> &, quint
 - `orderHash` es FNV-1a de la secuencia de ids, y sirve para ver que el orden se reproduce.
 - No hay algoritmos nuevos (round-robin, deficit): el horario de hoy ya pondera por tasa. Se añaden si un usuario los pide.
 
-- [ ] **Paso 1: tests que fallan:**
+- [x] **Paso 1: tests que fallan:**
   - `equalRatesAreFair`: Jain > 0,999 y desviación < 1 %;
   - `ratiosFollowRates` (1:10);
   - `orderIsReproducible`: el mismo hash dos veces;
   - `saturatedPortFlagsStarvation`: con más tasa que la del puerto, inanición y desviación negativa.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3:** implementar.
-- [ ] **Paso 4:** ctest en las cinco configuraciones.
-- [ ] **Paso 5:** commit `feat: fairness and deviation report of the interleaved schedule`.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar.
+- [x] **Paso 4:** ctest en las cinco configuraciones.
+- [x] **Paso 5:** commit `feat: fairness and deviation report of the interleaved schedule`.
 
 ---
 
