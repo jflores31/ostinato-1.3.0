@@ -557,6 +557,27 @@ CliExit settlePortStats(QList<Target> &targets,
     return CliExit::Ok;
 }
 
+// What drone counted of the sequence numbers of a stream; null if it has none
+QJsonValue sequenceCounts(const OstProto::StreamStats &s)
+{
+    if (!s.has_rx_unique())
+        return QJsonValue::Null;
+
+    static const char *const kGapSizes[] = {"1", "2-3", "4-7", "8-15", "16+"};
+    QJsonObject gaps;
+    for (int i = 0; i < int(std::size(kGapSizes)); i++)
+        gaps[kGapSizes[i]] = qint64(
+            i < s.rx_gap_histogram_size() ? s.rx_gap_histogram(i) : 0);
+    return QJsonObject{
+        {"unique", qint64(s.rx_unique())},
+        {"duplicates", qint64(s.rx_duplicates())},
+        {"reordered", qint64(s.rx_reordered())},
+        {"max_reorder_depth", qint64(s.rx_max_reorder_depth())},
+        {"late", qint64(s.rx_late())},
+        {"stale", qint64(s.rx_stale())},
+        {"gaps", gaps}};
+}
+
 // What a port that has stopped sent
 CliExit portResult(Target &t, QJsonObject *result, QJsonObject &doc)
 {
@@ -580,7 +601,8 @@ CliExit portResult(Target &t, QJsonObject *result, QJsonObject &doc)
             {"rx_bytes", qint64(s.rx_bytes())},
             {"tx_duration", s.tx_duration()},
             {"latency", qint64(s.latency())},
-            {"jitter", qint64(s.jitter())}});
+            {"jitter", qint64(s.jitter())},
+            {"sequence", sequenceCounts(s)}});
     }
 
     const OstProto::PortStats &stats = t.stats;

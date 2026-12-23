@@ -91,11 +91,11 @@ Result parse(const QByteArray &guard, const QByteArray &packet)
     return r;
 }
 
-// 60 bytes of payload + 00 | ab 12 34 56 tt | 00 24 | 12 34 56 61 | 00 22 |
+// 60 bytes of payload + 00 | ab 12 34 56 tt | pp 24 | 12 34 56 61 | 00 22 |
 // magic, where tt is 'type'
-QByteArray sequencePacket(int type = kTypeLenSeq)
+QByteArray sequencePacket(int type = kTypeLenSeq, int txPort = 0)
 {
-    QByteArray p = validPacket(0, false);
+    QByteArray p = validPacket(txPort, false);
     p.insert(61, bytes({0xab, 0x12, 0x34, 0x56, type}));
     return p;
 }
@@ -106,6 +106,7 @@ struct Sequence
     uint guid = 0xdeadbeef;
     quint32 seq = 0xdeadbeef;
     quint8 job = 0x99;
+    quint8 txPort = 0x99;
 };
 
 // packetSequence() of `packet` placed right after `guard` in one buffer
@@ -115,7 +116,7 @@ Sequence parseSequence(const QByteArray &guard, const QByteArray &packet)
     Sequence r;
     r.ok = SignProtocol::packetSequence(
         reinterpret_cast<const uchar *>(buf.constData()) + guard.size(),
-        int(packet.size()), &r.guid, &r.seq, &r.job);
+        int(packet.size()), &r.guid, &r.seq, &r.job, &r.txPort);
     return r;
 }
 
@@ -123,7 +124,7 @@ Sequence parseSequence(const QByteArray &guard, const QByteArray &packet)
 bool noSequence(const Sequence &r)
 {
     return !r.ok && r.guid == 0xdeadbeef && r.seq == 0xdeadbeef
-        && r.job == 0x99;
+        && r.job == 0x99 && r.txPort == 0x99;
 }
 
 } // namespace
@@ -147,6 +148,9 @@ private slots:
     void guidWithoutEnd();
     void initTestCase() { OstProtocolManager = new ProtocolManager(); }
     void sequenceRoundTrip();
+    void sequenceTxPort();
+    void sequenceParseCost_data();
+    void sequenceParseCost();
     void sequenceShortPackets_data();
     void sequenceShortPackets();
     void sequenceForgedLen_data();
@@ -325,6 +329,47 @@ void TestSign::sequenceRoundTrip()
     QCOMPARE(r.guid, 0x123456u);
     QCOMPARE(r.job, quint8(0xab));
     QCOMPARE(r.seq, quint32(0x123456));
+    QCOMPARE(r.txPort, quint8(0));
+}
+
+void TestSign::sequenceTxPort()
+{
+    QCOMPARE(parseSequence(QByteArray(), sequencePacket(kTypeLenSeq, 3))
+                 .txPort, quint8(3));
+
+    // Without the TLV of the port: 0
+    QByteArray packet = sequencePacket(kTypeLenSeq, 3);
+    packet.remove(66, 2);
+    const Sequence r = parseSequence(QByteArray(), packet);
+    QVERIFY(r.ok);
+    QCOMPARE(r.txPort, quint8(0));
+    QCOMPARE(r.seq, quint32(0x123456));
+}
+
+// What drone adds per received packet to the parsing of the T-Tag:
+// "tst_sign sequenceParseCost -median 5"
+void TestSign::sequenceParseCost_data()
+{
+    QTest::addColumn<QByteArray>("packet");
+    QTest::addColumn<bool>("numbered");
+    QTest::newRow("numbered") << sequencePacket() << true;
+    QTest::newRow("not numbered") << validPacket(0, false) << false;
+}
+void TestSign::sequenceParseCost()
+{
+    QFETCH(QByteArray, packet);
+    QFETCH(bool, numbered);
+    const uchar *data = reinterpret_cast<const uchar *>(packet.constData());
+    uint guid = 0;
+    quint32 seq = 0;
+    quint8 job = 0;
+    quint8 txPort = 0;
+    bool ok = false;
+    QBENCHMARK {
+        ok = SignProtocol::packetSequence(data, int(packet.size()), &guid,
+                                          &seq, &job, &txPort);
+    }
+    QCOMPARE(ok, numbered);
 }
 
 void TestSign::sequenceShortPackets_data()

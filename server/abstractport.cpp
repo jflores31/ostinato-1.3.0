@@ -790,6 +790,36 @@ void AbstractPort::clearStreamTiming(uint guid)
     streamTiming_->clear(id(), guid);
 }
 
+void AbstractPort::addStreamStats(uint guid, const StreamStatsTuple &sst,
+        double txDuration, OstProto::StreamStatsList *stats)
+{
+    OstProto::StreamStats *s = stats->add_stream_stats();
+    StreamTiming::Stats t = streamTimingStats(guid);
+
+    s->mutable_stream_guid()->set_id(guid);
+    s->mutable_port_id()->set_id(id());
+
+    s->set_tx_duration(txDuration);
+    s->set_latency(t.latency);
+    s->set_jitter(t.jitter);
+
+    s->set_tx_pkts(sst.tx_pkts);
+    s->set_tx_bytes(sst.tx_bytes);
+    s->set_rx_pkts(sst.rx_pkts);
+    s->set_rx_bytes(sst.rx_bytes);
+
+    if (const std::optional<SeqCounts> seq = rxSequenceCounts(guid)) {
+        s->set_rx_unique(seq->unique);
+        s->set_rx_duplicates(seq->duplicates);
+        s->set_rx_reordered(seq->reordered);
+        s->set_rx_max_reorder_depth(seq->maxReorderDepth);
+        s->set_rx_late(seq->late);
+        s->set_rx_stale(seq->stale);
+        for (quint64 gaps : seq->gaps)
+            s->add_rx_gap_histogram(gaps);
+    }
+}
+
 void AbstractPort::streamStats(uint guid, OstProto::StreamStatsList *stats)
 {
     // In case stats are being maintained elsewhere
@@ -800,23 +830,8 @@ void AbstractPort::streamStats(uint guid, OstProto::StreamStatsList *stats)
     QReadLocker lock(&streamStatsLock_);
 
     if (streamStats_.contains(guid))
-    {
-        StreamStatsTuple sst = streamStats_.value(guid);
-        OstProto::StreamStats *s = stats->add_stream_stats();
-        StreamTiming::Stats t = streamTimingStats(guid);
-
-        s->mutable_stream_guid()->set_id(guid);
-        s->mutable_port_id()->set_id(id());
-
-        s->set_tx_duration(lastTransmitDuration());
-        s->set_latency(t.latency);
-        s->set_jitter(t.jitter);
-
-        s->set_tx_pkts(sst.tx_pkts);
-        s->set_tx_bytes(sst.tx_bytes);
-        s->set_rx_pkts(sst.rx_pkts);
-        s->set_rx_bytes(sst.rx_bytes);
-    }
+        addStreamStats(guid, streamStats_.value(guid), lastTransmitDuration(),
+                       stats);
 }
 
 void AbstractPort::streamStatsAll(OstProto::StreamStatsList *stats)
@@ -835,35 +850,29 @@ void AbstractPort::streamStatsAll(OstProto::StreamStatsList *stats)
     while (i.hasNext())
     {
         i.next();
-        StreamStatsTuple sst = i.value();
-        OstProto::StreamStats *s = stats->add_stream_stats();
-        StreamTiming::Stats t = streamTimingStats(i.key());
-
-        s->mutable_stream_guid()->set_id(i.key());
-        s->mutable_port_id()->set_id(id());
-
-        s->set_tx_duration(txDur);
-        s->set_latency(t.latency);
-        s->set_jitter(t.jitter);
-
-        s->set_tx_pkts(sst.tx_pkts);
-        s->set_tx_bytes(sst.tx_bytes);
-        s->set_rx_pkts(sst.rx_pkts);
-        s->set_rx_bytes(sst.rx_bytes);
+        addStreamStats(i.key(), i.value(), txDur, stats);
     }
 }
 
+// What the threads have not handed over yet is cleared too: it would show up
+// after the clear
 void AbstractPort::resetStreamStats(uint guid)
 {
+    updateStreamStats();
+
     QWriteLocker lock(&streamStatsLock_);
     streamStats_.remove(guid);
+    clearRxSequences(guid);
     clearStreamTiming(guid);
 }
 
 void AbstractPort::resetStreamStatsAll()
 {
+    updateStreamStats();
+
     QWriteLocker lock(&streamStatsLock_);
     streamStats_.clear();
+    clearRxSequences();
     clearStreamTiming();
 }
 

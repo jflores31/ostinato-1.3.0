@@ -522,7 +522,31 @@ private slots:
         QCOMPARE(stream.value("tx_pkts").toInt(), 100);
         QCOMPARE(stream.value("rx_pkts").toInt(), 99);
         QCOMPARE(stream.value("tx_duration").toDouble(), 0.5);
+        QVERIFY(stream.contains("sequence"));
+        QVERIFY2(stream.value("sequence").isNull(), run.dump().constData());
         QCOMPARE(QJsonDocument::fromJson(readFile(report)).object(), run.doc);
+    }
+
+    void runReportsSequenceCounts()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.sequences = true;
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "2", "--streams", ostm});
+        CLI_COMPARE(run, "0 ok");
+        const QJsonObject stream =
+            run.doc.value("stream_stats").toArray().at(0).toObject();
+        const QJsonObject expected{
+            {"unique", 98}, {"duplicates", 1}, {"reordered", 2},
+            {"max_reorder_depth", 3}, {"late", 4}, {"stale", 5},
+            {"gaps", QJsonObject{{"1", 6}, {"2-3", 7}, {"4-7", 8},
+                                 {"8-15", 9}, {"16+", 10}}}};
+        QCOMPARE(stream.value("sequence").toObject(), expected);
     }
 
     // A 1.3.0 drone does not say that nothing failed

@@ -94,6 +94,12 @@ public:
     virtual QIODevice* captureData() { return capturer_->captureFile(); }
 
     virtual void updateStreamStats();
+    virtual std::optional<SeqCounts> rxSequenceCounts(uint guid) {
+        return rxStatsPoller_->sequenceCounts(guid);
+    }
+    virtual void clearRxSequences(uint guid) {
+        rxStatsPoller_->clearSequences(guid);
+    }
 
     virtual void startDeviceEmulation();
     virtual void stopDeviceEmulation();

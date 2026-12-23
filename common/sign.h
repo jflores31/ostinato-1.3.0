@@ -105,9 +105,11 @@ public:
     static quint32 magic();
     static bool packetGuid(const uchar *pkt, int pktLen, uint *guid);
     static bool packetTtagId(const uchar *pkt, int pktLen, uint *ttagId, uint *guid);
-    // false unless there is a whole signature with a GUID and a sequence TLV
+    // false unless there is a whole signature with a GUID and a sequence TLV;
+    // *txPort is 0 if it does not say which port sent it
     static bool packetSequence(const uchar *pkt, int pktLen, uint *guid,
-                               quint32 *seq, quint8 *job);
+                               quint32 *seq, quint8 *job,
+                               quint8 *txPort = nullptr);
 
     // XXX: Any change in kTypeLenXXX or magic value should also be done in
     // TxThread/Ttag code as well where hardcoded values are used

@@ -624,7 +624,7 @@ public:
 - **Comparación de secuencias:** aritmética serial (RFC 1982), así que la vuelta a 2^32 no es reordenamiento. Un paquete más viejo que la ventana es `late`.
 - **Tope:** `constexpr int kMaxSeqGuids = 16384;` por puerto. Un GUID nuevo por encima del tope se cuenta como hoy, sin estadísticas de secuencia, y drone lo avisa una vez en el log.
 
-- [ ] **Paso 1: tests que fallan** (`tst_seqtracker`):
+- [x] **Paso 1: tests que fallan** (`tst_seqtracker`):
   - `inOrderAllUnique`;
   - `duplicatesCounted`;
   - `reorderDepth`: 0, 1, 3, 2, 4 da 1 reordenado de profundidad 1;
@@ -634,11 +634,11 @@ public:
   - `lateBeyondWindow`;
   - `memoryIsBounded`: 10 000 GUID caben en 6 MiB;
   - `guidCapBoundsMemory`: 100 000 GUID distintos (firmas falsas) dejan `kMaxSeqGuids` trackers y siguen contando los paquetes.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3:** implementar.
-- [ ] **Paso 4:** ctest en las cinco configuraciones.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar.
+- [x] **Paso 4:** ctest en las cinco configuraciones.
 - [ ] **Paso 5 (Opus, con tu aprobación):** en el loopback, TX y RX en el mismo adaptador, 10 000 paquetes con secuencia. `rx_unique` 10 000, y duplicados, reordenados y huecos a 0.
-- [ ] **Paso 6:** commit `feat: loss, duplicate, reorder and gap statistics from packet sequence numbers`.
+- [x] **Paso 6:** commit `feat: loss, duplicate, reorder and gap statistics from packet sequence numbers`.
 
 ---
 

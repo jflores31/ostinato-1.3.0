@@ -95,7 +95,7 @@ These are fields of the stream (`common/protocol.proto`). They need a drone that
 
 ## Sequence numbers
 
-`sequence_numbers` in the signature of a stream numbers every packet drone sends of it, so that a receiver can count loss, duplicates and reordering (drone does not count them yet). The GUI has no control for it: a stream that has it keeps it.
+`sequence_numbers` in the signature of a stream numbers every packet drone sends of it, so that the drone that receives them counts loss, duplicates and reordering (see [ARCHITECTURE.md](ARCHITECTURE.md#loss-duplicates-and-reordering)). The GUI has no control for it: a stream that has it keeps it.
 
 ```json
 {"protocol_id": {"id": 105}, "[OstProto.sign]": {"stream_guid": 1, "sequence_numbers": true}}
@@ -112,7 +112,7 @@ These are fields of the stream (`common/protocol.proto`). They need a drone that
 
 - A list with numbered packets is sent packet by packet, on Windows too (without the send queue of Npcap): it is slower at high rates.
 - drone corrects the TCP, UDP, ICMP, IGMP and ICMPv6 checksum as it writes the number. It does not correct the inner checksum of a tunnel (IP over IP, GRE), one behind AH or ESP, in an 802.3 (LLC/SNAP) frame, or of a datagram whose signature is in a fragment other than the first. A checksum typed by hand moves by the same difference: a wrong one stays wrong. If an IP or UDP length typed by hand leaves the signature out of the datagram, a right checksum goes out wrong.
-- A drone without the feature (1.3.0) is sent nothing: the whole scenario is refused. One that receives these frames counts their GUID as always.
+- A drone without the feature (1.3.0) is sent nothing: the whole scenario is refused. One that receives these frames counts their GUID as always, with `sequence` `null`.
 
 ## validate and run
 
@@ -125,6 +125,12 @@ These are fields of the stream (`common/protocol.proto`). They need a drone that
 - `--token-file`, `--tls` and `--pin` are used for every agent: a scenario cannot yet span drones with different tokens or certificates.
 - **The token does not go where only the document says.** With a token (`--token-file` or `OSTINATO_DRONE_TOKEN`), each agent must be on this machine (`localhost`, `127.0.0.0/8`, `::1`), be named with `--allow-agent` (one per agent, port 7878 by default), or prove the certificate of `--tls --pin`. Otherwise the CLI connects to none and ends with exit code 2, `error.code` `agent_not_allowed` and the agents in `error.agents`. `validate` without `--online` lists the agents of a document without connecting. Without `--tls` the token travels in clear text to the agents you allow.
 - The result has `ports`, one object per port of the document with `agent`, `port`, `transmit_mode`, `streams`, `tx_pkts`, `tx_bytes`, `tx_attempts`, `tx_failures`, `tx_seconds` and `stream_stats`. An error about one port names it in `error.agent` and `error.port`.
+- Each element of `stream_stats` has `sequence`: `null` for a stream without sequence numbers (or a drone that does not count them), or what the port received of them:
+
+```json
+{"unique": 98, "duplicates": 1, "reordered": 2, "max_reorder_depth": 3, "late": 0, "stale": 0,
+ "gaps": {"1": 1, "2-3": 0, "4-7": 0, "8-15": 0, "16+": 0}}
+```
 
 ## schedule
 

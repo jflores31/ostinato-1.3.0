@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define _SERVER_ABSTRACT_PORT_H
 
 #include "../common/protocol.pb.h"
+#include "seqtracker.h"
 #include "streamstats.h"
 #include "streamtiming.h"
 
@@ -150,6 +151,12 @@ public:
     virtual void updateStreamStats() {
         // subclasses may implement - if required
     }
+    // The sequence numbers of a GUID received on this port, for those that
+    // count them; guid UINT_MAX clears all
+    virtual std::optional<SeqCounts> rxSequenceCounts(uint /*guid*/) {
+        return std::nullopt;
+    }
+    virtual void clearRxSequences(uint /*guid*/ = UINT_MAX) {}
 
     DeviceManager* deviceManager();
     virtual void startDeviceEmulation() = 0;
@@ -192,6 +199,10 @@ protected:
     DeviceManager *deviceManager_;
 
 private:
+    // One element of the reply of getStreamStats()
+    void addStreamStats(uint guid, const StreamStatsTuple &sst,
+            double txDuration, OstProto::StreamStatsList *stats);
+
     bool    isSendQueueDirty_;
 
     uchar   pktBuf_[kMaxPktSize];

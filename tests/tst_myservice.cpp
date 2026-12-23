@@ -112,6 +112,41 @@ ModifyResult modifyPorts(MyService &service, const QList<uint> &ids)
     return result;
 }
 
+OstProto::StreamStatsList streamStats(MyService &service, uint port,
+                                      const QList<uint> &guids = {})
+{
+    OstProto::StreamGuidList request;
+    request.mutable_port_id_list()->add_port_id()->set_id(port);
+    for (uint guid : guids)
+        request.add_stream_guid()->set_id(guid);
+    OstProto::StreamStatsList response;
+    service.getStreamStats(nullptr, &request, &response,
+                           google::protobuf::NewCallback(&nothing));
+    return response;
+}
+
+// The element of `guid`, or nullptr
+const OstProto::StreamStats *ofGuid(const OstProto::StreamStatsList &list,
+                                    uint guid)
+{
+    for (const OstProto::StreamStats &s : list.stream_stats())
+        if (s.stream_guid().id() == guid)
+            return &s;
+    return nullptr;
+}
+
+void clearStreamStats(MyService &service, uint port,
+                      const QList<uint> &guids)
+{
+    OstProto::StreamGuidList request;
+    request.mutable_port_id_list()->add_port_id()->set_id(port);
+    for (uint guid : guids)
+        request.add_stream_guid()->set_id(guid);
+    OstProto::Ack ack;
+    service.clearStreamStats(nullptr, &request, &ack,
+                             google::protobuf::NewCallback(&nothing));
+}
+
 // Everything a stream of 1.3.0 can ask of an engine: each length mode, each
 // field modifier and every protocol, the signature among them
 OstProto::StreamConfigList streamsOf130()
@@ -151,6 +186,17 @@ void addInvalidIdRows()
 BenchPort *benchPort(int id)
 {
     return static_cast<BenchPort*>(PortManager::instance()->port(id));
+}
+
+// What the RX thread of a port counts of `guid`: one packet for each number,
+// or `packets` with no number
+void receive(uint port, uint guid, const QList<quint32> &numbers,
+             int packets = 0)
+{
+    BenchPort *bench = benchPort(port);
+    bench->pendingRx[guid].rx_pkts += quint64(numbers.size() + packets);
+    for (quint32 seq : numbers)
+        bench->rxSequences.add(guid, 0, seq, 1);
 }
 
 // Gives the port an enabled stream of one 64 byte packet, with stream id 1; with
@@ -393,6 +439,78 @@ private slots:
 
         QCOMPARE(service.stopTransmitOnAllPorts(), 1);
         QCOMPARE(benchPort(1)->stopCalls(), 1);
+    }
+
+    void getStreamStatsHasSequenceCountsOfNumberedStreams_data()
+    {
+        QTest::addColumn<bool>("byGuid");
+        QTest::newRow("all") << false;
+        QTest::newRow("by guid") << true;
+    }
+    void getStreamStatsHasSequenceCountsOfNumberedStreams()
+    {
+        QFETCH(bool, byGuid);
+        MyService service;
+        receive(0, 1, {0, 1, 1, 3, 2, 5});
+        receive(0, 2, {}, 4);
+
+        const OstProto::StreamStatsList stats = streamStats(
+            service, 0, byGuid ? QList<uint>{1, 2} : QList<uint>{});
+
+        QCOMPARE(stats.stream_stats_size(), 2);
+        const OstProto::StreamStats *s = ofGuid(stats, 1);
+        QVERIFY(s);
+        QCOMPARE(s->rx_pkts(), quint64(6));
+        QVERIFY(s->has_rx_unique() && s->has_rx_duplicates()
+                && s->has_rx_reordered() && s->has_rx_max_reorder_depth()
+                && s->has_rx_late() && s->has_rx_stale());
+        QCOMPARE(s->rx_unique(), quint64(5));
+        QCOMPARE(s->rx_duplicates(), quint64(1));
+        QCOMPARE(s->rx_reordered(), quint64(1));
+        QCOMPARE(s->rx_max_reorder_depth(), quint64(1));
+        QCOMPARE(s->rx_late(), quint64(0));
+        QCOMPARE(s->rx_stale(), quint64(0));
+        QCOMPARE(s->rx_gap_histogram_size(), 5);
+        QCOMPARE(s->rx_gap_histogram(0), quint64(1)); // number 4
+        QCOMPARE(s->rx_gap_histogram(1), quint64(0));
+
+        s = ofGuid(stats, 2);
+        QVERIFY(s);
+        QCOMPARE(s->rx_pkts(), quint64(4));
+        QVERIFY(!s->has_rx_unique() && !s->has_rx_duplicates()
+                && !s->has_rx_reordered() && !s->has_rx_max_reorder_depth()
+                && !s->has_rx_late() && !s->has_rx_stale());
+        QCOMPARE(s->rx_gap_histogram_size(), 0);
+    }
+
+    void clearStreamStatsAlsoDropsWhatIsPending_data()
+    {
+        QTest::addColumn<bool>("byGuid");
+        QTest::newRow("all") << false;
+        QTest::newRow("by guid") << true;
+    }
+    void clearStreamStatsAlsoDropsWhatIsPending()
+    {
+        QFETCH(bool, byGuid);
+        MyService service;
+        receive(0, 1, {0, 1});
+        receive(0, 2, {0});
+
+        clearStreamStats(service, 0,
+                         byGuid ? QList<uint>{1} : QList<uint>{});
+
+        OstProto::StreamStatsList stats = streamStats(service, 0);
+        QVERIFY(!ofGuid(stats, 1));
+        QCOMPARE(ofGuid(stats, 2) != nullptr, byGuid);
+        if (byGuid)
+            QCOMPARE(ofGuid(stats, 2)->rx_unique(), quint64(1));
+
+        // Its sequences are gone too
+        receive(0, 1, {}, 1);
+        stats = streamStats(service, 0);
+        QVERIFY(ofGuid(stats, 1));
+        QCOMPARE(ofGuid(stats, 1)->rx_pkts(), quint64(1));
+        QVERIFY(!ofGuid(stats, 1)->has_rx_unique());
     }
 
     void getStatsHasAttemptsAndFailures()

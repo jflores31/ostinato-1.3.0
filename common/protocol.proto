@@ -330,6 +330,15 @@ message StreamStats {
     optional uint64 rx_bytes = 12;
     optional uint64 tx_pkts = 13;
     optional uint64 tx_bytes = 14;
+
+    // Only for a GUID whose packets have sequence numbers
+    optional uint64 rx_unique = 15;
+    optional uint64 rx_duplicates = 16;
+    optional uint64 rx_reordered = 17;
+    optional uint64 rx_max_reorder_depth = 18;
+    optional uint64 rx_late = 19;   // older than the window of drone
+    optional uint64 rx_stale = 20;  // of the transmit before
+    repeated uint64 rx_gap_histogram = 21; // 1, 2-3, 4-7, 8-15, 16 or more
 }
 
 message StreamStatsList {

@@ -317,28 +317,36 @@ bool SignProtocol::packetGuid(const uchar *pkt, int pktLen, uint *guid)
     return false; // no End marker inside the packet
 }
 
-// Returns true and sets the three if the signature trailer has a GUID TLV and
-// a sequence TLV (not the placeholder); touches nothing otherwise. Never reads
-// outside [pkt, pkt + pktLen).
+// Returns true and sets the outputs if the signature trailer has a GUID TLV
+// and a sequence TLV (not the placeholder); touches nothing otherwise. Never
+// reads outside [pkt, pkt + pktLen).
 bool SignProtocol::packetSequence(const uchar *pkt, int pktLen, uint *guid,
-                                  quint32 *seq, quint8 *job)
+                                  quint32 *seq, quint8 *job, quint8 *txPort)
 {
     uint foundGuid;
     if (!packetGuid(pkt, pktLen, &foundGuid))
         return false;
 
     // The walk of packetGuid(), which has checked the TLVs up to the End
+    const uchar *sequence = nullptr;
+    quint8 port = 0;
     for (int i = pktLen - int(sizeof(kSignMagic)) - 1; pkt[i] != kTypeLenEnd;
             i -= 1 + (pkt[i] >> 5)) {
-        if (pkt[i] == kTypeLenSequence) {
-            const quint32 value = qFromBigEndian<quint32>(pkt + i - 4);
-            *guid = foundGuid;
-            *job = quint8(value >> 24);
-            *seq = value & 0xFFFFFF;
-            return true;
-        }
+        if (pkt[i] == kTypeLenSequence && !sequence)
+            sequence = pkt + i - 4;
+        else if (pkt[i] == kTypeLenTxPort)
+            port = pkt[i - 1];
     }
-    return false;
+    if (!sequence)
+        return false;
+
+    const quint32 value = qFromBigEndian<quint32>(sequence);
+    *guid = foundGuid;
+    *job = quint8(value >> 24);
+    *seq = value & 0xFFFFFF;
+    if (txPort)
+        *txPort = port;
+    return true;
 }
 
 // Returns true if the packet ends with a valid signature trailer that has a

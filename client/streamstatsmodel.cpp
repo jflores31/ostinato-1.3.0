@@ -42,10 +42,14 @@ static QStringList statTitles = QStringList()
     << "Rx Bytes";
 
 // XXX: Keep the enum in sync with it's string
+// The sequence columns are shown only if a stream has sequence numbers
 enum {
     kAggrTxPkts,
     kAggrRxPkts,
     kAggrPktLoss,
+    kAggrDuplicates,
+    kAggrReordered,
+    kAggrLate,
     kTxDuration,
     kAvgTxFrameRate,
     kAvgRxFrameRate,
@@ -59,6 +63,9 @@ static QStringList aggrStatTitles = QStringList()
     << "Total\nTx Pkts"
     << "Total\nRx Pkts"
     << "Total\nPkt Loss"
+    << "Total\nDuplicates"
+    << "Total\nReordered"
+    << "Total\nLate"
     << "Duration\n(secs)"
     << "Avg\nTx PktRate"
     << "Avg\nRx PktRate"
@@ -68,6 +75,7 @@ static QStringList aggrStatTitles = QStringList()
     << "Avg\nJitter";
 
 static const uint kAggrGuid = 0xffffffff;
+static const int kSequenceStats = kAggrLate - kAggrDuplicates + 1;
 
 StreamStatsModel::StreamStatsModel(QObject *parent)
     : QAbstractTableModel(parent)
@@ -85,7 +93,24 @@ int StreamStatsModel::columnCount(const QModelIndex &/*parent*/) const
     if (!portList_.size())
         return 0;
 
-    return kMaxAggrStreamStats + portList_.size() * kMaxStreamStats;
+    return aggrColumns() + portList_.size() * kMaxStreamStats;
+}
+
+bool StreamStatsModel::hasSequence() const
+{
+    return aggrGuidStats_.value(kAggrGuid).hasSequence;
+}
+
+int StreamStatsModel::aggrColumns() const
+{
+    return hasSequence() ? kMaxAggrStreamStats
+                         : kMaxAggrStreamStats - kSequenceStats;
+}
+
+int StreamStatsModel::aggrStat(int column) const
+{
+    return !hasSequence() && column >= kAggrDuplicates
+        ? column + kSequenceStats : column;
 }
 
 QVariant StreamStatsModel::headerData(
@@ -96,10 +121,10 @@ QVariant StreamStatsModel::headerData(
 
     switch (orientation) {
     case Qt::Horizontal: // Column Header
-        if (section < kMaxAggrStreamStats)
-            return aggrStatTitles.at(section % kMaxAggrStreamStats);
+        if (section < aggrColumns())
+            return aggrStatTitles.at(aggrStat(section));
 
-        section -= kMaxAggrStreamStats;
+        section -= aggrColumns();
         return QString("Port %1-%2\n%3")
                         .arg(portList_.at(section/kMaxStreamStats).first)
                         .arg(portList_.at(section/kMaxStreamStats).second)
@@ -120,7 +145,7 @@ QVariant StreamStatsModel::data(const QModelIndex &index, int role) const
     if (role == Qt::TextAlignmentRole)
         return Qt::AlignRight;
 
-    int portColumn = index.column() - kMaxAggrStreamStats;
+    int portColumn = index.column() - aggrColumns();
 
     // Stylesheets typically don't use or set palette colors, so if
     // using one, don't use palette colors
@@ -155,8 +180,8 @@ QVariant StreamStatsModel::data(const QModelIndex &index, int role) const
     if (role != Qt::DisplayRole)
         return QVariant();
 
-    if (index.column() < kMaxAggrStreamStats) {
-        int stat = index.column() % kMaxAggrStreamStats;
+    if (portColumn < 0) {
+        int stat = aggrStat(index.column());
         switch (stat) {
         case kAggrRxPkts:
             return QString("%L1").arg(aggrGuidStats_.value(guid).rxPkts);
@@ -164,6 +189,15 @@ QVariant StreamStatsModel::data(const QModelIndex &index, int role) const
             return QString("%L1").arg(aggrGuidStats_.value(guid).txPkts);
         case kAggrPktLoss:
             return QString("%L1").arg(aggrGuidStats_.value(guid).pktLoss);
+        case kAggrDuplicates:
+        case kAggrReordered:
+        case kAggrLate: {
+            const AggrGuidStats stats = aggrGuidStats_.value(guid);
+            if (!stats.hasSequence)
+                return QString("--");
+            return QString("%L1").arg(stat == kAggrDuplicates ? stats.duplicates
+                    : stat == kAggrReordered ? stats.reordered : stats.late);
+        }
         case kTxDuration:
             return QString("%L1").arg(aggrGuidStats_.value(guid).txDuration);
         case kAvgTxFrameRate:
@@ -284,7 +318,17 @@ void StreamStatsModel::appendStreamStatsList(
 
         aggrGuid.rxPkts += ss.rxPkts;
         aggrGuid.txPkts += ss.txPkts;
-        aggrGuid.pktLoss += ss.txPkts - ss.rxPkts;
+        // With sequence numbers, a duplicate does not make up for a loss
+        const quint64 received = s.has_rx_unique() ? s.rx_unique() : ss.rxPkts;
+        aggrGuid.pktLoss += ss.txPkts - received;
+        if (s.has_rx_unique()) {
+            for (AggrGuidStats *aggr : {&aggrGuid, &aggrAggr}) {
+                aggr->hasSequence = true;
+                aggr->duplicates += s.rx_duplicates();
+                aggr->reordered += s.rx_reordered();
+                aggr->late += s.rx_late();
+            }
+        }
         aggrGuid.rxBytes += ss.rxBytes;
         aggrGuid.txBytes += ss.txBytes;
         if (s.tx_duration() > aggrGuid.txDuration)
@@ -297,7 +341,7 @@ void StreamStatsModel::appendStreamStatsList(
 
         aggrAggr.rxPkts += ss.rxPkts;
         aggrAggr.txPkts += ss.txPkts;
-        aggrAggr.pktLoss += ss.txPkts - ss.rxPkts;
+        aggrAggr.pktLoss += ss.txPkts - received;
         aggrAggr.rxBytes += ss.rxBytes;
         aggrAggr.txBytes += ss.txBytes;
         if (aggrGuid.txDuration > aggrAggr.txDuration)

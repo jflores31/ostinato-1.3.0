@@ -79,14 +79,21 @@ inline std::vector<std::string> compatFieldsAfterFixtures()
             "OstProto.StreamCore.random_seed",
             "OstProto.StreamCore.random_algorithm",
             "OstProto.VariableField.repeat",
-            "OstProto.Sign.sequence_numbers"};
+            "OstProto.Sign.sequence_numbers",
+            "OstProto.StreamStats.rx_unique",
+            "OstProto.StreamStats.rx_duplicates",
+            "OstProto.StreamStats.rx_reordered",
+            "OstProto.StreamStats.rx_max_reorder_depth",
+            "OstProto.StreamStats.rx_late",
+            "OstProto.StreamStats.rx_stale"};
 }
 
 // The same for repeated fields, which are never required
 inline std::vector<std::string> compatRepeatedFieldsAfterFixtures()
 {
     return {"OstProto.StreamCore.length_list",
-            "OstProto.VariableField.list_values"};
+            "OstProto.VariableField.list_values",
+            "OstProto.StreamStats.rx_gap_histogram"};
 }
 
 // Enum values added after tests/compat was written: fillMessage() uses the

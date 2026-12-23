@@ -296,6 +296,16 @@ public:
         stats->set_tx_pkts(100);
         stats->set_rx_pkts(99);
         stats->set_tx_duration(0.5);
+        if (sequences) {
+            stats->set_rx_unique(98);
+            stats->set_rx_duplicates(1);
+            stats->set_rx_reordered(2);
+            stats->set_rx_max_reorder_depth(3);
+            stats->set_rx_late(4);
+            stats->set_rx_stale(5);
+            for (int count : {6, 7, 8, 9, 10})
+                stats->add_rx_gap_histogram(quint64(count));
+        }
         done->Run();
     }
 
@@ -309,6 +319,7 @@ public:
     quint64 txAttempts{1002};   // counted before the run
     quint64 txFailures{2};
     bool sendsCounters{true};   // false: a 1.3.0 drone, with neither of them
+    bool sequences{false};      // the stream has sequence numbers
     QString buildError;
     bool refuseAdd{false};
     bool dropAtBuild{false};

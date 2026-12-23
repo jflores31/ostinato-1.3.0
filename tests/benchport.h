@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define _BENCH_PORT_H
 
 #include "abstractport.h"
+#include "seqtracker.h"
 
 #include <QIODevice>
 #include <QList>
@@ -31,7 +32,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // list calls of updatePacketList() are counted, and each packet is copied into
 // one reused buffer, so that the build is measured with no allocation per
 // packet. Transmit "sends" each packet of the list once, at startTransmit().
-// Capture and device emulation do nothing.
+// Capture and device emulation do nothing. A test can play the RX thread of a
+// port: what it counts is handed over on updateStreamStats(), and its
+// sequences are read and cleared as those of a PcapPort.
 class BenchPort : public AbstractPort
 {
 public:
@@ -54,6 +57,29 @@ public:
     void setPacketListMemoryLimit(quint64 bytes) override { limit_ = bytes; }
     quint64 packetListMemoryLimit() const override { return limit_; }
     bool packetListMemoryLimitReached() const override { return limitReached_; }
+
+    StreamStats pendingRx;
+    RxSequences rxSequences;
+    void updateStreamStats() override
+    {
+        QWriteLocker lock(&streamStatsLock_);
+        for (auto it = pendingRx.cbegin(); it != pendingRx.cend(); ++it) {
+            streamStats_[it.key()].rx_pkts += it->rx_pkts;
+            streamStats_[it.key()].rx_bytes += it->rx_bytes;
+        }
+        pendingRx.clear();
+    }
+    std::optional<SeqCounts> rxSequenceCounts(uint guid) override
+    {
+        return rxSequences.counts(guid);
+    }
+    void clearRxSequences(uint guid) override
+    {
+        if (guid == UINT_MAX)
+            rxSequences.clear();
+        else
+            rxSequences.clear(guid);
+    }
 
     bool hasExclusiveControl() override { return false; }
     bool setExclusiveControl(bool) override { return false; }

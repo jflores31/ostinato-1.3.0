@@ -178,6 +178,18 @@ ost_add_test(tst_scenario
 target_compile_definitions(tst_scenario PRIVATE
     OST_SCENARIO_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/scenarios")
 
+# Sequence numbers of a RX port: window, counters, cap (server/seqtracker.h)
+ost_add_test(tst_seqtracker
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+
+# Per stream statistics table of the GUI (client/streamstatsmodel.*)
+ost_add_test(tst_streamstatsmodel
+    SOURCES ${PROJECT_SOURCE_DIR}/client/streamstatsmodel.h
+            ${PROJECT_SOURCE_DIR}/client/streamstatsmodel.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS ostproto ostversion Qt6::Widgets)
+
 # RPC client channel: call timeout, message limit, bounded queue (rpc/pbrpcchannel.cpp)
 ost_add_test(tst_pbrpcchannel
     LIBS pbrpc ostproto Qt6::Network)

@@ -97,6 +97,27 @@ End (1) | [job, sequence (4) | 0x85 (1)] | Tx port (2) | GUID (4) | T-Tag (2) | 
 
 13 bytes, 18 with `sequence_numbers` (OST-405). The T-Tag and the sequence are written by drone as it sends (`server/txpacket.h`), and the bytes of the packet list are put back afterwards. `StreamBase` builds the sequence TLV as a placeholder, `0x86` with 4 zero bytes; drone turns it into `0x85` with the job (8 bits, another one for each transmit) and the sequence number (24 bits, one counter per GUID, advanced only when the send is done), and corrects the L4 checksum (RFC 1624). A list with numbered packets is sent packet by packet, also on Windows.
 
+## Loss, duplicates and reordering
+
+The drone that receives counts the numbered packets of a stream (OST-406a, `server/seqtracker.h`, fed by `server/pcaprxstats.cpp`); `getStreamStats` gives them in `rx_unique` to `rx_gap_histogram` of `StreamStats`, only for a GUID that has them. The GUI shows duplicates, reordered and late packets, and `ostinato-cli` all of them in `sequence`.
+
+- **One sequence per TX port and GUID:** the same GUID sent by two ports is two sequences, added up when they are read (the largest of the two for `rx_max_reorder_depth`).
+- **A window of 4096 packets** up to the highest number seen, compared with 24-bit serial arithmetic (RFC 1982), so that the wrap to 0 is not reordering. `rx_unique` arrived once, `rx_duplicates` again, `rx_reordered` after a higher number (the depth is the distance to the highest), and `rx_late` behind the window, where it can't be told whether it is new. `rx_gap_histogram` counts the runs of missing numbers of 1, 2-3, 4-7, 8-15 and 16 or more; a gap that fills up later no longer counts.
+- **The job:** another one starts the sequence from zero; a packet of the one before is `rx_stale` and changes nothing else. A job starts at 0, so losing the first packets is a gap; if the first number seen is 4096 or more, reception started late and it counts from there.
+- **Loss** is `Σ tx_pkts − Σ rx_unique`, with `rx_pkts` for a port that reports no sequence, so a duplicate does not make up for a lost packet. The receive thread updates these counters and those of 1.3.0 under one lock; where pcap gives no direction (Windows), packets with its own TX port are left out of the sequences.
+
+Limits:
+
+- A late packet counts as lost.
+- A port that only receives goes on adding up `rx_pkts` from one transmit to the next, while its sequence counters start from zero with each job.
+- On Windows, two drones with the same port number: the one that receives takes the packets of the other for its own and counts them without sequence.
+- The loss of a GUID is too high if only some of its packets have numbers: a numbered and an unnumbered stream sharing it, or TX ports past the cap.
+- Clearing the statistics while packets arrive, with numbers below 4096, shows those before as one gap.
+- The signature has no authentication: anyone on the network can forge packets and spoil the counters.
+- At most 16384 GUID and TX port pairs per RX port (about 12 MiB of memory); the rest are counted as in 1.3.0, and drone warns once in its log until all statistics are cleared.
+- The job is 8 bits and starts at random: 1 time in 128, the first transmit of a restarted drone takes one of the last two jobs that the receiver saw, and is counted wrong until the statistics are cleared.
+- ICMP does not pass the receive filter of drone, so ICMP streams are not counted.
+
 ## Invariants of the GUI (from CLAUDE.md)
 
 - `statsDock` is created at `client/mainwindow.cpp:129-135` and found again by `client/portstatswindow.cpp:349-358` (`findChild` and `tabifyDockWidget`). **[observed]**

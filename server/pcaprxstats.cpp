@@ -143,8 +143,20 @@ _skip_filter:
                 }
 #endif
                 if (guid != SignProtocol::kInvalidGuid) {
+                    uint sequenceGuid;
+                    quint32 seq;
+                    quint8 job, txPort;
+                    const bool numbered = SignProtocol::packetSequence(data,
+                                hdr->caplen, &sequenceGuid, &seq, &job,
+                                &txPort)
+                            // Without a direction our own packets come back
+                            && (isDirectional_ || txPort != quint8(portId_));
+
+                    QMutexLocker lock(&streamStatsLock_);
                     streamStats_[guid].rx_pkts++;
                     streamStats_[guid].rx_bytes += hdr->caplen;
+                    if (numbered)
+                        sequences_.add(guid, txPort, seq, job);
                 }
                 break;
             }
@@ -234,4 +246,19 @@ void PcapRxStats::updateRxStreamStats(StreamStats &streamStats)
         streamStats[guid].rx_bytes += sst.rx_bytes;
     }
     streamStats_.clear();
+}
+
+std::optional<SeqCounts> PcapRxStats::sequenceCounts(uint guid)
+{
+    QMutexLocker lock(&streamStatsLock_);
+    return sequences_.counts(guid);
+}
+
+void PcapRxStats::clearSequences(uint guid)
+{
+    QMutexLocker lock(&streamStatsLock_);
+    if (guid == UINT_MAX)
+        sequences_.clear();
+    else
+        sequences_.clear(guid);
 }

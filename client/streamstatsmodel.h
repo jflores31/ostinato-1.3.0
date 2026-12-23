@@ -70,7 +70,16 @@ private:
         quint64 latencySum;
         quint64 jitterSum;
         uint latencyCount;
+        // Of the elements with sequence numbers
+        bool hasSequence = false;
+        quint64 duplicates = 0;
+        quint64 reordered = 0;
+        quint64 late = 0;
     };
+    // Whether the sequence columns are shown, and the stat of a column
+    bool hasSequence() const;
+    int aggrColumns() const;
+    int aggrStat(int column) const;
     QList<Guid> guidList_;
     QList<PortGroupPort> portList_;
     QHash<Guid, QHash<PortGroupPort, StreamStats> > streamStats_;
