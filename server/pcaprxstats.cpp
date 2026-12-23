@@ -129,12 +129,11 @@ _skip_filter:
                 // Npcap (Windows) doesn't support direction, so packets
                 // Tx by PcapTxThread are received back by us here - use
                 // TxPort to filter out. TxPort is returned as byte 1 of
-                // ttagId (byte 0 is ttagId).
+                // ttagId (byte 0 is ttagId), on every platform.
                 // If TxPort is us ==> Tx Packet, so skip
                 // FIXME: remove once npcap supports pcap direction
                 if (SignProtocol::packetTtagId(data, hdr->caplen, &ttagId, &guid)
                         && (ttagId >> 8 != uint(portId_))) {
-                    ttagId &= 0xFF;
                     timing_->recordRxTime(portId_, guid, ttagId, hdr->ts);
                 }
 #else

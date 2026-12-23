@@ -482,6 +482,8 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
         portLock[portId]->lockForWrite();
         portInfo[portId]->resetStreamStatsAll();
         portLock[portId]->unlock();
+        // Also what this port sent and others received
+        StreamTiming::instance()->newJob(uint(portId));
     }
 
     for (int i = 0; i < request->port_id_size(); i++)

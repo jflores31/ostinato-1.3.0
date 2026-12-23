@@ -140,7 +140,7 @@ public:
     void stats(PortStats *stats);
     void resetStats() { epochStats_ = stats_; }
 
-    StreamTiming::Stats streamTimingStats(uint guid);
+    LatencySummary streamTimingStats(uint guid);
     void clearStreamTiming(uint guid = UINT_MAX);
 
     // FIXME: combine single and All calls?
@@ -193,7 +193,7 @@ protected:
     QReadWriteLock streamStatsLock_;
     //! \todo Need lock for stats access/update
 
-    const uint kTtagTimeInterval_{5}; // in seconds
+    const uint kTtagTimeInterval_{1}; // in seconds
 
     struct InterfaceInfo *interfaceInfo_;
     DeviceManager *deviceManager_;

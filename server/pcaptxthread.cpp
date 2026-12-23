@@ -26,6 +26,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "timestamp.h"
 #include "txpacket.h"
 
+#include <QDeadlineTimer>
 #include <QtDebug>
 
 #include <limits>
@@ -601,8 +602,16 @@ int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
         // XXX: The clock is the number of packets tried, not the number
         // sent, so a failed send does not move the T-Tag to another packet
         if (txPktsAttempted_ == nextTtagPkt_) {
-            ttagPkt = true;
-            ttagId = ttagId_;
+            // None without a signature, or if the last one of its GUID is too
+            // recent; the marker is used up either way
+            uint guid;
+            if (SignProtocol::packetGuid(pkt, pktLen, &guid)) {
+                if (const auto id = ttagIds_.next(guid,
+                            QDeadlineTimer::current().deadline())) {
+                    ttagPkt = true;
+                    ttagId = *id;
+                }
+            }
             // The T-Tag is written into the packet by sendTxPacket() just
             // for the send
 
@@ -621,8 +630,8 @@ int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
                 // used below for readability
                 quint32 newCksum = pktLen & 1 ?
                     quint16(~origCksum) + quint16(~0x221d) + 0x231d
-                                        + quint16(~0x6100) + (0x6100 | ttagId_) :
-                    quint16(~origCksum) + quint16(~0x0022) + (ttagId_ << 8 | 0x23);
+                                        + quint16(~0x6100) + (0x6100 | ttagId) :
+                    quint16(~origCksum) + quint16(~0x0022) + (ttagId << 8 | 0x23);
                 while (newCksum > 0xffff)
                     newCksum = (newCksum & 0xffff) + (newCksum >> 16);
                 // XXX: For IPv4/UDP, if ~newcksum is 0x0000 we are supposed to
@@ -631,7 +640,6 @@ int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
                 *cksum = qToBigEndian(quint16(~newCksum));
             }
 #endif
-            ttagId_++;
             nextTtagPkt_ += ttagDeltaMarkers_.at(ttagMarkerIndex_);
             ttagMarkerIndex_++;
             if (ttagMarkerIndex_ >= ttagDeltaMarkers_.size())

@@ -175,11 +175,7 @@ void TestSign::txPortByte()
 {
     Result r = parse(QByteArray(), validPacket(3, true));
     QVERIFY(r.ttagOk);
-#ifdef Q_OS_WIN32
     QCOMPARE(r.ttagId, 0x0307u);
-#else
-    QCOMPARE(r.ttagId, 7u);
-#endif
 }
 
 void TestSign::ttagPlaceholder()

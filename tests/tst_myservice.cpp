@@ -27,6 +27,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pcapbackend.h"
 #include "portmanager.h"
 #include "protocolmanager.h"
+#include "streamtiming.h"
 #include "version.h"
 
 #include <QSysInfo>
@@ -197,6 +198,19 @@ void receive(uint port, uint guid, const QList<quint32> &numbers,
     bench->pendingRx[guid].rx_pkts += quint64(numbers.size() + packets);
     for (quint32 seq : numbers)
         bench->rxSequences.add(guid, 0, seq, 1);
+}
+
+// 'count' latency samples of `guid`, of 1, 2, ... us, from txPort to rxPort
+void timePackets(uint txPort, uint rxPort, uint guid, int count)
+{
+    StreamTiming *timing = StreamTiming::instance();
+    for (int i = 0; i < count; i++) {
+        const uint ttagId = txPort << 8 | uint(i);
+        struct timespec sent = {100 + i, 0};
+        struct timespec received = {100 + i, long(i + 1) * 1000};
+        timing->recordTxTime(txPort, guid, ttagId, sent);
+        timing->recordRxTime(rxPort, guid, ttagId, received);
+    }
 }
 
 // Gives the port an enabled stream of one 64 byte packet, with stream id 1; with
@@ -511,6 +525,73 @@ private slots:
         QVERIFY(ofGuid(stats, 1));
         QCOMPARE(ofGuid(stats, 1)->rx_pkts(), quint64(1));
         QVERIFY(!ofGuid(stats, 1)->has_rx_unique());
+    }
+
+    void getStreamStatsHasLatency_data()
+    {
+        QTest::addColumn<int>("samples");
+        for (int n : {0, 1, 100, 101})
+            QTest::addRow("%d", n) << n;
+    }
+    void getStreamStatsHasLatency()
+    {
+        QFETCH(int, samples);
+        MyService service;
+        StreamTiming::instance()->clear(1);
+        receive(1, 1, {}, 1);
+        timePackets(0, 1, 1, samples);
+
+        const OstProto::StreamStatsList stats = streamStats(service, 1);
+
+        const OstProto::StreamStats *s = ofGuid(stats, 1);
+        QVERIFY(s);
+        QVERIFY(s->has_latency() && s->has_jitter());
+        // The mean of 1 to n us, and 1 us between two in a row
+        QCOMPARE(s->latency(), quint64(samples ? (samples + 1) * 500 : 0));
+        QCOMPARE(s->jitter(), quint64(samples > 1 ? 1000 : 0));
+        QCOMPARE(s->has_latency_samples(), samples > 0);
+        QCOMPARE(s->has_latency_min(), samples > 0);
+        QCOMPARE(s->has_latency_max(), samples > 0);
+        QCOMPARE(s->has_latency_stddev(), samples > 0);
+        QCOMPARE(s->has_timestamp_source(), samples > 0);
+        QCOMPARE(s->has_latency_p50(), samples >= 2);
+        QCOMPARE(s->has_latency_p95(), samples >= 20);
+        QCOMPARE(s->has_latency_p99(), samples >= 100);
+        QVERIFY(!s->has_latency_p999());
+        QCOMPARE(s->has_ipdv_min(), samples >= 2);
+        QCOMPARE(s->has_ipdv_max(), samples >= 2);
+        QCOMPARE(s->has_ipdv_p99_abs(), samples >= 101);
+        if (samples) {
+            QCOMPARE(s->latency_samples(), quint64(samples));
+            QCOMPARE(s->latency_min(), qint64(1000));
+            QCOMPARE(s->latency_max(), qint64(samples * 1000));
+            QCOMPARE(s->timestamp_source(), std::string("software-pcap"));
+        }
+    }
+
+    // Latency is that of the last transmit, also on the port that only receives
+    void startClearsLatencyOnEveryReceiver()
+    {
+        MyService service;
+        StreamTiming::instance()->clear(1);
+        receive(1, 1, {}, 1);
+        receive(1, 2, {}, 1);
+        timePackets(0, 1, 1, 3);
+        timePackets(1, 1, 2, 3);
+        addStream(service, 0);
+
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        const OstProto::StreamStatsList stats = streamStats(service, 1);
+        const OstProto::StreamStats *s = ofGuid(stats, 1);
+        QVERIFY(s);
+        QCOMPARE(s->rx_pkts(), quint64(1)); // counters stay, as in 1.3.0
+        QCOMPARE(s->latency(), quint64(0));
+        QVERIFY(!s->has_latency_samples());
+        // Sent by a port that did not start
+        QVERIFY(ofGuid(stats, 2));
+        QCOMPARE(ofGuid(stats, 2)->latency_samples(), quint64(3));
     }
 
     void getStatsHasAttemptsAndFailures()

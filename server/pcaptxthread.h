@@ -117,7 +117,7 @@ private:
     PcapTxStats *sampler_{nullptr};
     StreamStats streamStats_;
     QMutex streamStatsLock_;
-    quint8 ttagId_{0};
+    TtagIds ttagIds_; // never cleared
 
     double lastTxDuration_{0.0}; // in secs
 

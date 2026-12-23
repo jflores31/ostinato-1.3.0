@@ -524,6 +524,9 @@ private slots:
         QCOMPARE(stream.value("tx_duration").toDouble(), 0.5);
         QVERIFY(stream.contains("sequence"));
         QVERIFY2(stream.value("sequence").isNull(), run.dump().constData());
+        QVERIFY(stream.contains("latency_stats"));
+        QVERIFY2(stream.value("latency_stats").isNull(),
+                 run.dump().constData());
         QCOMPARE(QJsonDocument::fromJson(readFile(report)).object(), run.doc);
     }
 
@@ -547,6 +550,84 @@ private slots:
             {"gaps", QJsonObject{{"1", 6}, {"2-3", 7}, {"4-7", 8},
                                  {"8-15", 9}, {"16+", 10}}}};
         QCOMPARE(stream.value("sequence").toObject(), expected);
+    }
+
+    void runReportsLatencyStats()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.latency.set_latency(4000);
+        drone.latency.set_latency_samples(120);
+        drone.latency.set_latency_min(-5);
+        drone.latency.set_latency_max(9000);
+        drone.latency.set_latency_stddev(12.5);
+        drone.latency.set_latency_p50(3000);
+        drone.latency.set_latency_p95(5000);
+        drone.latency.set_latency_p99(8000);
+        drone.latency.set_ipdv_min(-700);
+        drone.latency.set_ipdv_max(500);
+        drone.latency.set_ipdv_p99_abs(650);
+        drone.latency.set_timestamp_source("software-pcap");
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "2", "--streams", ostm});
+        CLI_COMPARE(run, "0 ok");
+        const QJsonObject stream =
+            run.doc.value("stream_stats").toArray().at(0).toObject();
+        QCOMPARE(stream.value("latency").toInt(), 4000);
+        const QJsonObject expected{
+            {"samples", 120}, {"min_ns", -5}, {"max_ns", 9000},
+            {"stddev_ns", 12.5}, {"p50_ns", 3000}, {"p95_ns", 5000},
+            {"p99_ns", 8000}, {"p999_ns", QJsonValue::Null},
+            {"ipdv", QJsonObject{{"min_ns", -700}, {"max_ns", 500},
+                                 {"p99_abs_ns", 650}}},
+            {"timestamp_source", "software-pcap"}};
+        QCOMPARE(stream.value("latency_stats").toObject(), expected);
+    }
+
+    // Too few samples for a percentile, or for IPDV: null, not zero
+    void runReportsMissingLatencyAsNull_data()
+    {
+        QTest::addColumn<int>("samples");
+        QTest::newRow("one sample") << 1;
+        QTest::newRow("two samples") << 2;
+    }
+
+    void runReportsMissingLatencyAsNull()
+    {
+        QFETCH(int, samples);
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.latency.set_latency_samples(quint64(samples));
+        if (samples > 1) {
+            drone.latency.set_latency_p50(3000);
+            drone.latency.set_ipdv_min(-7);
+            drone.latency.set_ipdv_max(-7);
+        }
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "2", "--streams", ostm});
+        CLI_COMPARE(run, "0 ok");
+        const QJsonObject latency = run.doc.value("stream_stats").toArray()
+            .at(0).toObject().value("latency_stats").toObject();
+        QCOMPARE(latency.value("samples").toInt(), samples);
+        QCOMPARE(latency.value("p50_ns"),
+                 samples > 1 ? QJsonValue(3000) : QJsonValue(QJsonValue::Null));
+        for (const char *key : {"p95_ns", "p99_ns", "p999_ns"}) {
+            QVERIFY2(latency.contains(key), key);
+            QVERIFY2(latency.value(key).isNull(), key);
+        }
+        QVERIFY(latency.contains("ipdv"));
+        const QJsonObject ipdv{{"min_ns", -7}, {"max_ns", -7},
+                               {"p99_abs_ns", QJsonValue::Null}};
+        QCOMPARE(latency.value("ipdv"), samples > 1
+                     ? QJsonValue(ipdv) : QJsonValue(QJsonValue::Null));
     }
 
     // A 1.3.0 drone does not say that nothing failed

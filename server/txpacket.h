@@ -35,6 +35,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <algorithm>
 #include <cstring>
+#include <optional>
 
 // The T-Tag is the TTag TLV of the Sign protocol trailer; its place is counted
 // from the end of the packet (see common/sign.h):
@@ -52,6 +53,40 @@ constexpr int kSequenceTrailerSize = 18;   // the whole trailer
 constexpr int kSequenceValueOffset = 17;   // job (1 byte) and sequence (3)
 constexpr int kSequenceTypeLenOffset = 13; // 0x86 in the list, 0x85 as sent
 constexpr int kSequenceGuidOffset = 10;    // the 3 bytes of the GUID
+
+// The T-Tag ids, one series for each GUID. Never cleared: an id that went back
+// to 0 would pair a packet still in flight with one of the next transmit.
+// shortcut: it keeps 24 bytes of every GUID marked since drone started; drop
+// those older than 32 s if that ever counts
+class TtagIds
+{
+public:
+    // The id of the mark of a packet of 'guid'; none if its last one is too
+    // recent
+    std::optional<quint8> next(uint guid, qint64 nowMs)
+    {
+        auto last = last_.find(guid);
+        if (last == last_.end()) {
+            last_.insert(guid, {nowMs, 0});
+            return 0;
+        }
+        if (nowMs - last->ms < kSpacingMs)
+            return std::nullopt;
+        last->ms = nowMs;
+        return ++last->id;
+    }
+
+private:
+    // No id repeats in 256 of these, 32 s: longer than drone keeps a sent mark
+    static constexpr qint64 kSpacingMs = 125;
+
+    struct Last
+    {
+        qint64 ms;
+        quint8 id;
+    };
+    QHash<uint, Last> last_;
+};
 
 // The sequence counters of a packet list, one per GUID: streams that share a
 // GUID share its sequence, because the receiver tells them apart by nothing

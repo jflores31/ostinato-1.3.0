@@ -26,6 +26,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QPair>
 #include <QStringList>
 
+#include <optional>
+
 namespace OstProto {
     class StreamStatsList;
 }
@@ -75,9 +77,22 @@ private:
         quint64 duplicates = 0;
         quint64 reordered = 0;
         quint64 late = 0;
+        // Of the elements with latency samples: the averages weigh each port
+        // by its samples and pairs, unless one with latency has none
+        bool hasLatency = false;
+        bool unweighted = false;
+        double samples = 0;
+        double weightedLatency = 0;
+        double pairs = 0;
+        double weightedJitter = 0;
+        // The worst port
+        std::optional<quint64> p99Latency;
+        std::optional<quint64> maxIpdv;
     };
-    // Whether the sequence columns are shown, and the stat of a column
+    // Whether the sequence and latency columns are shown, and the stat of a
+    // column
     bool hasSequence() const;
+    bool hasLatency() const;
     int aggrColumns() const;
     int aggrStat(int column) const;
     QList<Guid> guidList_;

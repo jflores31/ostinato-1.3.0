@@ -388,9 +388,7 @@ bool SignProtocol::packetTtagId(const uchar *pkt, int pktLen, uint *ttagId, uint
             foundGuid = (uint(pkt[i - 3]) << 16) | (uint(pkt[i - 2]) << 8)
                         | uint(pkt[i - 1]);
         } else if (t == kTypeLenTxPort) {
-#ifdef Q_OS_WIN32
             foundTtag |= uint(pkt[i - 1]) << 8;
-#endif
         }
         i -= 1 + len; // move to next TLV
     }

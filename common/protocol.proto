@@ -339,6 +339,21 @@ message StreamStats {
     optional uint64 rx_late = 19;   // older than the window of drone
     optional uint64 rx_stale = 20;  // of the transmit before
     repeated uint64 rx_gap_histogram = 21; // 1, 2-3, 4-7, 8-15, 16 or more
+
+    // Latency of the samples of this port, in nanoseconds; only with samples.
+    // A percentile needs enough of them, IPDV (RFC 3393) needs two
+    optional uint64 latency_samples = 22;
+    optional sint64 latency_min = 23;
+    optional sint64 latency_max = 24;
+    optional uint64 latency_p50 = 25;
+    optional uint64 latency_p95 = 26;
+    optional uint64 latency_p99 = 27;
+    optional uint64 latency_p999 = 28;
+    optional double latency_stddev = 29;
+    optional sint64 ipdv_min = 30;
+    optional sint64 ipdv_max = 31;
+    optional uint64 ipdv_p99_abs = 32;
+    optional string timestamp_source = 33; // "software-pcap"
 }
 
 message StreamStatsList {

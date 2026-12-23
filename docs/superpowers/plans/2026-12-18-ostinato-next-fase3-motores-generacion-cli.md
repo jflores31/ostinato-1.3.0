@@ -122,7 +122,7 @@ common/streamrandom.h                 aleatorio repetible por semilla (OST-404b)
 server/schedulereport.h               informe del horario de Interleaved (OST-404c)
 server/seqtracker.h                   secuencia: únicos, duplicados, reordenamiento, huecos (OST-406a)
 server/latencystats.h                 histograma, percentiles e IPDV (OST-406b)
-common/ratelayers.h                   bytes L1, L2 y L3 (OST-406b)
+common/ratelayers.h                   bytes L1, L2 y L3 (OST-406c)
 server/externaljob.{h,cpp}            proceso de un motor externo supervisado (OST-407a, OST-408)
 server/engines/                       engineport.*, trexstl.*, trexastf.*, moongen.*, trex/ost_trex_run.py (OST-407)
 tests/fakeengine.cpp                  motor falso: ok, error, cuelgue, caída, hijos (OST-407a, 408)
@@ -133,7 +133,7 @@ docs/next/ENGINE_ADAPTERS.md          los adaptadores y lo que solo se valida en
 ## Orden y ciclo
 
 ```
-Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─► 404c ─► 405 ─► 406a ─► 406b ─► 407a ─► 407b ─► 407c ─► 408 ─► Cierre
+Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─► 404c ─► 405 ─► 406a ─► 406b ─► 406c ─► 407a ─► 407b ─► 407c ─► 408 ─► Cierre
 ```
 
 - **OST-400 primero:** es la línea base antes de que OST-403 y OST-405 toquen el TX.
@@ -144,7 +144,7 @@ Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─�
   - OST-406a, la secuencia (405);
   - OST-407, `JobLifecycle` (402) y la CLI (401);
   - OST-408, `ExternalJob` (407a).
-- **Puntos de corte:** tras OST-401 hay CLI; tras OST-403, contrato y backend PCAP; tras OST-406b, toda la analítica.
+- **Puntos de corte:** tras OST-401 hay CLI; tras OST-403, contrato y backend PCAP; tras OST-406c, toda la analítica.
 
 | Tarea | Riesgo | Scout (además de lo ya mapeado) | Revisión de Opus | Tu aprobación |
 |---|---|---|---|---|
@@ -644,6 +644,8 @@ public:
 
 ### Tarea OST-406b: percentiles, IPDV, capas de tasa, precisión de la tasa y temporización (ANA-004, ANA-006, ANA-007, GEN-008; F-08, F-11, F-12)
 
+> **Dividida el 2026-12-23, antes de empezar.** OST-406b es la latencia (ANA-006, ANA-007; F-11, F-12), con los cambios de su brief: percentiles solo con muestras suficientes, el puerto TX en la clave, una marca por segundo en lugar de cada 5 s, ids de marca por GUID, emparejado al anotar, y `latency_min` y `latency_max` con signo. OST-406c es la tasa: `common/ratelayers.h`, el reloj monótono de Linux en `server/timestamp.h`, la tasa pedida frente a la conseguida (ANA-004, GEN-008; F-08) y activar "Stream Statistics" desde la CLI, que hoy solo puede la GUI. Cada una, con su brief, su aprobación y su commit.
+
 **Archivos:**
 - Crear `server/latencystats.h`, `common/ratelayers.h`, `tests/tst_latencystats.cpp` y `tests/tst_streamtiming.cpp`.
 - Modificar:
@@ -678,7 +680,7 @@ RateLayers rateLayers(quint64 pkts, quint64 bytesNoFcs, quint32 l2HeaderBytes);
 - `jitter` (campo 5) se queda para 1.3.0 y queda documentada como la media de |IPDV|.
 - `timestamp_source` es `"software-pcap"`.
 
-- [ ] **Paso 1: tests que fallan:**
+- [x] **Paso 1: tests que fallan:**
   - **`tst_latencystats`:**
     - `knownDatasetQuantiles`: 1..10 000 µs da p50, p95, p99 y p99.9 dentro del 1 %, y media y desviación exactas;
     - `emptyAndSingle`: sin NaN;
@@ -691,10 +693,20 @@ RateLayers rateLayers(quint64 pkts, quint64 bytesNoFcs, quint32 l2HeaderBytes);
     - `gcUsesInjectedClock`.
   - **`tst_timestamp`:** `linuxClockIsMonotonic` (solo Linux; en Windows, `QSKIP` con el motivo, y no cuenta).
   - **`tst_scenario`:** `rateLayers_data`, con 64 bytes y 14 de cabecera.
-- [ ] **Paso 2:** ver que fallan.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar.
+- [x] **Paso 4:** ctest en las cinco configuraciones.
+- [x] **Paso 5:** commit `feat: latency percentiles, IPDV, rate layers and job-scoped stream timing`.
+
+### Tarea OST-406c: tasa pedida y conseguida, y puertos que solo reciben (ANA-004, GEN-008; F-08)
+
+Separada de OST-406b el 2026-12-23. Archivos, interfaces y tests: su brief, `docs/ai/implementation-briefs/OST-406c-rate-accuracy.md`. De la lista de OST-406b son suyos `common/ratelayers.h`, `rateLayers_data` y `linuxClockIsMonotonic`.
+
+- [ ] **Paso 1:** aprobación del brief (riesgo alto).
+- [ ] **Paso 2:** tests que fallan.
 - [ ] **Paso 3:** implementar.
 - [ ] **Paso 4:** ctest en las cinco configuraciones.
-- [ ] **Paso 5:** commit `feat: latency percentiles, IPDV, rate layers and job-scoped stream timing`.
+- [ ] **Paso 5:** commit.
 
 ---
 

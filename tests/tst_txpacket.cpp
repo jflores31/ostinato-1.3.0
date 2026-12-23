@@ -280,6 +280,8 @@ private slots:
     void sequenceWraps();
     void newJobStartsAtZero();
     void stampWithTtagKeepsBoth();
+    void ttagIdsPerGuid();
+    void ttagIdsNotRepeatedIn30s();
     void notStamped();
     void l4ChecksumOffset_data();
     void l4ChecksumOffset();
@@ -723,6 +725,40 @@ void TestTxPacket::stampWithTtagKeepsBoth()
     QCOMPARE(ttagId, 0x5cu);
     QCOMPARE(guid, 0x42u);
     QCOMPARE(pkt, listed);
+}
+
+void TestTxPacket::ttagIdsPerGuid()
+{
+    TtagIds ids;
+    QCOMPARE(ids.next(1, 0), std::optional<quint8>(0));
+    QCOMPARE(ids.next(2, 0), std::optional<quint8>(0));
+    // 125 ms apart, those of a GUID; a refused one uses no id
+    QCOMPARE(ids.next(1, 124), std::optional<quint8>());
+    QCOMPARE(ids.next(1, 125), std::optional<quint8>(1));
+    QCOMPARE(ids.next(1, 249), std::optional<quint8>());
+    QCOMPARE(ids.next(2, 1000), std::optional<quint8>(1));
+}
+
+void TestTxPacket::ttagIdsNotRepeatedIn30s()
+{
+    // A mark due every millisecond, for 70 s
+    TtagIds ids;
+    QList<qint64> lastUse(256, -1);
+    qint64 previous = -1;
+    int marks = 0;
+    for (qint64 now = 0; now < 70000; now++) {
+        const std::optional<quint8> id = ids.next(7, now);
+        if (!id)
+            continue;
+        if (previous >= 0)
+            QCOMPARE(now - previous, qint64(125));
+        previous = now;
+        if (lastUse[*id] >= 0)
+            QVERIFY(now - lastUse[*id] > 30000);
+        lastUse[*id] = now;
+        marks++;
+    }
+    QCOMPARE(marks, 560);
 }
 
 void TestTxPacket::notStamped()

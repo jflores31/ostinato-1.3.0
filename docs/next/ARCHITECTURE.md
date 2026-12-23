@@ -58,7 +58,7 @@ flowchart LR
 3c. **Engine (OST-403).** `server/pcapbackend.*` (`PcapBackend`) is the libpcap/Npcap engine of one port. `PortManager` creates one per port and destroys them before the ports, which stops a transmit in progress; `MyService` starts, stops and asks for the manifest through it, under the lock of the port. A packet list that fails for lack of memory ends the job in `Failed`, does not start the port and leaves it dirty; a start on a port that transmits does nothing.
 4. **Ports.** `server/portmanager.cpp:49-103` creates the ports; `server/abstractport.cpp` builds the packet list (`updatePacketList` :226, sequential :243, interleaved :480, `loopNextPacketSet` :344 and :367, `appendToPacketList` :375).
 5. **Transmit.** `server/pcaptransmitter.cpp` starts `PcapTxThread` (`server/pcaptxthread.cpp`: `run`, `sendQueueTransmit`, `stop`; its destructor stops and waits for the thread). The thread counts the packets sent, attempted and failed in `StatsTuple`; `PcapTxStats::sample()` copies them to the port once a second and when a transmit ends. `PortStats.tx_attempts` and `tx_failures` come from them on every platform, while `tx_pkts` is the counter of the interface on Linux and BSD.
-6. **Receive and statistics.** `server/pcaprxstats.cpp:50-143` opens the interface (`pcap_open_live`) and reads with `pcap_next_ex`; latency and jitter are in `server/streamtiming.cpp`; T-Tag stats in `server/pcaptxttagstats.h`.
+6. **Receive and statistics.** `server/pcaprxstats.cpp:50-143` opens the interface (`pcap_open_live`) and reads with `pcap_next_ex`; latency and IPDV are in `server/streamtiming.cpp` and `server/latencystats.h` (see [Latency and IPDV](#latency-and-ipdv)); T-Tag stats in `server/pcaptxttagstats.h`.
 
 The port classes are declared in `server/pcapport.h` (`PortMonitor` :100, `PortCapturer` :122, `EmulationTransceiver` :148) and created at `server/pcapport.cpp:32-38`. All the lines above are **[observed]**.
 
@@ -117,6 +117,29 @@ Limits:
 - At most 16384 GUID and TX port pairs per RX port (about 12 MiB of memory); the rest are counted as in 1.3.0, and drone warns once in its log until all statistics are cleared.
 - The job is 8 bits and starts at random: 1 time in 128, the first transmit of a restarted drone takes one of the last two jobs that the receiver saw, and is counted wrong until the statistics are cleared.
 - ICMP does not pass the receive filter of drone, so ICMP streams are not counted.
+
+## Latency and IPDV
+
+drone marks one packet of each stream every second of its schedule (every 5 s in 1.3.0) with a T-Tag id, and measures the marked packets that it sends on one port and receives on another (OST-406b). `getStreamStats` gives the results in `latency` (4), `jitter` (5) and `latency_samples` to `timestamp_source` (22 to 33) of `StreamStats`, on the port that receives, all in nanoseconds. The GUI shows the mean, the jitter, the 99th percentile and the largest IPDV; `ostinato-cli` all of them, in `latency_stats`.
+
+- **The time** of a packet is the one pcap gives it (`timestamp_source` is `software-pcap`): the clock of the computer, with a resolution of 1 µs. It includes the time in the stack of the system. A step of that clock between the two moments is part of the latency.
+- **Latency** is the time received minus the time sent. `latency_min` and `latency_max` keep the sign; a negative one counts as 0 in the percentiles, and `latency` is 0 if the mean is negative.
+- **Percentiles** are the sample number `ceil(p * n)` of the sorted ones, from a histogram, within 0.8 %. One is given only with enough samples: 2 for p50, 20 for p95, 100 for p99 and 1000 for p99.9, that is 100 s and 17 minutes for the last two.
+- **IPDV** (RFC 3393) is the latency of a sample minus that of the one before in order of measurement, of the same TX port and GUID; with a sample a second, it is the change from one second to the next. `ipdv_min` and `ipdv_max` are signed; `ipdv_p99_abs` is the 99th percentile of the absolute value, and `jitter` its mean, as in 1.3.0.
+- **Pairing** (`server/streamtiming.cpp`). The key is the TX port, the GUID and the T-Tag id, all in the signature. Whichever record comes second makes the sample: a received one waits 2 s for its other half, a sent one 30 s, by a monotonic clock. Only the first copy of a packet counts.
+- **The id** has 8 bits and is one series per GUID (`TtagIds`, `server/txpacket.h`), with 125 ms or more between two marks, so that none repeats in 32 s. The series goes on from one transmit to the next: if it went back to 0, a packet still in flight would be paired with one of the new transmit.
+- **One transmit.** A start drops the pending records and the samples of what that TX port sent, on every port of the drone.
+
+Limits:
+
+- Both ports have to be of the same drone. Two drones have no common clock, and nothing is paired; if the TX port number, the GUID and the id are by chance the same, a packet of the other drone can be taken for one of this one.
+- A port that only receives goes on adding up `rx_pkts` from one transmit to the next, while its latency starts again with each one.
+- A packet received on two ports gives one sample, on the first that sees it.
+- Streams that share a GUID share its marks: about 8 samples a second for all of them. More than 8 streams have fewer than one each.
+- At most 1 048 576 marks in a turn of a sequential list, 12 days of schedule; the rest has none, with a warning in the log of drone.
+- At most 524 288 sent and 131 072 received packets waiting (36 MiB), and 16384 GUID and TX port pairs per RX port; the rest is not measured, and drone warns once in its log. Those 16384, with latencies spread between 1 and 10 ms, take 167 MiB per RX port after 1000 samples each and 296 MiB after 10000.
+- The signature has no authentication: anyone on the network can send back a copy of a marked packet and give a false sample.
+- ICMP does not pass the receive filter of drone, so ICMP streams are not measured.
 
 ## Invariants of the GUI (from CLAUDE.md)
 

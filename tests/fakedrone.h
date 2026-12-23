@@ -306,6 +306,7 @@ public:
             for (int count : {6, 7, 8, 9, 10})
                 stats->add_rx_gap_histogram(quint64(count));
         }
+        stats->MergeFrom(latency);
         done->Run();
     }
 
@@ -320,6 +321,7 @@ public:
     quint64 txFailures{2};
     bool sendsCounters{true};   // false: a 1.3.0 drone, with neither of them
     bool sequences{false};      // the stream has sequence numbers
+    OstProto::StreamStats latency; // more fields of the stream stats
     QString buildError;
     bool refuseAdd{false};
     bool dropAtBuild{false};

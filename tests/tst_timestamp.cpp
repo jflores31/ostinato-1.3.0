@@ -220,9 +220,9 @@ void TestTimestamp::streamTimingLatencyAbove2s()
     QVERIFY(st->recordTxTime(1, 5, 1, tx1));
     QVERIFY(st->recordRxTime(1, 5, 1, rx1));
 
-    StreamTiming::Stats s = st->stats(1, 5);
-    QCOMPARE(s.latency, quint64(2375000000ULL));
-    QCOMPARE(s.jitter, quint64(2750000000ULL));
+    const LatencySummary s = st->stats(1, 5);
+    QCOMPARE(s.meanNs, 2375000000.0);
+    QCOMPARE(s.ipdvMeanAbsNs, 2750000000.0);
 }
 
 QTEST_GUILESS_MAIN(TestTimestamp)

@@ -133,6 +133,17 @@ These are fields of the stream (`common/protocol.proto`). They need a drone that
  "gaps": {"1": 1, "2-3": 0, "4-7": 0, "8-15": 0, "16+": 0}}
 ```
 
+- It also has `latency_stats`: `null` if the port measured nothing of the stream (or a 1.3.0 drone, which does not give it), or its latency in nanoseconds, with the definitions of [ARCHITECTURE.md](ARCHITECTURE.md#latency-and-ipdv). `latency` is still the mean and `jitter` the mean of the absolute IPDV:
+
+```json
+{"samples": 120, "min_ns": 41000, "max_ns": 98000, "stddev_ns": 9120.5,
+ "p50_ns": 52480, "p95_ns": 71168, "p99_ns": 90624, "p999_ns": null,
+ "ipdv": {"min_ns": -31000, "max_ns": 40000, "p99_abs_ns": 38656},
+ "timestamp_source": "software-pcap"}
+```
+
+- A percentile without enough samples is `null` (2 for p50, 20 for p95, 100 for p99, 1000 for p99.9; drone takes one a second), and so is `ipdv` with one sample.
+
 ## schedule
 
 `schedule` says what the schedule of each `interleaved` port gives its streams, without connecting to any drone. `sequential` ports and disabled streams are left out.

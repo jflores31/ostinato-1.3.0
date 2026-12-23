@@ -85,7 +85,19 @@ inline std::vector<std::string> compatFieldsAfterFixtures()
             "OstProto.StreamStats.rx_reordered",
             "OstProto.StreamStats.rx_max_reorder_depth",
             "OstProto.StreamStats.rx_late",
-            "OstProto.StreamStats.rx_stale"};
+            "OstProto.StreamStats.rx_stale",
+            "OstProto.StreamStats.latency_samples",
+            "OstProto.StreamStats.latency_min",
+            "OstProto.StreamStats.latency_max",
+            "OstProto.StreamStats.latency_p50",
+            "OstProto.StreamStats.latency_p95",
+            "OstProto.StreamStats.latency_p99",
+            "OstProto.StreamStats.latency_p999",
+            "OstProto.StreamStats.latency_stddev",
+            "OstProto.StreamStats.ipdv_min",
+            "OstProto.StreamStats.ipdv_max",
+            "OstProto.StreamStats.ipdv_p99_abs",
+            "OstProto.StreamStats.timestamp_source"};
 }
 
 // The same for repeated fields, which are never required

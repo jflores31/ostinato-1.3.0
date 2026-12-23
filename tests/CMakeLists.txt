@@ -143,6 +143,18 @@ ost_add_test(tst_timestamp
     LIBS ostproto ostversion)
 target_compile_definitions(tst_timestamp PRIVATE WIN32_LEAN_AND_MEAN)
 
+# Histogram of latency and IPDV (server/latencystats.h)
+ost_add_test(tst_latencystats
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+
+# Pairing of the marked packets of drone (server/streamtiming.cpp)
+ost_add_test(tst_streamtiming
+    SOURCES linkstubs.cpp ${PROJECT_SOURCE_DIR}/server/streamtiming.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostproto ostversion)
+target_compile_definitions(tst_streamtiming PRIVATE WIN32_LEAN_AND_MEAN)
+
 # Failed sends are not counted as sent, T-Tag restored (server/txpacket.h)
 ost_add_test(tst_txpacket
     SOURCES linkstubs.cpp

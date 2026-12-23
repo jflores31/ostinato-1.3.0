@@ -578,6 +578,35 @@ QJsonValue sequenceCounts(const OstProto::StreamStats &s)
         {"gaps", gaps}};
 }
 
+// The latency of the samples of a stream; null if there is none
+QJsonValue latencyStats(const OstProto::StreamStats &s)
+{
+    if (!s.latency_samples())
+        return QJsonValue::Null;
+
+    // null: too few samples for it
+    const auto orNull = [](bool has, quint64 ns) {
+        return has ? QJsonValue(qint64(ns)) : QJsonValue(QJsonValue::Null);
+    };
+    QJsonValue ipdv(QJsonValue::Null);
+    if (s.has_ipdv_min())
+        ipdv = QJsonObject{
+            {"min_ns", qint64(s.ipdv_min())},
+            {"max_ns", qint64(s.ipdv_max())},
+            {"p99_abs_ns", orNull(s.has_ipdv_p99_abs(), s.ipdv_p99_abs())}};
+    return QJsonObject{
+        {"samples", qint64(s.latency_samples())},
+        {"min_ns", qint64(s.latency_min())},
+        {"max_ns", qint64(s.latency_max())},
+        {"stddev_ns", s.latency_stddev()},
+        {"p50_ns", orNull(s.has_latency_p50(), s.latency_p50())},
+        {"p95_ns", orNull(s.has_latency_p95(), s.latency_p95())},
+        {"p99_ns", orNull(s.has_latency_p99(), s.latency_p99())},
+        {"p999_ns", orNull(s.has_latency_p999(), s.latency_p999())},
+        {"ipdv", ipdv},
+        {"timestamp_source", QString::fromStdString(s.timestamp_source())}};
+}
+
 // What a port that has stopped sent
 CliExit portResult(Target &t, QJsonObject *result, QJsonObject &doc)
 {
@@ -602,7 +631,8 @@ CliExit portResult(Target &t, QJsonObject *result, QJsonObject &doc)
             {"tx_duration", s.tx_duration()},
             {"latency", qint64(s.latency())},
             {"jitter", qint64(s.jitter())},
-            {"sequence", sequenceCounts(s)}});
+            {"sequence", sequenceCounts(s)},
+            {"latency_stats", latencyStats(s)}});
     }
 
     const OstProto::PortStats &stats = t.stats;

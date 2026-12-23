@@ -720,10 +720,10 @@ int AbstractPort::updatePacketListInterleaved()
 
         // XXX: TTag repeat interval calculation:
         // CASE 1. pktListDuration < kTtagTimeInterval:
-        //      e.g. if pktListDuration is 1sec and TtagTimerInterval is 5s, we
+        //      e.g. if pktListDuration is 200ms and TtagTimerInterval is 1s, we
         //      skip 5 times total packets before we repeat the markers
         // CASE 2. pktListDuration > kTtagTimeInterval:
-        //      e.g. if pktListDuration is 7sec and TtagTimerInterval is 5s, we
+        //      e.g. if pktListDuration is 1.4s and TtagTimerInterval is 1s, we
         //      skip repeat markers every pktList iteration
         const uint ttagRepeatInterval = ttagMarkers.isEmpty() ? 0 :
                      ttagRepeatPasses(kTtagTimeInterval_*1e9,
@@ -780,7 +780,7 @@ void AbstractPort::stats(PortStats *stats)
                         stats_.rxFrameErrors + (maxStatsValue_ - epochStats_.rxFrameErrors);
 }
 
-StreamTiming::Stats AbstractPort::streamTimingStats(uint guid)
+LatencySummary AbstractPort::streamTimingStats(uint guid)
 {
     return streamTiming_->stats(id(), guid);
 }
@@ -794,14 +794,35 @@ void AbstractPort::addStreamStats(uint guid, const StreamStatsTuple &sst,
         double txDuration, OstProto::StreamStatsList *stats)
 {
     OstProto::StreamStats *s = stats->add_stream_stats();
-    StreamTiming::Stats t = streamTimingStats(guid);
+    const LatencySummary t = streamTimingStats(guid);
 
     s->mutable_stream_guid()->set_id(guid);
     s->mutable_port_id()->set_id(id());
 
     s->set_tx_duration(txDuration);
-    s->set_latency(t.latency);
-    s->set_jitter(t.jitter);
+    s->set_latency(quint64(qMax(t.meanNs, 0.0)));
+    s->set_jitter(quint64(t.ipdvMeanAbsNs));
+    if (t.samples) {
+        s->set_latency_samples(t.samples);
+        s->set_latency_min(t.minNs);
+        s->set_latency_max(t.maxNs);
+        s->set_latency_stddev(t.stddevNs);
+        if (t.p50Ns)
+            s->set_latency_p50(*t.p50Ns);
+        if (t.p95Ns)
+            s->set_latency_p95(*t.p95Ns);
+        if (t.p99Ns)
+            s->set_latency_p99(*t.p99Ns);
+        if (t.p999Ns)
+            s->set_latency_p999(*t.p999Ns);
+        if (t.pairs) {
+            s->set_ipdv_min(t.ipdvMinNs);
+            s->set_ipdv_max(t.ipdvMaxNs);
+        }
+        if (t.ipdvP99AbsNs)
+            s->set_ipdv_p99_abs(*t.ipdvP99AbsNs);
+        s->set_timestamp_source("software-pcap");
+    }
 
     s->set_tx_pkts(sst.tx_pkts);
     s->set_tx_bytes(sst.tx_bytes);
