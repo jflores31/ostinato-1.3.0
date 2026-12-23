@@ -103,7 +103,7 @@ void MyService::getPortConfig(::google::protobuf::RpcController* /*controller*/,
         int id;
 
         id = request->port_id(i).id();
-        if (id < portInfo.size())
+        if ((id >= 0) && (id < portInfo.size()))
         {
             OstProto::Port    *p;
 
@@ -138,7 +138,7 @@ void MyService::modifyPort(::google::protobuf::RpcController* /*controller*/,
 
         port = request->port(i);
         id = port.port_id().id();
-        if (id < portInfo.size())
+        if ((id >= 0) && (id < portInfo.size()))
         {
             bool dirty;
 
