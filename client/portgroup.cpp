@@ -22,8 +22,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "framecutwarning.h"
 #include "jumpurl.h"
 #include "log.h"
+#include "rpctlsstore.h"
 #include "rpctokenstore.h"
 #include "settings.h"
+
+#include "rpctls.h"
 
 #include "emulproto.pb.h"
 #include "fileformat.pb.h"
@@ -43,6 +46,22 @@ using ::google::protobuf::NewCallback;
 
 extern QMainWindow *mainWindow;
 #include "version.h"
+
+namespace {
+
+// The call ended with its connection (PbRpcController::ConnectionLost()):
+// what its callback works on (the ports...) may be gone too, and
+// on_rpcChannel_disconnected() has already logged it. Frees the controller
+// and returns true.
+bool droppedWithConnection(PbRpcController *controller)
+{
+    if (!controller->ConnectionLost())
+        return false;
+    delete controller;
+    return true;
+}
+
+} // namespace
 
 quint32 PortGroup::mPortGroupAllocId = 0;
 
@@ -81,6 +100,10 @@ PortGroup::PortGroup(QString serverName, quint16 port)
     rpcChannel->setCallTimeout(callTimeout);
     connect(rpcChannel, &PbRpcChannel::callTimedOut,
         this, &PortGroup::on_rpcChannel_callTimedOut);
+    connect(rpcChannel, &PbRpcChannel::tlsCertificateUnknown,
+        this, &PortGroup::on_rpcChannel_tlsCertificateUnknown);
+    connect(rpcChannel, &PbRpcChannel::tlsCertificateMismatch,
+        this, &PortGroup::on_rpcChannel_tlsCertificateMismatch);
 
     // FIXME(LOW):Can't for my life figure out why this ain't working!
     //QMetaObject::connectSlotsByName(this);
@@ -107,8 +130,10 @@ PortGroup::~PortGroup()
     qDebug("PortGroup Destructor");
     // Disconnect and free rpc channel etc.
     PortGroup::disconnectFromHost();
-    delete serviceStub;
+    // The channel first: the done() of the calls it still holds run when it is
+    // destroyed (they see ConnectionLost()), and may use the stub
     delete rpcChannel;
+    delete serviceStub;
     delete statsController;
     delete atConnectConfig_;
 }
@@ -124,6 +149,47 @@ void PortGroup::setConfigAtConnect(const OstProto::PortGroupContent *config)
     if (!atConnectConfig_)
         atConnectConfig_ = new OstProto::PortGroupContent;
     atConnectConfig_->CopyFrom(*config);
+}
+
+void PortGroup::connectToHost()
+{
+    applyTlsSettings(rpcChannel->serverName(), rpcChannel->serverPort());
+    reconnect = true;
+    compat = kUnknown;
+    rpcChannel->establish();
+}
+
+void PortGroup::connectToHost(QString serverName, quint16 port)
+{
+    applyTlsSettings(serverName, port);
+    reconnect = true;
+    compat = kUnknown;
+    rpcChannel->establish(serverName, port);
+}
+
+// TLS is decided at each connection, from the settings: what the user changed
+// since the last one counts, and a pinned certificate is the one of this drone
+void PortGroup::applyTlsSettings(const QString &host, quint16 port)
+{
+    const bool on = appSettings && storedUseRpcTls(*appSettings, host, port);
+
+    tlsRequested_ = on;
+    tlsEstablished_ = false;
+    pendingCertificate_.clear();
+    rpcChannel->setTls(on, on ? pinnedRpcCertificate(*appSettings, host, port)
+                              : QByteArray());
+}
+
+bool PortGroup::useTls() const
+{
+    return appSettings
+           && storedUseRpcTls(*appSettings, serverName(), serverPort());
+}
+
+void PortGroup::setUseTls(bool on)
+{
+    if (appSettings)
+        storeUseRpcTls(*appSettings, serverName(), serverPort(), on);
 }
 
 int PortGroup::numReservedPorts() const
@@ -173,6 +239,9 @@ void PortGroup::on_rpcChannel_stateChanged(QAbstractSocket::SocketState state)
 
 void PortGroup::on_rpcChannel_connected()
 {
+    // With TLS this comes after the handshake: the token is sent encrypted
+    tlsEstablished_ = true;
+
     OstProto::VersionInfo *verInfo = new OstProto::VersionInfo;
     OstProto::VersionCompatibility *verCompat = 
             new OstProto::VersionCompatibility;
@@ -186,6 +255,8 @@ void PortGroup::on_rpcChannel_connected()
     qDebug("requesting version check ...");
     verInfo->set_client_name("ostinato");
     verInfo->set_version(version);
+    // The v2 frame (call ids): used if drone accepts it in its reply
+    verInfo->set_rpc_features(kRpcFeatureCallId);
     // Asked at each connection: the token may have changed since the last one
     const QByteArray authToken =
         rpcTokenMemory().token(serverName(), serverPort(), appSettings);
@@ -200,12 +271,26 @@ void PortGroup::on_rpcChannel_connected()
 
 void PortGroup::processVersionCompatibility(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     OstProto::VersionCompatibility *verCompat 
         = static_cast<OstProto::VersionCompatibility*>(controller->response());
 
     Q_ASSERT(verCompat != NULL);
 
     qDebug("got version result ...");
+
+    if (controller->Failed()
+            && controller->ErrorString() == kRpcTlsRequiredError)
+    {
+        // drone answered in clear text and closes the connection
+        logError(id(), "Drone requires TLS: turn on Use TLS for this port "
+                       "group");
+        reconnect = false;
+        reconnectTimer->stop();
+        goto _error_exit;
+    }
 
     if (controller->Failed())
     {
@@ -293,8 +378,14 @@ void PortGroup::on_rpcChannel_disconnected()
 
     isGetStatsPending_ = false;
 
-    // The done of the calls cut by the disconnection do not run
+    // The done of the calls cut by the disconnection run later, from the event
+    // loop, and return at once (ConnectionLost()): they find nothing of this
     viewCapturePending_.clear();
+
+    // A refused certificate: the user decides (the signal of the channel about
+    // it comes later), no reconnection meanwhile
+    if (rpcChannel->certificateRefused())
+        reconnect = false;
 
     if (reconnect)
     {
@@ -322,7 +413,7 @@ void PortGroup::on_rpcChannel_callTimedOut(int methodId)
 {
     const auto *service = OstProto::OstService::descriptor();
     const QString method = (methodId >= 0 && methodId < service->method_count())
-        ? QString::fromStdString(service->method(methodId)->name())
+        ? QString::fromUtf8(service->method(methodId)->name())
         : QString("method %1").arg(methodId);
 
     // The channel aborts the connection right after this: "PortGroup
@@ -333,11 +424,49 @@ void PortGroup::on_rpcChannel_callTimedOut(int methodId)
                         .arg(double(rpcChannel->callTimeout()) / 1000.0));
 }
 
+void PortGroup::on_rpcChannel_tlsCertificateUnknown(
+        const QByteArray &fingerprint)
+{
+    // The channel has aborted the connection: no reconnection until the user
+    // decides (PortsWindow asks, and connects again if the answer is yes)
+    logWarn(id(), QString("The drone's certificate is not trusted yet: "
+                          "SHA-256 fingerprint %1").arg(
+                              QString::fromLatin1(fingerprint)));
+    reconnect = false;
+    reconnectTimer->stop();
+    pendingCertificate_ = fingerprint;
+    emit certificateTrustRequired(mPortGroupId);
+}
+
+void PortGroup::on_rpcChannel_tlsCertificateMismatch(
+        const QByteArray &pinned, const QByteArray &presented)
+{
+    logError(id(), QString("The drone's certificate does not match the one "
+                           "trusted for this port group: trusted %1, "
+                           "presented %2. If it changed on purpose, use "
+                           "Forget Certificate")
+                        .arg(QString::fromLatin1(pinned),
+                             QString::fromLatin1(presented)));
+    reconnect = false;
+    reconnectTimer->stop();
+}
+
 void PortGroup::on_rpcChannel_error(QAbstractSocket::SocketError socketError)
 {
     qDebug("%s: error %d %s:%u", __FUNCTION__, socketError,
             qPrintable(rpcChannel->serverName()), rpcChannel->serverPort());
     emit portGroupDataChanged(mPortGroupId);
+
+    // The handshake did not end: never goes on in clear text (the channel
+    // retries with TLS, as long as the port group reconnects). Not when there
+    // was no TCP connection (drone not running), nor for a refused
+    // certificate, which the port group reports by itself.
+    if (tlsRequested_ && !tlsEstablished_ && !rpcChannel->certificateRefused()
+            && (socketError == QAbstractSocket::SslHandshakeFailedError
+                || socketError == QAbstractSocket::RemoteHostClosedError))
+        logError(id(), QString("TLS connection to drone failed: %1. Is TLS on "
+                               "in its drone.ini?")
+                            .arg(rpcChannel->errorString()));
 
     switch(socketError)
     {
@@ -436,6 +565,9 @@ void PortGroup::when_portListChanged(quint32 /*portGroupId*/)
 
 void PortGroup::processPortIdList(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     OstProto::PortIdList *portIdList 
         = static_cast<OstProto::PortIdList*>(controller->response());
 
@@ -481,7 +613,9 @@ void PortGroup::processPortIdList(PbRpcController *controller)
 
         portIdList2->CopyFrom(*portIdList);
 
-        serviceStub->getPortConfig(controller, portIdList2, portConfigList, 
+        // controller2 is the one of this call: 'controller' is deleted below,
+        // and the channel holds on to the one it is given until the call ends
+        serviceStub->getPortConfig(controller2, portIdList2, portConfigList,
                 NewCallback(this, &PortGroup::processPortConfigList, controller2));
 
         goto _exit;
@@ -494,6 +628,9 @@ _exit:
 
 void PortGroup::processPortConfigList(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     OstProto::PortConfigList *portConfigList 
         = static_cast<OstProto::PortConfigList*>(controller->response());
 
@@ -747,6 +884,9 @@ void PortGroup::when_configApply(int portIndex)
 
 void PortGroup::processAddDeviceGroupAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
     OstProto::DeviceGroupIdList *dgidList
             = static_cast<OstProto::DeviceGroupIdList*>(controller->request());
@@ -770,6 +910,9 @@ _error_exit:
 
 void PortGroup::processDeleteDeviceGroupAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
     OstProto::DeviceGroupIdList *dgidList
             = static_cast<OstProto::DeviceGroupIdList*>(controller->request());
@@ -794,6 +937,9 @@ _error_exit:
 void PortGroup::processModifyDeviceGroupAck(int /*portIndex*/,
         PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
     OstProto::DeviceGroupIdList *dgidList
             = static_cast<OstProto::DeviceGroupIdList*>(controller->request());
@@ -817,6 +963,9 @@ _error_exit:
 
 void PortGroup::processAddStreamAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
 
     OstProto::StreamIdList *streamIdList = static_cast<OstProto::StreamIdList*>(
@@ -841,6 +990,9 @@ _error_exit:
 
 void PortGroup::processDeleteStreamAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
 
     OstProto::StreamIdList *streamIdList = static_cast<OstProto::StreamIdList*>(
@@ -866,6 +1018,9 @@ _error_exit:
 void PortGroup::processModifyStreamAck(int portIndex,
         PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
 
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());
@@ -888,6 +1043,9 @@ _error_exit:
 
 void PortGroup::processApplyBuildAck(int portIndex, PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
 
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());
@@ -952,6 +1110,9 @@ void PortGroup::getDeviceInfo(int portIndex)
 
 void PortGroup::processDeviceList(int portIndex, PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     OstProto::PortDeviceList *deviceList
         = static_cast<OstProto::PortDeviceList*>(controller->response());
 
@@ -987,6 +1148,9 @@ _exit:
 void PortGroup::processDeviceNeighbors(
         int portIndex, PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     OstProto::PortNeighborList *neighList
         = static_cast<OstProto::PortNeighborList*>(controller->response());
 
@@ -1056,6 +1220,9 @@ void PortGroup::modifyPort(int portIndex, OstProto::Port portConfig)
 
 void PortGroup::processModifyPortAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
 
     if (controller->Failed())
@@ -1074,6 +1241,16 @@ void PortGroup::processModifyPortAck(PbRpcController *controller)
 
 void PortGroup::processModifyPortBuildAck(bool restoreUi, PbRpcController *controller)
 {
+    if (controller->ConnectionLost()) {
+        // Nobody else enables the window that modifyPort() disabled
+        if (restoreUi) {
+            mainWindow->setEnabled(true);
+            QApplication::restoreOverrideCursor();
+        }
+        delete controller;
+        return;
+    }
+
     qDebug("In %s", __FUNCTION__);
 
     if (controller->Failed())
@@ -1096,6 +1273,9 @@ void PortGroup::processModifyPortBuildAck(bool restoreUi, PbRpcController *contr
 
 void PortGroup::processUpdatedPortConfig(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     OstProto::PortConfigList *portConfigList
         = static_cast<OstProto::PortConfigList*>(controller->response());
 
@@ -1143,6 +1323,9 @@ void PortGroup::getStreamIdList()
 
 void PortGroup::processStreamIdList(int portIndex, PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     OstProto::StreamIdList *streamIdList
         = static_cast<OstProto::StreamIdList*>(controller->response());
     const OstProto::PortContent *newPortContent
@@ -1397,6 +1580,9 @@ void PortGroup::getStreamConfigList(int portIndex)
 void PortGroup::processStreamConfigList(int portIndex, 
         PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     OstProto::StreamConfigList *streamConfigList
         = static_cast<OstProto::StreamConfigList*>(controller->response());
 
@@ -1466,6 +1652,9 @@ void PortGroup::processDeviceGroupIdList(
         int portIndex,
         PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     using OstProto::DeviceGroupIdList;
 
     DeviceGroupIdList *devGrpIdList = static_cast<DeviceGroupIdList*>(
@@ -1564,6 +1753,9 @@ void PortGroup::getDeviceGroupConfigList(int portIndex)
 void PortGroup::processDeviceGroupConfigList(int portIndex,
         PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     using OstProto::DeviceGroupConfigList;
 
     DeviceGroupConfigList *devGrpCfgList =
@@ -1660,6 +1852,9 @@ _exit:
 
 void PortGroup::processStartTxAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
 
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());
@@ -1711,6 +1906,9 @@ _exit:
 
 void PortGroup::processStopTxAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
 
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());
@@ -1762,6 +1960,9 @@ _exit:
 
 void PortGroup::processStartCaptureAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
 
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());
@@ -1811,6 +2012,9 @@ _exit:
 
 void PortGroup::processStopCaptureAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
 
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());
@@ -1878,6 +2082,9 @@ _exit:
 
 void PortGroup::processViewCaptureAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     OstProto::PortId *portId = static_cast<OstProto::PortId*>(
                                                 controller->request());
     QFile *capFile = static_cast<QFile*>(controller->binaryBlob());
@@ -1960,6 +2167,9 @@ _exit:
 
 void PortGroup::processResolveDeviceNeighborsAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());
 
@@ -2011,6 +2221,9 @@ _exit:
 
 void PortGroup::processClearDeviceNeighborsAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());
 
@@ -2054,6 +2267,12 @@ _exit:
 
 void PortGroup::processPortStatsList()
 {
+    // The connection is gone, and with it the ports this would update
+    if (statsController->ConnectionLost()) {
+        isGetStatsPending_ = false;
+        return;
+    }
+
     //qDebug("In %s", __FUNCTION__);
 
     if (statsController->Failed())
@@ -2113,6 +2332,9 @@ _exit:
 
 void PortGroup::processClearPortStatsAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());
 
@@ -2163,6 +2385,9 @@ bool PortGroup::clearStreamStats(QList<uint> *portList)
 
 void PortGroup::processClearStreamStatsAck(PbRpcController *controller)
 {
+    if (droppedWithConnection(controller))
+        return;
+
     qDebug("In %s", __FUNCTION__);
 
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());

@@ -23,18 +23,27 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 //       <name> legacy=ok|fail(<kind>) rust=ok|fail(<kind>) streams=<legacy>/<rust> differing=<n>
 //   captureimporttool bench --importer legacy|rust <file>
 //       importer=<x> ok=<0|1> streams=<n> elapsed_ms=<n> peak_rss_kib=<n>
+//   captureimporttool bench-session <streams> <runs>
+//       save_ms=<n>, then open_ms=<n> per run, then file_bytes=<n>
 //
 // <kind> is errorKind() of corpusdump.h; differing is compareStreamLists() when
 // both importers succeed, "-" if not. In bench, elapsed_ms is only
 // PcapFileFormat::open() and peak_rss_kib the peak memory of the whole process.
+// bench-session saves a session of 1 port group, 1 port and <streams> HexDump
+// streams of 60 to 1514 bytes with OssnFileFormat, and opens it <runs> times
+// (the protobuf upgrade, OST-304, is measured with it).
 #include "capture/streamlistdiff.h"
 #include "corpusdump.h"
+#include "hexdump.pb.h"
+#include "ossnfileformat.h"
 #include "ostprotolib.h"
 #include "pcapfileformat.h"
 #include "protocolmanager.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFileInfo>
+#include <QTemporaryDir>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -133,11 +142,61 @@ int bench(const QString &importer, const QString &path)
     return r.ok ? 0 : 1;
 }
 
+int benchSession(int streams, int runs)
+{
+    OstProto::SessionContent session;
+    OstProto::PortGroupContent *pg = session.add_port_groups();
+    pg->set_server_name("bench-host");
+    pg->set_server_port(7878);
+    OstProto::PortContent *pc = pg->add_ports();
+    pc->mutable_port_config()->mutable_port_id()->set_id(0);
+    pc->mutable_port_config()->set_name("bench");
+    for (int i = 0; i < streams; i++) {
+        OstProto::Stream *s = pc->add_streams();
+        s->mutable_stream_id()->set_id(i + 1);
+        s->mutable_core()->set_name("stream" + std::to_string(i));
+        s->mutable_core()->set_is_enabled(true);
+        s->mutable_core()->set_ordinal(i);
+        const int len = 60 + (i * 7919) % 1455; // 60..1514
+        s->mutable_core()->set_frame_len(len + 4);
+        OstProto::Protocol *p = s->add_protocol();
+        p->mutable_protocol_id()->set_id(OstProto::Protocol::kHexDumpFieldNumber);
+        OstProto::HexDump *hd = p->MutableExtension(OstProto::hexDump);
+        hd->set_content(std::string(size_t(len), char('a' + i % 26)));
+        hd->set_pad_until_end(false);
+    }
+
+    QTemporaryDir dir;
+    if (!dir.isValid())
+        return 1;
+    const QString path = dir.filePath("bench.ossn");
+    QString err;
+    QElapsedTimer timer;
+    timer.start();
+    if (!OssnFileFormat().save(session, path, err)) {
+        std::fprintf(stderr, "save: %s\n", qPrintable(err));
+        return 1;
+    }
+    print(QStringLiteral("save_ms=%1").arg(timer.elapsed()));
+    for (int i = 0; i < runs; i++) {
+        OstProto::SessionContent opened;
+        timer.restart();
+        if (!OssnFileFormat().open(path, opened, err)) {
+            std::fprintf(stderr, "open: %s\n", qPrintable(err));
+            return 1;
+        }
+        print(QStringLiteral("open_ms=%1").arg(timer.elapsed()));
+    }
+    print(QStringLiteral("file_bytes=%1").arg(QFileInfo(path).size()));
+    return 0;
+}
+
 int usage()
 {
     std::fprintf(stderr,
                  "usage: captureimporttool compare <file>...\n"
-                 "       captureimporttool bench --importer legacy|rust <file>\n");
+                 "       captureimporttool bench --importer legacy|rust <file>\n"
+                 "       captureimporttool bench-session <streams> <runs>\n");
     return 2;
 }
 
@@ -159,5 +218,15 @@ int main(int argc, char *argv[])
         && (args.value(2) == QLatin1String("legacy")
             || args.value(2) == QLatin1String("rust")))
         return bench(args.value(2), args.value(3));
+    if (args.value(0) == QLatin1String("bench-session") && args.size() == 3) {
+        const int streams = args.value(1).toInt();
+        const int runs = args.value(2).toInt();
+        if (streams > 0 && runs > 0) {
+            QCoreApplication::setApplicationName("Ostinato");
+            app.setProperty("version", "1.3.0");
+            app.setProperty("revision", "custom@");
+            return benchSession(streams, runs);
+        }
+    }
     return usage();
 }

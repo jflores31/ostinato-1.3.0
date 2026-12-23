@@ -25,6 +25,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QFile>
 #include <QVariant>
 
+#include <google/protobuf/text_format.h>
+
 #define tr(str) QObject::tr(str)
 
 const char* NativeFileFormat::kFileMagicValue = "\xa7\xb7OSTINATO";
@@ -45,6 +47,13 @@ static QString fileTypeStr(OstProto::FileType fileType)
     }
 
     return QString("Unknown");
+}
+
+QString NativeFileFormat::text(const google::protobuf::Message &msg)
+{
+    std::string out;
+    (void)google::protobuf::TextFormat::PrintToString(msg, &out);
+    return QString::fromStdString(out);
 }
 
 NativeFileFormat::NativeFileFormat()
@@ -227,7 +236,7 @@ _zero_cksum_serialize_fail:
                 "Error: %1\nDebug: %2"))
                 .arg(QString().fromStdString(
                             cksum.InitializationErrorString()))
-                .arg(QString().fromStdString(cksum.DebugString()));
+                .arg(text(cksum));
     goto _fail;
 _cksum_parse_fail:
     error = QString(tr("Failed parsing %1 checksum")).arg(fileName);
@@ -360,37 +369,37 @@ _cksum_serialize_fail:
     error = QString(tr("Internal Error: Checksum Serialize failed\n%1\n%2"))
                 .arg(QString().fromStdString(
                             cksum.InitializationErrorString()))
-                .arg(QString().fromStdString(cksum.DebugString()));
+                .arg(text(cksum));
     goto _fail;
 _zero_cksum_serialize_fail:
     error = QString(tr("Internal Eror: Zero Checksum Serialize failed\n%1\n%2"))
                 .arg(QString().fromStdString(
                             cksum.InitializationErrorString()))
-                .arg(QString().fromStdString(cksum.DebugString()));
+                .arg(text(cksum));
     goto _fail;
 _content_serialize_fail:
     error = QString(tr("Internal Error: Content Serialize failed\n%1\n%2"))
                 .arg(QString().fromStdString(
                             content.InitializationErrorString()))
-                .arg(QString().fromStdString(content.DebugString()));
+                .arg(text(content));
     goto _fail;
 _meta_serialize_fail:
     error = QString(tr("Internal Error: Meta Data Serialize failed\n%1\n%2"))
                 .arg(QString().fromStdString(
                             meta.InitializationErrorString()))
-                .arg(QString().fromStdString(meta.DebugString()));
+                .arg(text(meta));
     goto _fail;
 _magic_serialize_fail:
     error = QString(tr("Internal Error: Magic Serialize failed\n%1\n%2"))
                 .arg(QString().fromStdString(
                             magic.InitializationErrorString()))
-                .arg(QString().fromStdString(magic.DebugString()));
+                .arg(text(magic));
     goto _fail;
 _content_not_init:
     error = QString(tr("Internal Error: Content not initialized\n%1\n%2"))
                 .arg(QString().fromStdString(
                             content.InitializationErrorString()))
-                .arg(QString().fromStdString(content.DebugString()));
+                .arg(text(content));
     goto _fail;
 _fail:
     qDebug("%s", qPrintable(error));
@@ -442,12 +451,14 @@ void NativeFileFormat::initFileMetaData(OstProto::FileMetaData &metaData)
     metaData.set_format_version_minor(kFileFormatVersionMinor);
     metaData.set_format_version_revision(kFileFormatVersionRevision);
 
+    // Not qApp: with <QApplication> it casts to QApplication, which a
+    // QCoreApplication (drone, the tests) is not (UBSan)
     metaData.set_generator_name(
-        qApp->applicationName().toUtf8().constData());
-    metaData.set_generator_version(
-        qApp->property("version").toString().toUtf8().constData());
-    metaData.set_generator_revision(
-        qApp->property("revision").toString().toUtf8().constData());
+        QCoreApplication::applicationName().toUtf8().constData());
+    metaData.set_generator_version(QCoreApplication::instance()
+        ->property("version").toString().toUtf8().constData());
+    metaData.set_generator_revision(QCoreApplication::instance()
+        ->property("revision").toString().toUtf8().constData());
 }
 
 int NativeFileFormat::fileMetaSize(const quint8* file, int size)

@@ -79,6 +79,9 @@ public:
 signals:
     // A port group needs a token (see PortGroup::authenticationRequired)
     void authenticationRequired(quint32 portGroupId);
+    // A port group shows a certificate that was not trusted yet (see
+    // PortGroup::certificateTrustRequired)
+    void certificateTrustRequired(quint32 portGroupId);
 };
 
 #endif

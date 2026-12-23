@@ -23,6 +23,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <google/protobuf/message.h>
 #include <google/protobuf/service.h>
 
+#include <QString>
+
+#include <functional>
+
 class QIODevice;
 
 /*!
@@ -44,16 +48,47 @@ public:
     ::google::protobuf::Message* response() { return response_; }
 
     // Client Side Methods
-    void Reset() { 
-        failed = false; 
-        disconnect = false; 
+    void Reset() {
+        failed = false;
+        connectionLost_ = false;
+        disconnect = false;
         notif = true;
-        blob = NULL; 
-        errStr = ""; 
+        blob = NULL;
+        errStr = "";
     }
     bool Failed() const { return failed; }
-    void StartCancel() { /*! \todo (MED) */}
+
+    // Cancels the call of this controller: a call that has not been sent
+    // leaves the queue, one in flight stops waiting for its reply; either way
+    // its done() runs with Failed() set (and ConnectionLost() only if the
+    // connection goes before that done() has run). Nothing happens if the call
+    // has ended. The channel sets the hook while it holds the call. The
+    // controller must live until its done() has run.
+    void StartCancel() {
+        // A copy: the hook takes itself out while it runs
+        const std::function<void()> hook = cancelHook_;
+        if (hook)
+            hook();
+    }
     std::string ErrorText() const { return errStr.toStdString(); }
+
+    // Client side: the call failed because the connection to drone is gone
+    // (or never was: a disconnection, a deadline, the channel closed), not
+    // because drone answered with an error. The state the callback expects
+    // (ports, ...) may be gone as well: see PortGroup. A call that had failed
+    // already (an error of drone, a cancellation) keeps its first reason. No
+    // warning: the channel loses every pending call at once, and says why.
+    bool ConnectionLost() const { return connectionLost_; }
+    void SetConnectionLost(const QString &reason) {
+        if (!failed) {
+            failed = true;
+            errStr = reason;
+        }
+        connectionLost_ = true;
+    }
+    void setCancelHook(std::function<void()> hook) {
+        cancelHook_ = std::move(hook);
+    }
 
     // Server Side Methods
     void SetFailed(const QString &reason) 
@@ -84,6 +119,8 @@ public:
 
 private:
     bool failed;
+    bool connectionLost_;
+    std::function<void()> cancelHook_;
     bool disconnect;
     bool notif;
     QIODevice *blob;

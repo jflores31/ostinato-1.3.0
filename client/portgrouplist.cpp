@@ -108,6 +108,8 @@ void PortGroupList::addPortGroup(PortGroup &portGroup)
 
     connect(&portGroup, &PortGroup::authenticationRequired,
             this, &PortGroupList::authenticationRequired);
+    connect(&portGroup, &PortGroup::certificateTrustRequired,
+            this, &PortGroupList::certificateTrustRequired);
 
     mPortGroups.append(&portGroup);
     portGroup.connectToHost();

@@ -15,18 +15,21 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
-// Unit tests for the RPC client channel (rpc/pbrpcchannel.cpp): call timeout,
-// message length limit, unexpected messages, bounded queue and clean state
-// on every connection. The "drone" is a QTcpServer on 127.0.0.1 (no real
-// traffic); the calls are real checkVersion calls.
+// Unit tests for the RPC client channel (rpc/pbrpcchannel.cpp): the frame (v1
+// and v2), the call deadlines, the message length limit, unexpected messages,
+// the bounded queue, the calls in flight, cancellation, and a done() that runs
+// exactly once and deferred. The "drone" is a QTcpServer on 127.0.0.1 (no real
+// traffic); the calls are real checkVersion and getPortIdList calls.
 
 #include "pbrpcchannel.h"
 #include "pbrpccontroller.h"
+#include "rpcframe.h"
 #include "rpcmsglimit.h"
 #include "protocol.pb.h"
 
 #include <QHostAddress>
 #include <QBuffer>
+#include <QEventLoop>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QtEndian>
@@ -35,6 +38,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <functional>
 #include <memory>
 #include <vector>
+
+static_assert(kRpcHeaderSizeV1 == PB_HDR_SIZE, "rpcframe.h and pbrpccommon.h");
 
 namespace {
 
@@ -72,50 +77,95 @@ private:
     std::function<void()> fn_;
 };
 
-// One checkVersion call: the controller owns the request and the response
+// One call: the controller owns the request and the response. checkVersion by
+// default (with the features it offers, if any); any other method has an empty
+// request. The destructor cancels what is still pending and lets the closures
+// that this runs, so that a channel that outlives the call never runs the
+// closure of a call that is gone.
 class Call
 {
 public:
-    Call()
-        : controller(newRequest(), new OstProto::VersionCompatibility)
+    explicit Call(const char *methodName = "checkVersion", quint32 features = 0)
+        : method_(findMethod(methodName)),
+          controller(newRequest(method_, features), newResponse(method_))
     {
+    }
+
+    ~Call()
+    {
+        controller.StartCancel();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
     }
 
     // 'other' replaces the closure of the call, if given
     void start(PbRpcChannel *channel,
                ::google::protobuf::Closure *other = nullptr)
     {
-        channel->CallMethod(method(), &controller, controller.request(),
+        channel->CallMethod(method_, &controller, controller.request(),
                             controller.response(),
                             other ? other : &closure);
     }
 
+    // Only for checkVersion
     const OstProto::VersionCompatibility &response()
     {
         return *static_cast<OstProto::VersionCompatibility*>(
                     controller.response());
     }
 
-    static const ::google::protobuf::MethodDescriptor *method()
+    // Only for getPortIdList
+    const OstProto::PortIdList &portIds()
     {
-        return OstProto::OstService::descriptor()->FindMethodByName(
-                    "checkVersion");
+        return *static_cast<OstProto::PortIdList*>(controller.response());
     }
 
+    int methodIndex() const { return method_->index(); }
+
+    static const ::google::protobuf::MethodDescriptor *findMethod(
+            const char *name)
+    {
+        return OstProto::OstService::descriptor()->FindMethodByName(name);
+    }
+
+    static const ::google::protobuf::MethodDescriptor *method()
+    {
+        return findMethod("checkVersion");
+    }
+
+    static quint16 methodId(const char *name)
+    {
+        return quint16(findMethod(name)->index());
+    }
+
+    const ::google::protobuf::MethodDescriptor *method_;
     PbRpcController controller;
     CountingClosure closure;
 
 private:
-    static OstProto::VersionInfo *newRequest()
+    static ::google::protobuf::Message *newRequest(
+            const ::google::protobuf::MethodDescriptor *m, quint32 features)
     {
-        auto *req = new OstProto::VersionInfo;
-        req->set_version("1.3.0");
+        ::google::protobuf::Message *req =
+            ::google::protobuf::MessageFactory::generated_factory()
+                ->GetPrototype(m->input_type())->New();
+        if (auto *info = dynamic_cast<OstProto::VersionInfo*>(req)) {
+            info->set_version("1.3.0");
+            if (features)
+                info->set_rpc_features(features);
+        }
         return req;
+    }
+
+    static ::google::protobuf::Message *newResponse(
+            const ::google::protobuf::MethodDescriptor *m)
+    {
+        return ::google::protobuf::MessageFactory::generated_factory()
+                ->GetPrototype(m->output_type())->New();
     }
 };
 
-// A message as drone sends it: type, method and length (big endian) and the
-// body. 'declaredLen' < 0 declares the real length of the body.
+// A message as drone sends it in v1: type, method and length (big endian) and
+// the body. 'declaredLen' < 0 declares the real length of the body.
 QByteArray frame(quint16 type, quint16 methodId, const QByteArray &body,
                  qint64 declaredLen = -1)
 {
@@ -128,13 +178,39 @@ QByteArray frame(quint16 type, quint16 methodId, const QByteArray &body,
     return f + body;
 }
 
-QByteArray compatibleBody(const QByteArray &notes = QByteArray())
+// The same in v2: with the id of the call
+QByteArray frameV2(quint16 type, quint16 methodId, const QByteArray &body,
+                   quint32 callId, qint64 declaredLen = -1)
+{
+    QByteArray f(kRpcHeaderSizeV2, 0);
+    RpcHeader h;
+    h.type = type;
+    h.method = methodId;
+    h.length = declaredLen < 0 ? quint32(body.size()) : quint32(declaredLen);
+    h.callId = callId;
+    writeRpcHeader(f.data(), RpcFraming::V2, h);
+    return f + body;
+}
+
+// 'features' < 0: the reply does not carry rpc_features
+QByteArray compatibleBody(const QByteArray &notes = QByteArray(),
+                          qint64 features = -1)
 {
     OstProto::VersionCompatibility r;
     r.set_result(OstProto::VersionCompatibility::kCompatible);
     if (!notes.isEmpty())
         r.set_notes(notes.constData(), notes.size());
+    if (features >= 0)
+        r.set_rpc_features(quint32(features));
     return QByteArray::fromStdString(r.SerializeAsString());
+}
+
+QByteArray portIdsBody(std::initializer_list<quint32> ids)
+{
+    OstProto::PortIdList l;
+    for (quint32 id : ids)
+        l.add_port_id()->set_id(id);
+    return QByteArray::fromStdString(l.SerializeAsString());
 }
 
 // A portConfigChanged notification for 'ports' ports
@@ -158,6 +234,11 @@ quint16 checkVersionId()
     return quint16(Call::method()->index());
 }
 
+QString text(const char *reason)
+{
+    return QString::fromLatin1(reason);
+}
+
 } // namespace
 
 class TestPbRpcChannel : public QObject
@@ -167,6 +248,43 @@ class TestPbRpcChannel : public QObject
 private slots:
     void init();
     void cleanup();
+
+    // The frame
+    void headerRoundTrip_data();
+    void headerRoundTrip();
+    void transferBudget();
+    void callIdSkipsZero();
+    void controllerConnectionLost();
+
+    // done() exactly once, and deferred
+    void doneRunsOnceOnDisconnect();
+    void doneRunsOnceOnTimeout();
+    void doneRunsOnceOnBadData();
+    void doneRunsOnceOnDestruction();
+    void doneIsDeferred();
+    void replyThenDisconnectBeforeDoneIsLost();
+    void errorThenDisconnectBeforeDoneIsLost();
+    void checkVersionReplyThenDisconnectIsKept();
+    void modalInDoneDoesNotStallNextCall();
+
+    // Deadlines
+    void slowServerCannotKeepCallAlive();
+    void blobDeadlineScalesWithLength();
+    void deadlineStartsWhenPreviousEnds();
+
+    // v2
+    void checkVersionAloneOnTheWire();
+    void v1PeerStaysV1();
+    void responsesMatchedById();
+    void unknownCallIdAborts_data();
+    void unknownCallIdAborts();
+    void pipelinedCallsKeepOrder();
+    void cancelledCallDropsLateResponse();
+    void cancelledInFlightStillCountsUntilReply();
+    void cancelledCheckVersionStillSwitchesFraming();
+    void cancelBeforeSendRemovesFromQueue();
+    void cancelOfFinishedCallDoesNothing();
+    void framingGoesBackToV1OnDisconnect();
 
     void silentServerTimesOut();
     void normalReplyStopsTimer();
@@ -195,15 +313,21 @@ private slots:
     void unknownTypeAbortsAtHeader();
     void malformedReplyFailsCall();
     void malformedNotificationIsDropped();
-    void doneThatTearsDownStopsReading();
+    void doneThatTearsDownLeavesNoStaleState();
     void resetDuringDoneKeepsTheNewCall();
-    void longDoneReadsNothingMore();
+    void longDoneDoesNotStallReading();
 
 private:
     // What a notification slot gets (the channel deletes it after the emit)
     struct Notif {
         int type;
         int ports;
+    };
+
+    // What the server has read of the requests of the channel
+    struct Seen {
+        RpcHeader h;
+        QByteArray body;
     };
 
     void collectNotifications()
@@ -242,9 +366,56 @@ private:
         QTRY_VERIFY(peer_->bytesAvailable() > 0);
     }
 
+    // Reads what the server has received and adds the whole requests to
+    // seen_, with the header of 'framing'. Returns how many it has seen.
+    int pollSeen(RpcFraming framing)
+    {
+        peerBuf_ += peer_->readAll();
+        for (;;) {
+            const int hs = rpcHeaderSize(framing);
+            if (peerBuf_.size() < hs)
+                break;
+            const RpcHeader h = readRpcHeader(peerBuf_.constData(), framing);
+            if (peerBuf_.size() < hs + qsizetype(h.length))
+                break;
+            seen_.push_back({h, peerBuf_.mid(hs, qsizetype(h.length))});
+            peerBuf_.remove(0, hs + qsizetype(h.length));
+        }
+        return int(seen_.size());
+    }
+
+    // The server answers 'request' (seen_[i]) with a v2 RESPONSE
+    void replyV2(const Seen &request, const QByteArray &body)
+    {
+        peer_->write(frameV2(PB_MSG_TYPE_RESPONSE, request.h.method, body,
+                             request.h.callId));
+        peer_->flush();
+    }
+
+    // Connects and negotiates v2: checkVersion with rpc_features = 1, answered
+    // in v1 with rpc_features = 1. Leaves the channel in v2 and seen_ empty.
+    void negotiateV2()
+    {
+        connectChannel();
+        Call cv("checkVersion", kRpcFeatureCallId);
+        cv.start(channel_);
+        QTRY_COMPARE(pollSeen(RpcFraming::V1), 1);
+        QCOMPARE(int(seen_[0].h.method), int(checkVersionId()));
+        peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                           compatibleBody(QByteArray(), kRpcFeatureCallId)));
+        peer_->flush();
+        QTRY_COMPARE(cv.closure.runs, 1);
+        QVERIFY(!cv.controller.Failed());
+        QCOMPARE(int(channel_->framing()), int(RpcFraming::V2));
+        seen_.clear();
+        peerBuf_.clear();
+    }
+
     QTcpServer server_;
     PbRpcChannel *channel_{nullptr};
     QTcpSocket *peer_{nullptr};
+    std::vector<Seen> seen_;
+    QByteArray peerBuf_;
 };
 
 void TestPbRpcChannel::init()
@@ -254,6 +425,8 @@ void TestPbRpcChannel::init()
                                 OstProto::Notification::default_instance());
     peer_ = nullptr;
     notifs_.clear();
+    seen_.clear();
+    peerBuf_.clear();
 }
 
 void TestPbRpcChannel::cleanup()
@@ -262,6 +435,818 @@ void TestPbRpcChannel::cleanup()
     channel_ = nullptr;
     server_.close();
 }
+
+// ---------------------------------------------------------------- the frame
+
+void TestPbRpcChannel::headerRoundTrip_data()
+{
+    QTest::addColumn<int>("framing");
+    QTest::addColumn<int>("type");
+    QTest::addColumn<int>("method");
+    QTest::addColumn<quint32>("length");
+    QTest::addColumn<quint32>("callId");
+    QTest::addColumn<QByteArray>("bytes");
+
+    QTest::newRow("v1")
+        << int(RpcFraming::V1) << 2 << 15 << quint32(5) << quint32(7)
+        << QByteArray::fromHex("0002000f00000005");
+    QTest::newRow("v2")
+        << int(RpcFraming::V2) << 2 << 15 << quint32(5) << quint32(7)
+        << QByteArray::fromHex("0002000f0000000500000007");
+    QTest::newRow("v2 largest values")
+        << int(RpcFraming::V2) << 65535 << 65535 << quint32(0xFFFFFFFF)
+        << quint32(0xFFFFFFFF)
+        << QByteArray::fromHex("ffffffffffffffffffffffff");
+}
+
+void TestPbRpcChannel::headerRoundTrip()
+{
+    QFETCH(int, framing);
+    QFETCH(int, type);
+    QFETCH(int, method);
+    QFETCH(quint32, length);
+    QFETCH(quint32, callId);
+    QFETCH(QByteArray, bytes);
+    const RpcFraming f = RpcFraming(framing);
+
+    QCOMPARE(rpcHeaderSize(f), int(bytes.size()));
+
+    RpcHeader h;
+    h.type = quint16(type);
+    h.method = quint16(method);
+    h.length = length;
+    h.callId = callId;
+
+    // Bytes after the header are not touched (v1 does not write the call id)
+    QByteArray out(kRpcHeaderSizeV2, '\xAA');
+    writeRpcHeader(out.data(), f, h);
+    QCOMPARE(out.left(bytes.size()), bytes);
+    QCOMPARE(out.mid(bytes.size()),
+             QByteArray(kRpcHeaderSizeV2 - bytes.size(), '\xAA'));
+
+    const RpcHeader back = readRpcHeader(bytes.constData(), f);
+    QCOMPARE(int(back.type), type);
+    QCOMPARE(int(back.method), method);
+    QCOMPARE(back.length, length);
+    QCOMPARE(back.callId, f == RpcFraming::V2 ? callId : 0u);
+}
+
+void TestPbRpcChannel::transferBudget()
+{
+    QCOMPARE(rpcTransferBudgetMs(0), qint64(0));
+    QCOMPARE(rpcTransferBudgetMs(1), qint64(1));
+    QCOMPARE(rpcTransferBudgetMs(256 * 1024), qint64(1000));
+    QCOMPARE(rpcTransferBudgetMs(256 * 1024 + 1), qint64(1001));
+    QCOMPARE(rpcTransferBudgetMs(4 * 1024 * 1024), qint64(16000));
+    // A 4 GiB blob: 4096 * 4 s, no overflow on the way
+    QCOMPARE(rpcTransferBudgetMs(quint64(4) * 1024 * 1024 * 1024),
+             qint64(16384000));
+}
+
+void TestPbRpcChannel::callIdSkipsZero()
+{
+    QCOMPARE(rpcNextCallId(1), 2u);
+    QCOMPARE(rpcNextCallId(0xFFFFFFFEu), 0xFFFFFFFFu);
+    QCOMPARE(rpcNextCallId(0xFFFFFFFFu), 1u);
+}
+
+void TestPbRpcChannel::controllerConnectionLost()
+{
+    PbRpcController c(new OstProto::Void, new OstProto::Void);
+    QVERIFY(!c.Failed());
+    QVERIFY(!c.ConnectionLost());
+
+    c.SetFailed(QString("an error of drone"));
+    QVERIFY(c.Failed());
+    QVERIFY(!c.ConnectionLost());
+
+    // Lost as well, with the first reason
+    c.SetConnectionLost(text(kRpcCallDisconnected));
+    QVERIFY(c.Failed());
+    QVERIFY(c.ConnectionLost());
+    QCOMPARE(c.ErrorString(), QString("an error of drone"));
+
+    c.Reset();
+    c.SetConnectionLost(text(kRpcCallDisconnected));
+    QVERIFY(c.Failed());
+    QVERIFY(c.ConnectionLost());
+    QCOMPARE(c.ErrorString(), text(kRpcCallDisconnected));
+
+    c.Reset();
+    QVERIFY(!c.Failed());
+    QVERIFY(!c.ConnectionLost());
+
+    // Nothing to cancel without a channel
+    c.StartCancel();
+    QVERIFY(!c.Failed());
+}
+
+// ------------------------------------------------ done() once, and deferred
+
+void TestPbRpcChannel::doneRunsOnceOnDisconnect()
+{
+    connectChannel();
+
+    Call inFlight, queued1, queued2;
+    inFlight.start(channel_);
+    queued1.start(channel_);
+    queued2.start(channel_);
+    waitForRequest();
+
+    peer_->disconnectFromHost();
+
+    Call *calls[] = {&inFlight, &queued1, &queued2};
+    for (Call *c : calls)
+        QTRY_COMPARE(c->closure.runs, 1);
+    QTest::qWait(100);
+    for (Call *c : calls) {
+        QCOMPARE(c->closure.runs, 1);
+        QVERIFY(c->controller.Failed());
+        QVERIFY(c->controller.ConnectionLost());
+        QCOMPARE(c->controller.ErrorString(), text(kRpcCallDisconnected));
+    }
+}
+
+void TestPbRpcChannel::doneRunsOnceOnTimeout()
+{
+    channel_->setCallTimeout(200);
+    connectChannel();
+    QSignalSpy timedOut(channel_, &PbRpcChannel::callTimedOut);
+
+    Call inFlight, queued1, queued2;
+    inFlight.start(channel_);
+    queued1.start(channel_);
+    queued2.start(channel_);
+    waitForRequest();       // the server reads and says nothing
+
+    Call *calls[] = {&inFlight, &queued1, &queued2};
+    for (Call *c : calls)
+        QTRY_COMPARE_WITH_TIMEOUT(c->closure.runs, 1, 2000);
+    QTest::qWait(300);
+    for (Call *c : calls) {
+        QCOMPARE(c->closure.runs, 1);
+        QVERIFY(c->controller.Failed());
+        QVERIFY(c->controller.ConnectionLost());
+    }
+    QCOMPARE(inFlight.controller.ErrorString(), text(kRpcCallTimedOut));
+    QCOMPARE(queued1.controller.ErrorString(), text(kRpcCallDisconnected));
+    QCOMPARE(queued2.controller.ErrorString(), text(kRpcCallDisconnected));
+    QCOMPARE(timedOut.count(), 1);
+    QCOMPARE(timedOut.at(0).at(0).toInt(), int(checkVersionId()));
+}
+
+void TestPbRpcChannel::doneRunsOnceOnBadData()
+{
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    Call inFlight, queued1, queued2;
+    inFlight.start(channel_);
+    queued1.start(channel_);
+    queued2.start(channel_);
+    waitForRequest();
+
+    peer_->write(frame(7, checkVersionId(), QByteArray(), 1000));
+
+    Call *calls[] = {&inFlight, &queued1, &queued2};
+    for (Call *c : calls)
+        QTRY_COMPARE_WITH_TIMEOUT(c->closure.runs, 1, 2000);
+    QTest::qWait(100);
+    QVERIFY(errors.count() >= 1);
+    for (Call *c : calls) {
+        QCOMPARE(c->closure.runs, 1);
+        QVERIFY(c->controller.Failed());
+        QVERIFY(c->controller.ConnectionLost());
+        QCOMPARE(c->controller.ErrorString(), text(kRpcCallDisconnected));
+    }
+}
+
+void TestPbRpcChannel::doneRunsOnceOnDestruction()
+{
+    connectChannel();
+
+    Call inFlight, queued1, queued2, cancelled;
+    inFlight.start(channel_);
+    queued1.start(channel_);
+    queued2.start(channel_);
+    cancelled.start(channel_);
+    waitForRequest();
+
+    // A call that has ended, with its done() still waiting its turn
+    cancelled.controller.StartCancel();
+    QCOMPARE(cancelled.closure.runs, 0);
+
+    delete channel_;
+    channel_ = nullptr;
+
+    // The channel runs them as it goes: a queued invocation does not outlive it
+    Call *calls[] = {&inFlight, &queued1, &queued2, &cancelled};
+    for (Call *c : calls) {
+        QCOMPARE(c->closure.runs, 1);
+        QVERIFY(c->controller.Failed());
+    }
+    for (Call *c : {&inFlight, &queued1, &queued2}) {
+        QVERIFY(c->controller.ConnectionLost());
+        QCOMPARE(c->controller.ErrorString(), text(kRpcCallChannelClosed));
+    }
+    // Its done() had not run: lost with the channel, with its first reason
+    QVERIFY(cancelled.controller.ConnectionLost());
+    QCOMPARE(cancelled.controller.ErrorString(), text(kRpcCallCancelled));
+
+    QTest::qWait(100);
+    for (Call *c : calls)
+        QCOMPARE(c->closure.runs, 1);
+}
+
+void TestPbRpcChannel::doneIsDeferred()
+{
+    // A call that fails inside CallMethod()
+    QCOMPARE(channel_->state(), QAbstractSocket::UnconnectedState);
+    {
+        Call early;
+        early.start(channel_);
+        QCOMPARE(early.closure.runs, 0);
+        QVERIFY(early.controller.Failed());
+        QVERIFY(early.controller.ConnectionLost());
+        QCOMPARE(early.controller.ErrorString(), text(kRpcCallNotConnected));
+        QTRY_COMPARE(early.closure.runs, 1);
+    }
+
+    // A reply: done() has not run when the slot of readyRead gets back. The
+    // notification that follows the reply is read by the same slot, after the
+    // call has ended.
+    connectChannel();
+    Call call;
+    int runsInNotification = -1;
+    connect(channel_, &PbRpcChannel::notification, this,
+            [&](int, ::google::protobuf::Message *) {
+                runsInNotification = call.closure.runs;
+            }, Qt::DirectConnection);
+    call.start(channel_);
+    waitForRequest();
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody())
+                 + frame(PB_MSG_TYPE_NOTIFY, OstProto::portConfigChanged,
+                         notificationBody(1)));
+    peer_->flush();
+
+    QTRY_COMPARE(runsInNotification, 0);
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(!call.controller.Failed());
+    QVERIFY(!call.controller.ConnectionLost());
+}
+
+// A reply is in, and the connection is lost before its done() gets to run (the
+// slot of a notification that follows the reply closes it): the state the
+// done() works on goes with the connection, so the call counts as lost
+void TestPbRpcChannel::replyThenDisconnectBeforeDoneIsLost()
+{
+    connectChannel();
+    QSignalSpy disconnected(channel_, &PbRpcChannel::disconnected);
+    connect(channel_, &PbRpcChannel::notification, this,
+            [this](int, ::google::protobuf::Message *) {
+                // No data waits to be written: it disconnects at once
+                channel_->tearDown();
+            }, Qt::DirectConnection);
+
+    Call call("getPortIdList");
+    call.start(channel_);
+    waitForRequest();
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, Call::methodId("getPortIdList"),
+                       portIdsBody({1}))
+                 + frame(PB_MSG_TYPE_NOTIFY, OstProto::portConfigChanged,
+                         notificationBody(1)));
+    peer_->flush();
+
+    QTRY_VERIFY(disconnected.count() >= 1);
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(call.controller.Failed());
+    QVERIFY(call.controller.ConnectionLost());
+    QCOMPARE(call.controller.ErrorString(), text(kRpcCallDisconnected));
+}
+
+// The same with an error of drone: the callback must not take its failure path,
+// which works on the ports that went with the connection
+void TestPbRpcChannel::errorThenDisconnectBeforeDoneIsLost()
+{
+    connectChannel();
+    QSignalSpy disconnected(channel_, &PbRpcChannel::disconnected);
+    connect(channel_, &PbRpcChannel::notification, this,
+            [this](int, ::google::protobuf::Message *) {
+                channel_->tearDown();
+            }, Qt::DirectConnection);
+
+    Call call("getPortIdList");
+    call.start(channel_);
+    waitForRequest();
+    peer_->write(frame(PB_MSG_TYPE_ERROR, Call::methodId("getPortIdList"),
+                       "drone says no")
+                 + frame(PB_MSG_TYPE_NOTIFY, OstProto::portConfigChanged,
+                         notificationBody(1)));
+    peer_->flush();
+
+    QTRY_VERIFY(disconnected.count() >= 1);
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(call.controller.Failed());
+    QVERIFY(call.controller.ConnectionLost());
+    QCOMPARE(call.controller.ErrorString(), QString("drone says no"));
+}
+
+// checkVersion is the exception: its reply works on no state of the connection,
+// and drone closes right after refusing a token, so the reply must reach done()
+void TestPbRpcChannel::checkVersionReplyThenDisconnectIsKept()
+{
+    connectChannel();
+    QSignalSpy disconnected(channel_, &PbRpcChannel::disconnected);
+    connect(channel_, &PbRpcChannel::notification, this,
+            [this](int, ::google::protobuf::Message *) {
+                channel_->tearDown();
+            }, Qt::DirectConnection);
+
+    Call call;
+    call.start(channel_);
+    waitForRequest();
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody())
+                 + frame(PB_MSG_TYPE_NOTIFY, OstProto::portConfigChanged,
+                         notificationBody(1)));
+    peer_->flush();
+
+    QTRY_VERIFY(disconnected.count() >= 1);
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(!call.controller.Failed());
+    QVERIFY(!call.controller.ConnectionLost());
+}
+
+// The done() of a call that opens a modal dialog (an event loop) does not stop
+// the next call: it has already been sent, and its done() runs inside that loop
+void TestPbRpcChannel::modalInDoneDoesNotStallNextCall()
+{
+    connectChannel();
+
+    QElapsedTimer clock;
+    qint64 secondDoneAt = -1;
+    FunctionClosure secondDone([&]() { secondDoneAt = clock.elapsed(); });
+    FunctionClosure firstDone([&]() {
+        QEventLoop loop;
+        QTimer::singleShot(1000, &loop, &QEventLoop::quit);
+        // drone answers the second call while the dialog is open
+        QTimer::singleShot(100, peer_, [this]() {
+            peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                               compatibleBody()));
+            peer_->flush();
+        });
+        loop.exec();
+    });
+
+    Call first, second;
+    first.start(channel_, &firstDone);
+    second.start(channel_, &secondDone);
+    waitForRequest();
+
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody()));
+    peer_->flush();
+    clock.start();
+
+    QTRY_COMPARE_WITH_TIMEOUT(secondDone.runs, 1, 3000);
+    QVERIFY2(secondDoneAt >= 0 && secondDoneAt < 900,
+             qPrintable(QString::number(secondDoneAt)));
+    QVERIFY(!second.controller.Failed());
+    QTRY_COMPARE_WITH_TIMEOUT(firstDone.runs, 1, 3000);
+    QCOMPARE(secondDone.runs, 1);
+}
+
+// ---------------------------------------------------------------- deadlines
+
+// Nothing but the headers of the reply extends the deadline: a drone that sends
+// a byte now and then does not keep the call alive
+void TestPbRpcChannel::slowServerCannotKeepCallAlive()
+{
+    channel_->setCallTimeout(500);
+    connectChannel();
+
+    // From the send: the deadline starts there
+    QElapsedTimer clock;
+    qint64 doneAt = -1;
+    FunctionClosure done([&]() { doneAt = clock.elapsed(); });
+    Call call;
+    clock.start();
+    call.start(channel_, &done);
+    waitForRequest();
+
+    const QByteArray message = frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                                     compatibleBody(QByteArray(60, 'n')));
+    peer_->write(message.left(PB_HDR_SIZE));
+    peer_->flush();
+    for (int i = PB_HDR_SIZE; i < message.size() && done.runs == 0
+                              && clock.elapsed() < 3000; i++) {
+        peer_->write(message.mid(i, 1));
+        peer_->flush();
+        QTest::qWait(100);
+    }
+
+    QTRY_COMPARE_WITH_TIMEOUT(done.runs, 1, 2000);
+    // 500 ms of budget; the bytes, if they extended it, would take 6 s
+    QVERIFY2(doneAt >= 400 && doneAt < 1500, qPrintable(QString::number(doneAt)));
+    QVERIFY(call.controller.Failed());
+    QVERIFY(call.controller.ConnectionLost());
+    QCOMPARE(call.controller.ErrorString(), text(kRpcCallTimedOut));
+}
+
+// The header of a binary blob extends the deadline to the time its body needs
+// at kMinBlobRate (4 MiB: 16 s), which a call timeout of 1 s would not allow
+void TestPbRpcChannel::blobDeadlineScalesWithLength()
+{
+    channel_->setCallTimeout(1000);
+    connectChannel();
+    QSignalSpy timedOut(channel_, &PbRpcChannel::callTimedOut);
+
+    QBuffer blob;
+    QVERIFY(blob.open(QIODevice::WriteOnly));
+    Call call;
+    call.controller.setBinaryBlob(&blob);
+    call.start(channel_);
+    waitForRequest();
+
+    const int total = 4 * 1024 * 1024;
+    peer_->write(frame(PB_MSG_TYPE_BINBLOB, checkVersionId(), QByteArray(),
+                       total));
+    // 1 MiB/s
+    const QByteArray piece(256 * 1024, 'z');
+    for (int i = 0; i < total / piece.size(); i++) {
+        peer_->write(piece);
+        peer_->flush();
+        QTest::qWait(250);
+    }
+
+    QTRY_COMPARE_WITH_TIMEOUT(call.closure.runs, 1, 3000);
+    QVERIFY(!call.controller.Failed());
+    QCOMPARE(blob.data().size(), qsizetype(total));
+    QCOMPARE(timedOut.count(), 0);
+}
+
+// Only the first call in flight has a deadline, and it starts when the call
+// before it ends: drone serves in order, so the third of three slow calls does
+// not expire waiting for the other two
+void TestPbRpcChannel::deadlineStartsWhenPreviousEnds()
+{
+    channel_->setCallTimeout(1000);
+    negotiateV2();
+    QSignalSpy timedOut(channel_, &PbRpcChannel::callTimedOut);
+
+    Call a("getPortIdList"), b("getPortIdList"), c("getPortIdList");
+    a.start(channel_);
+    b.start(channel_);
+    c.start(channel_);
+    QTRY_COMPARE(pollSeen(RpcFraming::V2), 3);
+
+    // 700 ms for each one: 2.1 s in all, over the 1 s of a single call
+    for (int i = 0; i < 3; i++) {
+        QTest::qWait(700);
+        replyV2(seen_[size_t(i)], portIdsBody({quint32(i)}));
+    }
+
+    QTRY_COMPARE(c.closure.runs, 1);
+    for (Call *call : {&a, &b, &c}) {
+        QCOMPARE(call->closure.runs, 1);
+        QVERIFY(!call->controller.Failed());
+    }
+    QCOMPARE(timedOut.count(), 0);
+    QCOMPARE(channel_->state(), QAbstractSocket::ConnectedState);
+}
+
+// ----------------------------------------------------------------------- v2
+
+// checkVersion goes alone: what is called while it is in flight does not leave
+// until its reply has switched the frame, and then it leaves in v2
+void TestPbRpcChannel::checkVersionAloneOnTheWire()
+{
+    connectChannel();
+
+    Call cv("checkVersion", kRpcFeatureCallId);
+    Call other("getPortIdList");
+    cv.start(channel_);
+    other.start(channel_);
+
+    QTRY_COMPARE(pollSeen(RpcFraming::V1), 1);
+    QTest::qWait(150);
+    QCOMPARE(pollSeen(RpcFraming::V1), 1);
+    QVERIFY(peerBuf_.isEmpty());
+    QCOMPARE(int(seen_[0].h.method), int(checkVersionId()));
+
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody(QByteArray(), kRpcFeatureCallId)));
+    peer_->flush();
+    QTRY_COMPARE(cv.closure.runs, 1);
+    QCOMPARE(int(channel_->framing()), int(RpcFraming::V2));
+
+    QTRY_COMPARE(pollSeen(RpcFraming::V2), 2);
+    QCOMPARE(int(seen_[1].h.type), PB_MSG_TYPE_REQUEST);
+    QCOMPARE(int(seen_[1].h.method), int(other.methodIndex()));
+    QCOMPARE(seen_[1].h.length, 0u);
+    QVERIFY(seen_[1].h.callId != 0);
+    QVERIFY(peerBuf_.isEmpty());
+}
+
+// drone that does not answer rpc_features: the connection stays in v1, and the
+// requests have the header of 8 bytes and nothing else
+void TestPbRpcChannel::v1PeerStaysV1()
+{
+    connectChannel();
+
+    Call cv("checkVersion", kRpcFeatureCallId);
+    cv.start(channel_);
+    QTRY_COMPARE(pollSeen(RpcFraming::V1), 1);
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody()));
+    peer_->flush();
+    QTRY_COMPARE(cv.closure.runs, 1);
+    QCOMPARE(int(channel_->framing()), int(RpcFraming::V1));
+
+    Call next("getPortIdList");
+    next.start(channel_);
+    QTRY_COMPARE(peer_->bytesAvailable(), qint64(PB_HDR_SIZE));
+    QTest::qWait(100);
+    QCOMPARE(peer_->bytesAvailable(), qint64(PB_HDR_SIZE));
+    const QByteArray raw = peer_->readAll();
+    QCOMPARE(raw, frame(PB_MSG_TYPE_REQUEST, quint16(next.methodIndex()),
+                        QByteArray()));
+    QCOMPARE(int(channel_->framing()), int(RpcFraming::V1));
+}
+
+void TestPbRpcChannel::responsesMatchedById()
+{
+    negotiateV2();
+
+    Call a("getPortIdList"), b("getPortIdList");
+    a.start(channel_);
+    b.start(channel_);
+    QTRY_COMPARE(pollSeen(RpcFraming::V2), 2);
+    QVERIFY(seen_[0].h.callId != 0);
+    QVERIFY(seen_[0].h.callId != seen_[1].h.callId);
+
+    // In the reverse order, each one with its own content
+    replyV2(seen_[1], portIdsBody({20}));
+    QTRY_COMPARE(b.closure.runs, 1);
+    QCOMPARE(a.closure.runs, 0);
+    replyV2(seen_[0], portIdsBody({10}));
+    QTRY_COMPARE(a.closure.runs, 1);
+
+    QVERIFY(!a.controller.Failed());
+    QVERIFY(!b.controller.Failed());
+    QCOMPARE(a.portIds().port_id_size(), 1);
+    QCOMPARE(a.portIds().port_id(0).id(), 10u);
+    QCOMPARE(b.portIds().port_id_size(), 1);
+    QCOMPARE(b.portIds().port_id(0).id(), 20u);
+}
+
+void TestPbRpcChannel::unknownCallIdAborts_data()
+{
+    QTest::addColumn<int>("type");
+    QTest::addColumn<quint32>("callId");
+
+    QTest::newRow("id without a call") << int(PB_MSG_TYPE_RESPONSE)
+                                       << quint32(99);
+    QTest::newRow("id 0 in a response") << int(PB_MSG_TYPE_RESPONSE)
+                                        << quint32(0);
+    QTest::newRow("notification with an id") << int(PB_MSG_TYPE_NOTIFY)
+                                             << quint32(5);
+}
+
+void TestPbRpcChannel::unknownCallIdAborts()
+{
+    QFETCH(int, type);
+    QFETCH(quint32, callId);
+
+    negotiateV2();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+    QSignalSpy disconnected(channel_, &PbRpcChannel::disconnected);
+
+    Call call("getPortIdList");
+    call.start(channel_);
+    QTRY_COMPARE(pollSeen(RpcFraming::V2), 1);
+
+    if (type == PB_MSG_TYPE_NOTIFY)
+        peer_->write(frameV2(PB_MSG_TYPE_NOTIFY, OstProto::portConfigChanged,
+                             notificationBody(1), callId));
+    else
+        peer_->write(frameV2(PB_MSG_TYPE_RESPONSE, seen_[0].h.method,
+                             portIdsBody({1}), callId));
+    peer_->flush();
+
+    QTRY_VERIFY_WITH_TIMEOUT(errors.count() >= 1, 2000);
+    QCOMPARE(errors.at(0).at(0).value<QAbstractSocket::SocketError>(),
+             QAbstractSocket::SslInvalidUserDataError);
+    QTRY_VERIFY_WITH_TIMEOUT(disconnected.count() >= 1, 2000);
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(call.controller.Failed());
+    QVERIFY(call.controller.ConnectionLost());
+    QCOMPARE(call.controller.ErrorString(), text(kRpcCallDisconnected));
+    QCOMPARE(int(channel_->framing()), int(RpcFraming::V1));
+}
+
+// 8 requests leave without waiting for replies, the rest wait; every reply
+// lets one more out, and the done()s run in the order the calls ended
+void TestPbRpcChannel::pipelinedCallsKeepOrder()
+{
+    negotiateV2();
+
+    std::vector<int> order;
+    std::vector<std::unique_ptr<FunctionClosure>> closures;
+    std::vector<std::unique_ptr<Call>> calls;
+    for (int i = 0; i < 10; i++) {
+        closures.push_back(std::make_unique<FunctionClosure>(
+            [&order, i]() { order.push_back(i); }));
+        calls.push_back(std::make_unique<Call>("getPortIdList"));
+        calls.back()->start(channel_, closures.back().get());
+    }
+
+    QTRY_COMPARE(pollSeen(RpcFraming::V2), 8);
+    QTest::qWait(150);
+    QCOMPARE(pollSeen(RpcFraming::V2), 8);
+    for (int i = 1; i < 8; i++)
+        QCOMPARE(seen_[size_t(i)].h.callId, seen_[0].h.callId + quint32(i));
+
+    // The first reply frees a place for the ninth, and the next one for the
+    // tenth (and no more)
+    replyV2(seen_[0], portIdsBody({0}));
+    QTRY_COMPARE(pollSeen(RpcFraming::V2), 9);
+    replyV2(seen_[1], portIdsBody({1}));
+    QTRY_COMPARE(pollSeen(RpcFraming::V2), 10);
+    QCOMPARE(seen_[8].h.callId, seen_[0].h.callId + 8);
+    QCOMPARE(seen_[9].h.callId, seen_[0].h.callId + 9);
+
+    for (int i = 2; i < 10; i++)
+        replyV2(seen_[size_t(i)], portIdsBody({quint32(i)}));
+
+    QTRY_COMPARE(int(order.size()), 10);
+    for (int i = 0; i < 10; i++) {
+        QCOMPARE(order[size_t(i)], i);
+        QVERIFY(!calls[size_t(i)]->controller.Failed());
+        QCOMPARE(calls[size_t(i)]->portIds().port_id(0).id(), quint32(i));
+    }
+}
+
+// A call cancelled while in flight ends at once, and its reply, when it comes,
+// is read and dropped: it is not taken for the reply of another call
+void TestPbRpcChannel::cancelledCallDropsLateResponse()
+{
+    negotiateV2();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    Call a("getPortIdList"), b("getPortIdList");
+    a.start(channel_);
+    b.start(channel_);
+    QTRY_COMPARE(pollSeen(RpcFraming::V2), 2);
+
+    a.controller.StartCancel();
+    QCOMPARE(a.closure.runs, 0);            // deferred, like any other
+    QTRY_COMPARE(a.closure.runs, 1);
+    QVERIFY(a.controller.Failed());
+    QVERIFY(!a.controller.ConnectionLost());
+    QCOMPARE(a.controller.ErrorString(), text(kRpcCallCancelled));
+
+    replyV2(seen_[0], portIdsBody({1, 2, 3}));      // the late reply
+    replyV2(seen_[1], portIdsBody({7}));
+    QTRY_COMPARE(b.closure.runs, 1);
+    QVERIFY(!b.controller.Failed());
+    QCOMPARE(b.portIds().port_id_size(), 1);
+    QCOMPARE(b.portIds().port_id(0).id(), 7u);
+    QCOMPARE(a.portIds().port_id_size(), 0);        // never written
+    QCOMPARE(a.closure.runs, 1);
+
+    // The next call gets its own reply
+    Call c("getPortIdList");
+    c.start(channel_);
+    QTRY_COMPARE(pollSeen(RpcFraming::V2), 3);
+    replyV2(seen_[2], portIdsBody({9, 9}));
+    QTRY_COMPARE(c.closure.runs, 1);
+    QCOMPARE(c.portIds().port_id_size(), 2);
+    QCOMPARE(a.closure.runs, 1);
+    QCOMPARE(errors.count(), 0);
+    QCOMPARE(channel_->state(), QAbstractSocket::ConnectedState);
+}
+
+// The place of a cancelled call in the window is free only when its reply has
+// come (the limit stays honest)
+void TestPbRpcChannel::cancelledInFlightStillCountsUntilReply()
+{
+    negotiateV2();
+
+    std::vector<std::unique_ptr<Call>> calls;
+    for (int i = 0; i < kMaxCallsInFlight + 1; i++) {
+        calls.push_back(std::make_unique<Call>("getPortIdList"));
+        calls.back()->start(channel_);
+    }
+    QTRY_COMPARE(pollSeen(RpcFraming::V2), kMaxCallsInFlight);
+
+    calls[0]->controller.StartCancel();
+    QTRY_COMPARE(calls[0]->closure.runs, 1);
+    QTest::qWait(150);
+    QCOMPARE(pollSeen(RpcFraming::V2), kMaxCallsInFlight);
+
+    replyV2(seen_[0], portIdsBody({}));
+    QTRY_COMPARE(pollSeen(RpcFraming::V2), kMaxCallsInFlight + 1);
+    QCOMPARE(calls[0]->closure.runs, 1);
+}
+
+// If the reply to a cancelled checkVersion switches the frame (drone has
+// switched when it sent it), the channel must still follow
+void TestPbRpcChannel::cancelledCheckVersionStillSwitchesFraming()
+{
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+
+    Call cv("checkVersion", kRpcFeatureCallId);
+    cv.start(channel_);
+    QTRY_COMPARE(pollSeen(RpcFraming::V1), 1);
+    cv.controller.StartCancel();
+    QTRY_COMPARE(cv.closure.runs, 1);
+    QVERIFY(!cv.controller.ConnectionLost());
+
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody(QByteArray(), kRpcFeatureCallId)));
+    peer_->flush();
+    QTRY_COMPARE(int(channel_->framing()), int(RpcFraming::V2));
+
+    Call next("getPortIdList");
+    next.start(channel_);
+    QTRY_COMPARE(pollSeen(RpcFraming::V2), 2);
+    replyV2(seen_[1], portIdsBody({5}));
+    QTRY_COMPARE(next.closure.runs, 1);
+    QCOMPARE(next.portIds().port_id(0).id(), 5u);
+    QCOMPARE(cv.closure.runs, 1);
+    QCOMPARE(errors.count(), 0);
+}
+
+void TestPbRpcChannel::cancelBeforeSendRemovesFromQueue()
+{
+    connectChannel();
+
+    Call first, queued;
+    first.start(channel_);
+    queued.start(channel_);
+    waitForRequest();
+    QCOMPARE(peer_->readAll().size(), qsizetype(PB_HDR_SIZE) +
+             qsizetype(first.controller.request()->ByteSizeLong()));
+
+    queued.controller.StartCancel();
+    QTRY_COMPARE(queued.closure.runs, 1);
+    QVERIFY(queued.controller.Failed());
+    QVERIFY(!queued.controller.ConnectionLost());
+    QCOMPARE(queued.controller.ErrorString(), text(kRpcCallCancelled));
+
+    // The reply to the first call frees the place: the queue is empty
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody()));
+    peer_->flush();
+    QTRY_COMPARE(first.closure.runs, 1);
+    QTest::qWait(200);
+    QCOMPARE(peer_->bytesAvailable(), qint64(0));
+    QCOMPARE(queued.closure.runs, 1);
+}
+
+void TestPbRpcChannel::cancelOfFinishedCallDoesNothing()
+{
+    connectChannel();
+
+    Call call;
+    call.start(channel_);
+    waitForRequest();
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody()));
+    peer_->flush();
+    QTRY_COMPARE(call.closure.runs, 1);
+
+    call.controller.StartCancel();
+    QTest::qWait(100);
+    QCOMPARE(call.closure.runs, 1);
+    QVERIFY(!call.controller.Failed());
+}
+
+void TestPbRpcChannel::framingGoesBackToV1OnDisconnect()
+{
+    negotiateV2();
+    QSignalSpy disconnected(channel_, &PbRpcChannel::disconnected);
+
+    peer_->disconnectFromHost();
+    QTRY_VERIFY(disconnected.count() >= 1);
+    QCOMPARE(int(channel_->framing()), int(RpcFraming::V1));
+
+    // The next connection starts in v1: checkVersion is a v1 frame
+    peer_ = nullptr;
+    peerBuf_.clear();
+    seen_.clear();
+    connectChannel();
+    Call cv("checkVersion", kRpcFeatureCallId);
+    cv.start(channel_);
+    QTRY_COMPARE(pollSeen(RpcFraming::V1), 1);
+    QCOMPARE(int(seen_[0].h.method), int(checkVersionId()));
+}
+
+// -------------------------------------------------- the rest, as it was (or
+// with the new way a call ends)
 
 void TestPbRpcChannel::silentServerTimesOut()
 {
@@ -282,7 +1267,10 @@ void TestPbRpcChannel::silentServerTimesOut()
     QTRY_COMPARE_WITH_TIMEOUT(timedOut.count(), 1, 2000);
     QCOMPARE(timedOut.at(0).at(0).toInt(), int(checkVersionId()));
     QTRY_VERIFY(disconnected.count() >= 1);
-    QCOMPARE(call.closure.runs, 0);
+    QTRY_COMPARE(call.closure.runs, 1);
+    QVERIFY(call.controller.Failed());
+    QVERIFY(call.controller.ConnectionLost());
+    QCOMPARE(call.controller.ErrorString(), text(kRpcCallTimedOut));
     QCOMPARE(channel_->state(), QAbstractSocket::UnconnectedState);
 }
 
@@ -308,6 +1296,8 @@ void TestPbRpcChannel::normalReplyStopsTimer()
     QCOMPARE(channel_->state(), QAbstractSocket::ConnectedState);
 }
 
+// A reply that arrives in pieces, as long as it is all in before the deadline
+// of the call (the bytes no longer restart it: see slowServerCannotKeepCallAlive)
 void TestPbRpcChannel::steadyReplyDoesNotTimeOut()
 {
     channel_->setCallTimeout(1000);
@@ -318,8 +1308,7 @@ void TestPbRpcChannel::steadyReplyDoesNotTimeOut()
     call.start(channel_);
     waitForRequest();
 
-    // The reply arrives in 6 pieces 200 ms apart (more than the timeout in
-    // total), but it never stops advancing
+    // The reply arrives in 6 pieces 100 ms apart (half a second in all)
     const QByteArray notes(60, 'n');
     const QByteArray message = frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
                                      compatibleBody(notes));
@@ -331,11 +1320,11 @@ void TestPbRpcChannel::steadyReplyDoesNotTimeOut()
         peer_->write(message.mid(i * pieceSize, pieceSize));
         peer_->flush();
         if (i < pieces - 1)
-            QTest::qWait(200);
+            QTest::qWait(100);
     }
 
     QTRY_COMPARE(call.closure.runs, 1);
-    QVERIFY(elapsed.elapsed() > 1000);
+    QVERIFY(elapsed.elapsed() >= 500);
     QCOMPARE(timedOut.count(), 0);
     QVERIFY(!call.controller.Failed());
     QCOMPARE(QByteArray::fromStdString(call.response().notes()), notes);
@@ -374,7 +1363,14 @@ void TestPbRpcChannel::oversizedMessageAborts()
     QCOMPARE(errors.at(0).at(0).value<QAbstractSocket::SocketError>(),
              QAbstractSocket::SslInvalidUserDataError);
     QTRY_VERIFY(disconnected.count() >= 1);
-    QCOMPARE(call.closure.runs, 0);
+    if (withCall) {
+        QTRY_COMPARE(call.closure.runs, 1);
+        QVERIFY(call.controller.Failed());
+        QVERIFY(call.controller.ConnectionLost());
+    }
+    else {
+        QCOMPARE(call.closure.runs, 0);
+    }
 }
 
 void TestPbRpcChannel::binaryBlobIsNotLengthLimited()
@@ -402,7 +1398,7 @@ void TestPbRpcChannel::binaryBlobIsNotLengthLimited()
     QCOMPARE(errors.count(), 0);
     QCOMPARE(disconnected.count(), 0);
     QCOMPARE(channel_->state(), QAbstractSocket::ConnectedState);
-    QCOMPARE(call.closure.runs, 0);
+    QCOMPARE(call.closure.runs, 0);     // the blob is not complete
 }
 
 void TestPbRpcChannel::unexpectedMessageAborts_data()
@@ -445,8 +1441,16 @@ void TestPbRpcChannel::unexpectedMessageAborts()
     QCOMPARE(errors.at(0).at(0).value<QAbstractSocket::SocketError>(),
              QAbstractSocket::SslInvalidUserDataError);
     QTRY_VERIFY(disconnected.count() >= 1);
-    QCOMPARE(call.closure.runs, 0);
-    QVERIFY(!call.controller.Failed());
+    if (withCall) {
+        // The call ends with the connection, not with that message
+        QTRY_COMPARE(call.closure.runs, 1);
+        QVERIFY(call.controller.ConnectionLost());
+        QCOMPARE(call.controller.ErrorString(), text(kRpcCallDisconnected));
+    }
+    else {
+        QCOMPARE(call.closure.runs, 0);
+        QVERIFY(!call.controller.Failed());
+    }
 }
 
 void TestPbRpcChannel::pendingQueueIsBounded()
@@ -461,12 +1465,15 @@ void TestPbRpcChannel::pendingQueueIsBounded()
         QCOMPARE(calls.back()->closure.runs, 0);
     }
 
-    // The next one does not fit: it fails inside CallMethod()
+    // The next one does not fit: it fails inside CallMethod() (its done() runs
+    // deferred, like all of them)
     Call extra;
     extra.start(channel_);
-    QCOMPARE(extra.closure.runs, 1);
+    QCOMPARE(extra.closure.runs, 0);
     QVERIFY(extra.controller.Failed());
+    QVERIFY(!extra.controller.ConnectionLost());
     QVERIFY(!extra.controller.ErrorString().isEmpty());
+    QTRY_COMPARE(extra.closure.runs, 1);
 
     for (const auto &c : calls)
         QCOMPARE(c->closure.runs, 0);
@@ -479,8 +1486,8 @@ void TestPbRpcChannel::callWhileUnconnectedFailsAtOnce()
 
     Call early;
     early.start(channel_);
-    QCOMPARE(early.closure.runs, 1);
     QVERIFY(early.controller.Failed());
+    QTRY_COMPARE(early.closure.runs, 1);
 
     // The channel is not left blocked by that call
     connectChannel();
@@ -516,7 +1523,9 @@ void TestPbRpcChannel::timeoutMidResponseLeavesNoStaleState()
 
     QTRY_COMPARE_WITH_TIMEOUT(timedOut.count(), 1, 2000);
     QTRY_VERIFY(disconnected.count() >= 1);
-    QCOMPARE(first.closure.runs, 0);
+    QTRY_COMPARE(first.closure.runs, 1);
+    QVERIFY(first.controller.Failed());
+    QCOMPARE(first.controller.ErrorString(), text(kRpcCallTimedOut));
 
     // Same channel, same server: nothing of the old connection survives
     connectChannel();
@@ -532,7 +1541,7 @@ void TestPbRpcChannel::timeoutMidResponseLeavesNoStaleState()
     QCOMPARE(second.response().result(),
              OstProto::VersionCompatibility::kCompatible);
     QCOMPARE(QByteArray::fromStdString(second.response().notes()), otherNotes);
-    QCOMPARE(first.closure.runs, 0);
+    QCOMPARE(first.closure.runs, 1);
 }
 
 void TestPbRpcChannel::splitHeaderIsReassembled_data()
@@ -665,6 +1674,7 @@ void TestPbRpcChannel::errorInPieces()
 
     QTRY_COMPARE(call.closure.runs, 1);
     QVERIFY(call.controller.Failed());
+    QVERIFY(!call.controller.ConnectionLost());     // an answer of drone
     QCOMPARE(call.controller.ErrorString(), QString("drone says no"));
     QCOMPARE(errors.count(), 0);
 }
@@ -797,7 +1807,7 @@ void TestPbRpcChannel::blobBeyond2GiB()
     QCOMPARE(errors.count(), 0);
     QCOMPARE(disconnected.count(), 0);
     QCOMPARE(channel_->state(), QAbstractSocket::ConnectedState);
-    QCOMPARE(call.closure.runs, 0);
+    QCOMPARE(call.closure.runs, 0);     // the blob is not complete
 }
 
 void TestPbRpcChannel::unexpectedResponseAborts_data()
@@ -832,7 +1842,13 @@ void TestPbRpcChannel::unexpectedResponseAborts()
     QCOMPARE(errors.at(0).at(0).value<QAbstractSocket::SocketError>(),
              QAbstractSocket::SslInvalidUserDataError);
     QTRY_VERIFY_WITH_TIMEOUT(disconnected.count() >= 1, 2000);
-    QCOMPARE(call.closure.runs, 0);
+    if (withCall) {
+        QTRY_COMPARE(call.closure.runs, 1);
+        QVERIFY(call.controller.ConnectionLost());
+    }
+    else {
+        QCOMPARE(call.closure.runs, 0);
+    }
 }
 
 void TestPbRpcChannel::unknownTypeAbortsAtHeader()
@@ -899,27 +1915,47 @@ void TestPbRpcChannel::malformedNotificationIsDropped()
     QCOMPARE(channel_->state(), QAbstractSocket::ConnectedState);
 }
 
-void TestPbRpcChannel::doneThatTearsDownStopsReading()
+// The done() of a call drops the connection (it runs deferred, with the next
+// call already sent): nothing of the old connection is left for the next one
+void TestPbRpcChannel::doneThatTearsDownLeavesNoStaleState()
 {
     connectChannel();
     QSignalSpy errors(channel_, &PbRpcChannel::error);
     QSignalSpy disconnected(channel_, &PbRpcChannel::disconnected);
 
     TearDownClosure tearDown(channel_);
-    Call call;
+    Call call, queued;
     call.start(channel_, &tearDown);
+    queued.start(channel_);
     waitForRequest();
+    peer_->readAll();
 
-    // The second reply would be unexpected, but nobody is left to read it
-    const QByteArray reply = frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
-                                   compatibleBody());
-    peer_->write(reply + reply);
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody()));
 
     QTRY_VERIFY_WITH_TIMEOUT(disconnected.count() >= 1, 2000);
     QTest::qWait(200);
     QCOMPARE(tearDown.runs, 1);
     QCOMPARE(errors.count(), 0);
     QCOMPARE(channel_->state(), QAbstractSocket::UnconnectedState);
+
+    // The call that had already been sent ended with the connection
+    QTRY_COMPARE(queued.closure.runs, 1);
+    QVERIFY(queued.controller.ConnectionLost());
+
+    // A new connection is a clean one
+    peer_ = nullptr;
+    connectChannel();
+    Call fresh;
+    fresh.start(channel_);
+    waitForRequest();
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody()));
+    QTRY_COMPARE(fresh.closure.runs, 1);
+    QVERIFY(!fresh.controller.Failed());
+    QCOMPARE(tearDown.runs, 1);
+    QCOMPARE(queued.closure.runs, 1);
+    QCOMPARE(errors.count(), 0);
 }
 
 // A done() that spins the event loop (a modal dialog) sees the connection
@@ -973,9 +2009,10 @@ void TestPbRpcChannel::resetDuringDoneKeepsTheNewCall()
     QCOMPARE(channel_->state(), QAbstractSocket::ConnectedState);
 }
 
-// While a done() runs nothing more is read from the socket and the timer of
-// the call does not cut it
-void TestPbRpcChannel::longDoneReadsNothingMore()
+// A done() that takes long does not stall the channel (it runs from the event
+// loop, not from the read), and the timer of the call that has ended does not
+// cut the connection
+void TestPbRpcChannel::longDoneDoesNotStallReading()
 {
     channel_->setCallTimeout(100);
     connectChannel();
@@ -1004,11 +2041,9 @@ void TestPbRpcChannel::longDoneReadsNothingMore()
                        compatibleBody()));
 
     QTRY_VERIFY_WITH_TIMEOUT(doneFinished, 5000);
-    QCOMPARE(during, 0);
+    QCOMPARE(during, 1);        // read while done() was running
     QCOMPARE(longDone.runs, 1);
-
-    // The notification waited in the socket and is read once done() is over
-    QTRY_COMPARE_WITH_TIMEOUT(int(notifs_.size()), 1, 2000);
+    QCOMPARE(int(notifs_.size()), 1);
     QCOMPARE(notifs_[0].type, int(OstProto::portConfigChanged));
     QCOMPARE(notifs_[0].ports, 1);
     QCOMPARE(timedOut.count(), 0);

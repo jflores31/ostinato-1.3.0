@@ -22,6 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "pbrpccontroller.h"
 #include "protocol.pb.h"
+#include "rpcframe.h"
 #include "rpctoken.h"
 
 #include <QByteArray>
@@ -68,6 +69,13 @@ inline VersionCheck checkClientVersion(
     // Compare only major and minor numbers
     if (client[0] == my[0] && client[1] == my[1]) {
         reply->set_result(OstProto::VersionCompatibility::kCompatible);
+
+        // RPC v2: the features the client offered that drone supports. A
+        // client that offers none (1.3.0, python-ostinato) gets the reply of
+        // 1.3.0, byte for byte.
+        if (request.has_rpc_features())
+            reply->set_rpc_features(request.rpc_features()
+                                    & kRpcFeaturesSupported);
         return VersionCheck::Accepted;
     }
 

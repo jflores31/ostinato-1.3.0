@@ -21,14 +21,6 @@
       }
     },
     {
-      "externalDocumentId": "DocumentRef-qtdeclarative",
-      "spdxDocument": "https://qt.io/spdxdocs/qtdeclarative-c0200bd5+HEAD-host-windows-amd64-target-windows-msvc-amd64-49c0e3c2-c358-5294-8666-c523b4442958",
-      "checksum": {
-        "algorithm": "SHA1",
-        "checksumValue": "78402ae36720fd0d057b918cfadc82f48610397c"
-      }
-    },
-    {
       "externalDocumentId": "DocumentRef-qtsvg",
       "spdxDocument": "https://qt.io/spdxdocs/qtsvg-ce2d978+HEAD-host-windows-amd64-target-windows-msvc-amd64-477208ec-b8e9-5107-8472-8a1a1af0fce2",
       "checksum": {
@@ -56,17 +48,20 @@
       "comment": "Windows x64 distribution built with Qt 6, MSVC and CMake. License: GPL \"or later\" header, e.g. client/applymsg.h:3-9.",
       "primaryPackagePurpose": "APPLICATION",
       "packageVerificationCode": {
-        "packageVerificationCodeValue": "736a33c2c463791f14e299bd562c0ee8452d1740"
+        "packageVerificationCodeValue": "0db6932d8277149a42312f3b341bb015098ca581"
       },
       "hasFiles": [
         "SPDXRef-File-COPYING",
         "SPDXRef-File-Drone.exe",
+        "SPDXRef-File-LICENSE-QuickJS-NG.txt",
+        "SPDXRef-File-LICENSE-abseil.txt",
+        "SPDXRef-File-LICENSE-protobuf.txt",
+        "SPDXRef-File-LICENSE-utf8-range.txt",
         "SPDXRef-File-Ostinato.exe",
         "SPDXRef-File-THIRD-PARTY-NOTICES.txt",
         "SPDXRef-File-bin-Qt6Core.dll",
         "SPDXRef-File-bin-Qt6Gui.dll",
         "SPDXRef-File-bin-Qt6Network.dll",
-        "SPDXRef-File-bin-Qt6Qml.dll",
         "SPDXRef-File-bin-Qt6Svg.dll",
         "SPDXRef-File-bin-Qt6Widgets.dll",
         "SPDXRef-File-bin-concrt140.dll",
@@ -120,21 +115,77 @@
       "comment": "Tag v1.3.0 of pstavirs/ostinato; the first commit of this repository is that tree plus earlier local changes (see docs/next/SOURCE_PROVENANCE.md)."
     },
     {
+      "SPDXID": "SPDXRef-Package-vcpkg-abseil",
+      "name": "abseil",
+      "downloadLocation": "git+https://github.com/abseil/abseil-cpp@20260107.1",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "20260107.1#4",
+      "checksums": [
+        {
+          "algorithm": "SHA512",
+          "checksumValue": "f5012885d6b6844a9cf5ed92ad5468b8757db33dfe1364bfb232fff928e06c550c7eb4557f45186a8ac4d18b178df9be267681abab4a6de40823b574afbe9960"
+        }
+      ],
+      "comment": "vcpkg port abseil 20260107.1#4, vcpkg commit 166e4eddb6a601578fee024c08dffce86a95c7cf; statically linked"
+    },
+    {
       "SPDXID": "SPDXRef-Package-vcpkg-protobuf",
       "name": "protobuf",
-      "downloadLocation": "git+https://github.com/protocolbuffers/protobuf@v3.21.12",
+      "downloadLocation": "git+https://github.com/protocolbuffers/protobuf@v36.2",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-3-Clause",
       "licenseDeclared": "NOASSERTION",
       "copyrightText": "NOASSERTION",
-      "versionInfo": "3.21.12#4",
+      "versionInfo": "7.36.2#1",
       "checksums": [
         {
           "algorithm": "SHA512",
-          "checksumValue": "152f8441c325e808b942153c15e82fdb533d5273b50c25c28916ec568ada880f79242bb61ee332ac5fb0d20f21239ed6f8de02ef6256cc574b1fc354d002c6b0"
+          "checksumValue": "659ec2da3fadf6d2e4ecf9af0494df1d5527f9fbbd7820061791babe6f8aa8a34371a10d799c33d5d5f7108916df83492ee276675709fc7ed7d6a36242670b47"
         }
       ],
-      "comment": "vcpkg port protobuf 3.21.12#4, vcpkg commit 7a874adf6e222ee14c665bd62a2b04a0d65ea1b1; statically linked"
+      "comment": "vcpkg port protobuf 7.36.2#1, vcpkg commit 324fad4c57e3ad8b775d75e4147cc8b224ce001a; statically linked"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-vcpkg-utf8-range",
+      "name": "utf8-range",
+      "downloadLocation": "git+https://github.com/protocolbuffers/protobuf@v36.2",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "7.36.2",
+      "checksums": [
+        {
+          "algorithm": "SHA512",
+          "checksumValue": "659ec2da3fadf6d2e4ecf9af0494df1d5527f9fbbd7820061791babe6f8aa8a34371a10d799c33d5d5f7108916df83492ee276675709fc7ed7d6a36242670b47"
+        }
+      ],
+      "comment": "vcpkg port utf8-range 7.36.2, vcpkg commit 013aa7288c8f00b6561ace1a01b39c8da5686185; statically linked"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-vcpkg-vcpkg-cmake-config",
+      "name": "vcpkg-cmake-config",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "2026-07-21",
+      "comment": "vcpkg port vcpkg-cmake-config 2026-07-21, vcpkg commit 51befcb03097f8d19c1c59f9ec3625e69d85322a; statically linked"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-vcpkg-vcpkg-cmake",
+      "name": "vcpkg-cmake",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "2026-11-09",
+      "comment": "vcpkg port vcpkg-cmake 2026-11-09, vcpkg commit 1e30a2025bfa2124b713c32518f06398fa2badcf; statically linked"
     },
     {
       "SPDXID": "SPDXRef-Package-cargo-adler2-2.0.1",
@@ -392,6 +443,23 @@
       "comment": "vendored in upstream Ostinato 1.3.0 (extra/qhexedit2); static library. extra/qhexedit2/src/VERSION.txt says 0.8.4 (qhexedit.h says 0.8.3). The license text shipped is LGPL 2.1 (extra/qhexedit2/src/license.txt) but the sources have no header saying \"only\" or \"or later\": license not verified"
     },
     {
+      "SPDXID": "SPDXRef-Package-QuickJS-NG",
+      "name": "QuickJS-NG",
+      "downloadLocation": "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "versionInfo": "0.18.0",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd"
+        }
+      ],
+      "comment": "JavaScript engine of the user scripts, built from the release tarball by cmake/OstQuickJS.cmake (FetchContent, SHA256 checked); static library, no quickjs-libc; license text in LICENSE-QuickJS-NG.txt"
+    },
+    {
       "SPDXID": "SPDXRef-Package-theme-material",
       "name": "material themes (qt-material)",
       "downloadLocation": "NOASSERTION",
@@ -471,11 +539,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "7faee9a467a467abcb3c09962822bd5bfb570b48"
+          "checksumValue": "cc9dad3a9e5198b482955b85ff7958764bbe12ed"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "b255a3cc0f9fafadc53d44b1b8b0ab7a1699a9b184849084bf0869c23d495cc5"
+          "checksumValue": "854d96f2b1b420cdfa1628af089b6b1a0db1880919831cb9cdc3abd8ef212851"
         }
       ],
       "fileTypes": [
@@ -489,16 +557,108 @@
       "comment": "Ostinato"
     },
     {
+      "SPDXID": "SPDXRef-File-LICENSE-QuickJS-NG.txt",
+      "fileName": "./LICENSE-QuickJS-NG.txt",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "87e0e268b45fd27be187af48d8abb97ddcab1ffe"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171"
+        }
+      ],
+      "fileTypes": [
+        "TEXT"
+      ],
+      "licenseConcluded": "MIT",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "License text of QuickJS-NG 0.18.0"
+    },
+    {
+      "SPDXID": "SPDXRef-File-LICENSE-abseil.txt",
+      "fileName": "./LICENSE-abseil.txt",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "77ca6ddbb42e1c1c589a0874f0ad28b7da4cccbb"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "c79a7fea0e3cac04cd43f20e7b648e5a0ff8fa5344e644b0ee09ca1162b62747"
+        }
+      ],
+      "fileTypes": [
+        "TEXT"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "component not identified"
+    },
+    {
+      "SPDXID": "SPDXRef-File-LICENSE-protobuf.txt",
+      "fileName": "./LICENSE-protobuf.txt",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "1b5a14d06dd784e88dadc5c68344be2dc13875b6"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d"
+        }
+      ],
+      "fileTypes": [
+        "TEXT"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "component not identified"
+    },
+    {
+      "SPDXID": "SPDXRef-File-LICENSE-utf8-range.txt",
+      "fileName": "./LICENSE-utf8-range.txt",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "252c7fd154ca740ae6f765d206fbd9119108a0e3"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "02de69b64fc36d9e938f418e52723e42f0b2b226d58a9cb3c8dcbdf7059f5074"
+        }
+      ],
+      "fileTypes": [
+        "TEXT"
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseInfoInFiles": [
+        "NOASSERTION"
+      ],
+      "copyrightText": "NOASSERTION",
+      "comment": "component not identified"
+    },
+    {
       "SPDXID": "SPDXRef-File-Ostinato.exe",
       "fileName": "./Ostinato.exe",
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "8d7b1df2d2ed47ce9b821a353dfe2626baf70f75"
+          "checksumValue": "ec5093d2b1c30c159db3bd961c16d1adbfcafa5e"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "dca24fe3c563df5dba9afff304cbf2e595415108005c4464379ee9ef1fa20a57"
+          "checksumValue": "9060a9d5eff46765fad40b0b65339b1929478eb73ac6cfaba63f8b92e1bf6398"
         }
       ],
       "fileTypes": [
@@ -604,29 +764,6 @@
       "comment": "Qt file: matches ./bin/Qt6Network.dll of the Qt qtbase SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in Network (DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-module-Network-aac38e9857eb)"
     },
     {
-      "SPDXID": "SPDXRef-File-bin-Qt6Qml.dll",
-      "fileName": "./bin/Qt6Qml.dll",
-      "checksums": [
-        {
-          "algorithm": "SHA1",
-          "checksumValue": "31123c84c433f174aaa2742a67f727271c1f98e1"
-        },
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "d8597781b867360372aa10521c729b76cef00ff66d8a84a1bd6995562f0c898e"
-        }
-      ],
-      "fileTypes": [
-        "BINARY"
-      ],
-      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
-      "licenseInfoInFiles": [
-        "NOASSERTION"
-      ],
-      "copyrightText": "NOASSERTION",
-      "comment": "Qt file: matches ./bin/Qt6Qml.dll of the Qt qtdeclarative SBOM after removing its Authenticode signature (the Qt SBOM lists files before code signing); contained in Qml (DocumentRef-qtdeclarative:SPDXRef-Package-qtdeclarative-qt-module-Qml-0cdcd0d50ea2)"
-    },
-    {
       "SPDXID": "SPDXRef-File-bin-Qt6Svg.dll",
       "fileName": "./bin/Qt6Svg.dll",
       "checksums": [
@@ -701,11 +838,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "15ec72ca33abf8eda84957196c12f43a00e75f4c"
+          "checksumValue": "0611118dce16bb917ea4d37c880fe9bbd1b2e53b"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "d22fce63a179b2881b65f8743591ca748878e092078b7ec06f31715bf94a71af"
+          "checksumValue": "eeb095387575e6ff47f172656088624bd12e2f80325c25e824c0484ff5a06669"
         }
       ],
       "fileTypes": [
@@ -1092,11 +1229,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "2ca7cd7006726c92053fc4aaa7a0af80173be5c6"
+          "checksumValue": "4f86ab24136d7eedfd07984f88d8d026f48101b0"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "60c5ce927902ba073471cdbdd7fdfb6dbbbdf2812c9d3a7b3f50aeb0db3385c6"
+          "checksumValue": "310e4f28469b8259dd628e8020bfea76bff6090e81b0e53b503f849b465d56b7"
         }
       ],
       "fileTypes": [
@@ -1184,11 +1321,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "76365bbc0120b323eacc8c37b00c8f2717b632da"
+          "checksumValue": "c38397cc0765cd36f6a572f48c19e2c6d40d09e8"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "2e1a0042750a67dd202cc06438008a54937b5f8b101753459bca78d22622b211"
+          "checksumValue": "8d68c043b53405a1a43d02817557176d1e4c8d70a45900ae2faa255f64e6e57a"
         }
       ],
       "fileTypes": [
@@ -1230,11 +1367,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "1ba229624059241d4b70e25f88777ec0ddbc826a"
+          "checksumValue": "d48bc458bd701eaf4e282aefe2270dd98ec01d51"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "989dc3148505b3bee6f73f3b63f94160ffb76fe29fb42445f133a5d7de69122b"
+          "checksumValue": "4a6020fb2074801ffd8b9a9c0b100f26725db8ff2bb33e29b4587dd7d86ed873"
         }
       ],
       "fileTypes": [
@@ -1531,6 +1668,11 @@
       "relatedSpdxElement": "SPDXRef-Package-ostinato"
     },
     {
+      "spdxElementId": "SPDXRef-Package-QuickJS-NG",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-LICENSE-QuickJS-NG.txt"
+    },
+    {
       "spdxElementId": "SPDXRef-Package-inter",
       "relationshipType": "CONTAINS",
       "relatedSpdxElement": "SPDXRef-File-bin-fonts-Inter-Bold.ttf"
@@ -1693,11 +1835,6 @@
     {
       "spdxElementId": "SPDXRef-Package-ostinato",
       "relationshipType": "DYNAMIC_LINK",
-      "relatedSpdxElement": "DocumentRef-qtdeclarative:SPDXRef-Package-qtdeclarative-qt-module-Qml-0cdcd0d50ea2"
-    },
-    {
-      "spdxElementId": "SPDXRef-Package-ostinato",
-      "relationshipType": "DYNAMIC_LINK",
       "relatedSpdxElement": "DocumentRef-qtsvg:SPDXRef-Package-qtsvg-qt-module-Svg-b6146037cc17"
     },
     {
@@ -1709,6 +1846,11 @@
       "spdxElementId": "SPDXRef-Package-ostinato",
       "relationshipType": "DYNAMIC_LINK",
       "relatedSpdxElement": "DocumentRef-qtsvg:SPDXRef-Package-qtsvg-qt-plugin-QSvgPlugin-b6146037cc17"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-QuickJS-NG"
     },
     {
       "spdxElementId": "SPDXRef-Package-ostinato",
@@ -1763,7 +1905,27 @@
     {
       "spdxElementId": "SPDXRef-Package-ostinato",
       "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-vcpkg-abseil"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
       "relatedSpdxElement": "SPDXRef-Package-vcpkg-protobuf"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-vcpkg-utf8-range"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-vcpkg-vcpkg-cmake"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ostinato",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Package-vcpkg-vcpkg-cmake-config"
     },
     {
       "spdxElementId": "SPDXRef-Package-theme-material",

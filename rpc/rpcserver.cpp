@@ -63,7 +63,9 @@ bool RpcServer::registerService(::google::protobuf::Service *service,
 void RpcServer::incomingConnection(qintptr socketDescriptor)
 {
     QThread *thread = new QThread;
-    RpcConnection *conn = new RpcConnection(socketDescriptor, service);
+    RpcConnection *conn = new RpcConnection(socketDescriptor, service,
+                                            tlsMode_, tlsConfig_,
+                                            tlsHandshakeTimeoutMs_);
 
     thread->setObjectName("RPC");
     conn->moveToThread(thread);

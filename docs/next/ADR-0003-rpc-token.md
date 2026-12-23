@@ -106,8 +106,8 @@ Recorded on 2026-12-06 at the owner's request, before approval. The owner accept
 | 3 | An automatic token for the GUI's own drone. The GUI makes a random token at each start and hands it to drone through an environment variable, not the command line. | Protects a machine shared by several users without any setup. | Done in OST-021 |
 | 4 | A pause after a failed authentication from the same address, growing with each failure. | Slows down online guessing (SEC-001). | Phase 4 (SEC-001) |
 | 5 | "Set token..." and "Forget token" in the port group menu. | Today the only way to change a token is the prompt, or editing the settings. | Done in OST-021 (they never connect or disconnect: the token is used from the next connection) |
-| 6 | Keep the GUI's token in the system key store: Credential Manager on Windows, libsecret on Linux. | Stronger than plain text in the registry or `ostinato.ini`. It needs a Linux dependency. | With TLS (S3) |
-| 7 | TLS, and a challenge-response so the token never travels. | Without them the token travels in clear (see Negative). | S3 (OST-301/303) |
+| 6 | Keep the GUI's token in the system key store: Credential Manager on Windows, libsecret on Linux. | Stronger than plain text in the registry or `ostinato.ini`. It needs a Linux dependency. | Phase 4 (SEC-001, SEC-005): see [ADR-0004](ADR-0004-rpc-v2.md), decision 8 |
+| 7 | TLS, and a challenge-response so the token never travels. | Without them the token travels in clear (see Negative). | TLS: [ADR-0004](ADR-0004-rpc-v2.md), decision 7 (OST-303b). Challenge-response: rejected while TLS covers it (ADR-0004, decision 9) |
 | 8 | Accept a second token while the first one is replaced. | Lets the token change without cutting every client at once. | Phase 4 |
 | 9 | Leave drone's own RPC port out of captures on the loopback adapter. | drone's loopback captures record the RPC traffic, tokens included. | To evaluate; it changes what a capture contains |
 | 10 | Record failed authentications in the audit log. | SEC-005. | Phase 4 (SEC-005) |

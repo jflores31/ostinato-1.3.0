@@ -69,6 +69,11 @@ private:
     QSet<quint32>   viewCapturePending_; // ids of the ports with a View Capture
     QElapsedTimer   applyTimer_;
 
+    // TLS of the connection in course (see connectToHost())
+    bool            tlsRequested_ = false;
+    bool            tlsEstablished_ = false;    // connected(): after encrypted()
+    QByteArray      pendingCertificate_;
+
     OstProto::OstService::Stub *serviceStub;
 
     OstProto::PortIdList       *portIdList_;
@@ -85,16 +90,8 @@ public:
         quint16 port = DEFAULT_SERVER_PORT); 
     ~PortGroup();
 
-    void connectToHost() { 
-        reconnect = true;
-        compat = kUnknown;
-        rpcChannel->establish(); 
-    }
-    void connectToHost(QString serverName, quint16 port) {
-        reconnect = true;
-        compat = kUnknown;
-        rpcChannel->establish(serverName, port);
-    }
+    void connectToHost();
+    void connectToHost(QString serverName, quint16 port);
     void disconnectFromHost() {
         reconnect = false;
         connectWhenDisconnected_ = false;
@@ -105,6 +102,16 @@ public:
     // asked from rpcTokenMemory() at each connection, so the one entered a
     // moment ago is used
     void connectWithNewToken();
+
+    // TLS for the RPC of this drone (settings of the GUI, by host and port: see
+    // rpctlsstore.h), from the next connection. Never in clear text once on.
+    bool useTls() const;
+    void setUseTls(bool on);
+
+    // The fingerprint of the certificate the drone showed, which the user has
+    // not trusted yet (empty if none): see certificateTrustRequired()
+    const QByteArray &pendingCertificate() const { return pendingCertificate_; }
+    void clearPendingCertificate() { pendingCertificate_.clear(); }
 
     void setConfigAtConnect(const OstProto::PortGroupContent *config);
 
@@ -197,6 +204,9 @@ public:
 signals:
     // Drone refused the connection: it needs a token (missing or wrong)
     void authenticationRequired(quint32 portGroupId);
+    // Drone showed a certificate that was not trusted yet: the user decides
+    // (pendingCertificate())
+    void certificateTrustRequired(quint32 portGroupId);
     void applyFinished();
     void portGroupDataChanged(int portGroupId, int portId = 0xFFFF);
     void portListAboutToBeChanged(quint32 portGroupId);
@@ -212,11 +222,18 @@ private slots:
     void on_rpcChannel_disconnected();
     void on_rpcChannel_error(QAbstractSocket::SocketError socketError);
     void on_rpcChannel_callTimedOut(int methodId);
+    void on_rpcChannel_tlsCertificateUnknown(const QByteArray &fingerprint);
+    void on_rpcChannel_tlsCertificateMismatch(const QByteArray &pinned,
+                                              const QByteArray &presented);
 
     void on_rpcChannel_notification(int notifType, 
             ::google::protobuf::Message *notification);
 
     void when_portListChanged(quint32 portGroupId);
+
+private:
+    // setTls() of the channel for the drone host:port, as the settings say
+    void applyTlsSettings(const QString &host, quint16 port);
 
 public slots:
     void when_configApply(int portIndex);

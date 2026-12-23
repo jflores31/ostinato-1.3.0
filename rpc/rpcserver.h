@@ -20,8 +20,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _RPC_SERVER_H
 #define _RPC_SERVER_H
 
+#include "rpctls.h"
 #include "sharedprotobufmessage.h"
 
+#include <QSslConfiguration>
 #include <QTcpServer>
 
 // forward declaration
@@ -43,6 +45,16 @@ public:
     bool registerService(::google::protobuf::Service *service,
         QHostAddress address, quint16 tcpPortNum);
 
+    //! TLS on the port (RpcServer/Tls): what to do with a TLS handshake and with
+    //! clear text, and the certificate. Before registerService().
+    void setTls(RpcTlsMode mode, const QSslConfiguration &config)
+    {
+        tlsMode_ = mode;
+        tlsConfig_ = config;
+    }
+    //! For the tests: the time a TLS handshake may take (kRpcTlsHandshakeTimeoutMs)
+    void setTlsHandshakeTimeout(int ms) { tlsHandshakeTimeoutMs_ = ms; }
+
     //! Connections open now
     int connectionCount() const { return connections_; }
 
@@ -62,6 +74,9 @@ private slots:
 private:
     ::google::protobuf::Service *service;
     int connections_ = 0;
+    RpcTlsMode tlsMode_ = RpcTlsMode::Off;
+    QSslConfiguration tlsConfig_;
+    int tlsHandshakeTimeoutMs_ = kRpcTlsHandshakeTimeoutMs;
 };
 
 #endif

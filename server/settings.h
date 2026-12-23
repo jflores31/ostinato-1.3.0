@@ -38,6 +38,8 @@ const QString kRpcServerAddress("RpcServer/Address");
 const QString kRpcServerStopTxOnLastDisconnect(
         "RpcServer/StopTransmitOnLastDisconnect");
 const QString kRpcServerToken("RpcServer/Token");
+const QString kRpcServerTls("RpcServer/Tls");       // off, optional, required
+const QString kRpcServerTlsCertificate("RpcServer/TlsCertificate");
 
 //
 // PortList Section Keys

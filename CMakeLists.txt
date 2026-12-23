@@ -8,13 +8,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets Network Xml Svg Test)
-if(WIN32)
-    find_package(protobuf CONFIG REQUIRED)
-else()
-    # Ubuntu's libprotobuf-dev ships no CMake package configuration (only
-    # pkg-config files), so use CMake's own FindProtobuf module, which gives
-    # protobuf::libprotobuf, protobuf::protoc and protobuf_generate().
-    find_package(Protobuf 3.21 REQUIRED)
+# protobuf 36.2 from vcpkg (port 7.36.2), on Windows and on Linux; its CMake
+# configuration calls the version 36.2.0
+find_package(protobuf CONFIG REQUIRED)
+if(NOT protobuf_VERSION VERSION_EQUAL 36.2)
+    message(FATAL_ERROR "protobuf 36.2 is required, found ${protobuf_VERSION}: "
+                        "the version pinned in vcpkg.json")
 endif()
 
 # AUTOMOC/AUTOUIC on, GNUInstallDirs, Qt policies
@@ -29,6 +28,21 @@ endif()
 if(MSVC)
     add_compile_options(/permissive- /Zc:__cplusplus /utf-8)
     add_compile_definitions(NOMINMAX _CRT_SECURE_NO_WARNINGS)
+
+    # Ninja keeps the header dependencies of a source from the /showIncludes
+    # lines that begin with this prefix, byte for byte. CMake keeps the prefix
+    # in UTF-8 and cl writes it in the console code page of the build, so a
+    # prefix that is not ASCII (a localized compiler) matches only from a
+    # console in UTF-8: from any other, no dependency is recorded and a changed
+    # header leaves stale objects behind. VSLANG=1033 (msvc-base preset) gives
+    # the English prefix, with the English language pack of Visual Studio.
+    if(CMAKE_CXX_CL_SHOWINCLUDES_PREFIX MATCHES "[^ -~]")
+        message(WARNING "The /showIncludes prefix of cl, "
+                "\"${CMAKE_CXX_CL_SHOWINCLUDES_PREFIX}\", is not ASCII: a build "
+                "from a console in another code page records no header "
+                "dependencies. Add the English language pack to Visual Studio "
+                "and configure again with --fresh (the presets set VSLANG=1033).")
+    endif()
 endif()
 
 # Rust (rust/): Corrosion and the CXX bridge target ostcapture_ffi. After the
@@ -63,6 +77,11 @@ if(WIN32)
     install(FILES COPYING rust/THIRD-PARTY-NOTICES.txt DESTINATION .)
     install(FILES ${OST_QUICKJS_LICENSE_FILE} DESTINATION .
             RENAME LICENSE-QuickJS-NG.txt)
+    # The notices of the vcpkg libraries that are linked in (BSD-3-Clause, Apache-2.0)
+    foreach(_lib protobuf abseil utf8-range)
+        install(FILES "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/${_lib}/copyright"
+                DESTINATION . RENAME "LICENSE-${_lib}.txt")
+    endforeach()
 
     # windeployqt, with the plugins next to the executables (bin/platforms/
     # and so on: no qt.conf needed). The compiler runtime comes from

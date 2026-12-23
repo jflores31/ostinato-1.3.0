@@ -317,6 +317,19 @@
     <string>Forget Port Group Token</string>
    </property>
   </action>
+  <action name="actionUse_TLS">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>Use TLS</string>
+   </property>
+  </action>
+  <action name="actionForget_Certificate">
+   <property name="text">
+    <string>Forget Certificate</string>
+   </property>
+  </action>
   <action name="actionExclusive_Control">
    <property name="checkable">
     <bool>true</bool>
