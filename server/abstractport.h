@@ -58,6 +58,11 @@ public:
         quint64    txBytes;
         quint64    txPps;
         quint64    txBps;
+
+        // Counted by the transmit engine: the packets passed to the send call,
+        // and those of them that it did not send
+        quint64    txAttempts;
+        quint64    txFailures;
     };
 
     enum Accuracy

@@ -66,6 +66,18 @@ inline std::vector<const google::protobuf::Message *> compatLinkedMessages()
             &OstEmul::VlanEmulation::default_instance()};
 }
 
+// The fields added after the fixtures of 1.3.0 were written (all optional): the
+// fixtures of tests/compat do not have them, so fillMessage() leaves them out.
+// Full names. Add a field here when a .proto grows one that a fixture's message
+// holds (see tests/compat/README.md).
+inline std::vector<std::string> compatFieldsAfterFixtures()
+{
+    return {"OstProto.VersionInfo.rpc_features",
+            "OstProto.VersionCompatibility.rpc_features",
+            "OstProto.PortStats.tx_attempts",
+            "OstProto.PortStats.tx_failures"};
+}
+
 namespace compatdetail {
 
 using google::protobuf::FieldDescriptor;
@@ -153,8 +165,12 @@ inline void fill(Message *msg, int depth, int maxDepth, bool requiredOnly)
         fields.insert(fields.end(), exts.begin(), exts.end());
     }
 
+    const std::vector<std::string> after = compatFieldsAfterFixtures();
     for (const FieldDescriptor *f : fields) {
         if (requiredOnly && !f->is_required())
+            continue;
+        if (std::find(after.begin(), after.end(), std::string(f->full_name()))
+                != after.end())
             continue;
         for (int i = 0; i < (f->is_repeated() ? 2 : 1); i++)
             putValue(msg, f, depth, maxDepth, requiredOnly, f->is_repeated());
@@ -169,21 +185,11 @@ inline void fill(Message *msg, int depth, int maxDepth, bool requiredOnly)
 // true, enums the last value, strings "s<number>", bytes the 3 bytes
 // {number, depth, 0xff}, floats and doubles number + 0.5, repeated fields 2
 // elements, messages recursively up to maxDepth (deeper: left unset unless
-// required, then filled with its required fields only).
+// required, then filled with its required fields only). The fields of
+// compatFieldsAfterFixtures() are left unset, at any depth.
 inline void fillMessage(google::protobuf::Message *msg, int maxDepth = 4)
 {
     compatdetail::fill(msg, 0, maxDepth, false);
-}
-
-// The fields added after the fixtures of 1.3.0 were written (all optional): the
-// fixtures of tests/compat do not have them, so the test that rebuilds the
-// message of a fixture takes them out after fillMessage(). Full names. Add a
-// field here when a .proto grows one that a fixture's message holds (see
-// tests/compat/README.md).
-inline std::vector<std::string> compatFieldsAfterFixtures()
-{
-    return {"OstProto.VersionInfo.rpc_features",
-            "OstProto.VersionCompatibility.rpc_features"};
 }
 
 // A stream with the protocol of the given id, whose extension is filled

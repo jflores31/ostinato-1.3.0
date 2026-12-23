@@ -82,8 +82,9 @@ The Master Plan forbids this: a function that an engine does not support gives a
    - `Completed`, `Failed` and `Cancelled` are final. A new job starts with a new `JobLifecycle`. `moveTo()` returns false and changes nothing on any other transition, the one to the same state included.
    - **`stop()` is idempotent**, and that is the work of the backend: with no job running it returns `ok`. `stop()` ends in `Completed`, with its counters; `Cancelled` is a job that is killed without them.
    - **A failure in `prepare()` cleans up and ends in `Failed`**, with its cause. `cleanup()` is idempotent, and the destructor calls it.
+   - **Something done with a notice is not a failure** (OST-403): `BackendResult` has a `warning` for it, such as a MAC address that did not resolve, with which the port transmits as in 1.3.0.
 8. **Threads.** A backend is used under the lock of its port (`MyService::portLock`), as the port is. `prepare()`, `start()`, `stop()` and `cleanup()` need the write lock. `state()` and `snapshot()` are `const` and run under the read lock, where two connections can be at once, so they change nothing: a job whose port no longer transmits is **reported** as `Completed`, and the next call with the write lock records it.
-9. **Statistics carry their origin.** `BackendStats` has `source` (`software`, `hardware` or `engine`) and `timestampSource`. The pcap port gives `software` for both.
+9. **Statistics carry their origin.** `BackendStats` has `source` (`software`, `hardware` or `engine`) and `timestampSource`. The pcap port gives `software` for both. On Linux and BSD its `txPkts` is the counter of the interface, which includes the traffic of other programs (OST-403); the attempts and the failures are always the engine's.
 10. **Not in this phase:**
     - **Port leases** (`RESERVING`) and the REST API: AUT-005, Phase 4.
     - **Pause.** ENG-010 names it. The pcap transmitter can only stop and start again from the first packet, and calling that a pause would be the silent approximation that the plan forbids. The contract has no `pause()` until an engine has one.

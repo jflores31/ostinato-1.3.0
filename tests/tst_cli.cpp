@@ -444,6 +444,8 @@ private slots:
         QCOMPARE(run.doc.value("streams").toInt(), 3);
         QCOMPARE(run.doc.value("tx_pkts").toInt(), 100);
         QCOMPARE(run.doc.value("tx_bytes").toInt(), 6400);
+        QCOMPARE(run.doc.value("tx_attempts").toInt(), 103);
+        QCOMPARE(run.doc.value("tx_failures").toInt(), 3);
         QCOMPARE(run.doc.value("tx_seconds").toDouble(), 0.5);
         const QJsonObject stream =
             run.doc.value("stream_stats").toArray().at(0).toObject();
@@ -452,6 +454,26 @@ private slots:
         QCOMPARE(stream.value("rx_pkts").toInt(), 99);
         QCOMPARE(stream.value("tx_duration").toDouble(), 0.5);
         QCOMPARE(QJsonDocument::fromJson(readFile(report)).object(), run.doc);
+    }
+
+    // A 1.3.0 drone does not say that nothing failed
+    void runWithoutSendCountersReportsNull()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.sendsCounters = false;
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "2", "--streams", ostm});
+        CLI_COMPARE(run, "0 ok");
+        QCOMPARE(run.doc.value("tx_pkts").toInt(), 100);
+        QVERIFY(run.doc.contains("tx_attempts"));
+        QVERIFY2(run.doc.value("tx_attempts").isNull(), run.dump().constData());
+        QVERIFY(run.doc.contains("tx_failures"));
+        QVERIFY2(run.doc.value("tx_failures").isNull(), run.dump().constData());
     }
 
     // It opens, without what this version does not know

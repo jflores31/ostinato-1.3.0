@@ -230,19 +230,27 @@ bool AbstractPort::setRateAccuracy(Accuracy accuracy)
 
 int AbstractPort::updatePacketList()
 {
+    int error = 0;
     switch(data_.transmit_mode())
     {
     case OstProto::kSequentialTransmit:
-        return updatePacketListSequential();
+        error = updatePacketListSequential();
         break;
     case OstProto::kInterleavedTransmit:
-        return updatePacketListInterleaved();
+        error = updatePacketListInterleaved();
         break;
     default:
         Q_ASSERT(false); // Unreachable!!!
         break;
     }
-    return 0;
+
+    // A list that failed for lack of memory is empty: the port stays dirty, so
+    // that the next start builds it and fails again
+    if (error & (FrameValueAttrib::MemoryLimitError
+                 | FrameValueAttrib::OutOfMemoryError))
+        isSendQueueDirty_ = true;
+
+    return error;
 }
 
 int AbstractPort::packetListAppendFailed()
@@ -835,6 +843,10 @@ void AbstractPort::stats(PortStats *stats)
                         stats_.txBytes + (maxStatsValue_ - epochStats_.txBytes);
     stats->txPps = stats_.txPps;
     stats->txBps = stats_.txBps;
+
+    // Counters of drone in 64 bits: they do not wrap around
+    stats->txAttempts = stats_.txAttempts - epochStats_.txAttempts;
+    stats->txFailures = stats_.txFailures - epochStats_.txFailures;
 
     stats->rxDrops = (stats_.rxDrops >= epochStats_.rxDrops) ?
                         stats_.rxDrops - epochStats_.rxDrops :

@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pcaptxthread.h"
 
 #include "pcapfilters.h"
+#include "pcaptxstats.h"
 #include "sign.h"
 #include "statstuple.h"
 #include "timestamp.h"
@@ -55,8 +56,6 @@ PcapTxThread::PcapTxThread(const char *device)
     usingInternalHandle_ = true;
     updateSendQueueUsable();
 
-    stats_ = NULL;
-
     return;
 
 _open_error:
@@ -66,6 +65,11 @@ _open_error:
 
 PcapTxThread::~PcapTxThread()
 {
+    // A QThread destroyed while it runs aborts, and run() uses the handle
+    if (isRunning())
+        stop();
+    wait();
+
     if (usingInternalHandle_)
         pcap_close(handle_);
 }
@@ -291,9 +295,10 @@ void PcapTxThread::updateSendQueueUsable()
                pcap_datalink(handle_));
 }
 
-void PcapTxThread::setStats(StatsTuple *stats)
+void PcapTxThread::setStats(StatsTuple *stats, PcapTxStats *sampler)
 {
     stats_ = stats;
+    sampler_ = sampler;
 }
 
 StreamStats PcapTxThread::streamStats()
@@ -395,6 +400,7 @@ _restart:
                     u_int sent = pcap_sendqueue_transmit(handle_,
                             seq->sendQueue_, kSyncTransmit);
                     txPktsAttempted_ += seq->packets_;
+                    stats_->attempts += seq->packets_;
                     ret = 0;
                     getTimeStamp(&ovrEnd);
 
@@ -417,6 +423,7 @@ _restart:
                     } else {
                         quint64 prevFailures = txFailures_;
                         txFailures_ += r.failures;
+                        stats_->failures += r.failures;
                         if (txFailureWarnNow(prevFailures, txFailures_))
                             qWarning("%s: send queue partly sent (%u of %u "
                                     "bytes), %llu failure(s) so far: %s",
@@ -509,6 +516,10 @@ _exit2:
     if (trackStreamStats_)
         updateTxStreamStats();
 
+    // The counters of the port are final before it stops transmitting
+    if (sampler_)
+        sampler_->sample();
+
     state_ = kFinished;
 }
 
@@ -520,6 +531,10 @@ void PcapTxThread::start()
         return;
     }
 
+    // run() sets kFinished before it ends; QThread::start() does nothing on a
+    // thread that has not ended, and state_ would stay kNotStarted for ever
+    wait();
+    stop_ = false; // still set after a stop() in the gap of the last packet
     state_ = kNotStarted;
     QThread::start();
 
@@ -636,6 +651,7 @@ int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
                         return pcap_sendpacket(p, data, len);
                     }, pkt, pktLen, ttagPkt, ttagId);
         txPktsAttempted_++;
+        stats_->attempts++;
 
         if (sent) {
             stats_->pkts++;
@@ -644,6 +660,7 @@ int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
             // Not counted as sent; transmit goes on (e.g. ENOBUFS on Linux
             // is transient)
             txFailures_++;
+            stats_->failures++;
             if (txFailureWarnNow(txFailures_ - 1, txFailures_))
                 qWarning("%s: send failed, %llu failure(s) so far: %s",
                         __FUNCTION__, qulonglong(txFailures_),

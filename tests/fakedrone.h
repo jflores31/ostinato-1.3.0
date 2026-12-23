@@ -152,6 +152,10 @@ public:
             stats->mutable_state()->set_is_transmit_on(transmitting);
             stats->set_tx_pkts(txPkts);
             stats->set_tx_bytes(txBytes);
+            if (sendsCounters) {
+                stats->set_tx_attempts(txAttempts);
+                stats->set_tx_failures(txFailures);
+            }
         }
         txPkts += latePkts; // after the first reading
         latePkts = 0;
@@ -249,6 +253,8 @@ public:
         pollsLeft_ = txPolls;
         txPkts += 100;
         txBytes += 6400;
+        txAttempts += 103; // 3 of them fail
+        txFailures += 3;
         ack(response, done);
     }
 
@@ -284,6 +290,9 @@ public:
     quint64 txPkts{1000};       // counted before the run
     quint64 txBytes{64000};
     quint64 latePkts{0};        // of before the run, not counted yet
+    quint64 txAttempts{1002};   // counted before the run
+    quint64 txFailures{2};
+    bool sendsCounters{true};   // false: a 1.3.0 drone, with neither of them
     QString buildError;
     bool refuseAdd{false};
     bool dropAtBuild{false};

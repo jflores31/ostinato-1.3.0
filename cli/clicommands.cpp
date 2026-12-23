@@ -412,7 +412,9 @@ CliExit settlePortStats(DroneClient &client, quint32 portId,
         if (exit != CliExit::Ok)
             return exit;
         if (stats->tx_pkts() == last.tx_pkts()
-                && stats->tx_bytes() == last.tx_bytes())
+                && stats->tx_bytes() == last.tx_bytes()
+                && stats->tx_attempts() == last.tx_attempts()
+                && stats->tx_failures() == last.tx_failures())
             break;
     }
     return CliExit::Ok;
@@ -554,6 +556,13 @@ CliExit transmit(DroneClient &client, const QCommandLineParser &parser,
     doc["streams"] = streams.stream_size();
     doc["tx_pkts"] = qint64(stats.tx_pkts() - before.tx_pkts());
     doc["tx_bytes"] = qint64(stats.tx_bytes() - before.tx_bytes());
+    // null: a 1.3.0 drone does not count them, which is not zero failures
+    doc["tx_attempts"] = stats.has_tx_attempts()
+        ? QJsonValue(qint64(stats.tx_attempts() - before.tx_attempts()))
+        : QJsonValue(QJsonValue::Null);
+    doc["tx_failures"] = stats.has_tx_failures()
+        ? QJsonValue(qint64(stats.tx_failures() - before.tx_failures()))
+        : QJsonValue(QJsonValue::Null);
     doc["tx_seconds"] = seconds;
     doc["stream_stats"] = perStream;
     if (timedOut) {

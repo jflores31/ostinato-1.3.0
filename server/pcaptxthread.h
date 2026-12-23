@@ -28,6 +28,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QThread>
 #include <pcap.h>
 
+#include <atomic>
+
+class PcapTxStats;
+
 class PcapTxThread: public QThread
 {
 public:
@@ -51,7 +55,8 @@ public:
 
     void setHandle(pcap_t *handle);
 
-    void setStats(StatsTuple *stats);
+    // sampler copies them when a transmit ends
+    void setStats(StatsTuple *stats, PcapTxStats *sampler);
 
     StreamStats streamStats(); // reset on read
 
@@ -98,16 +103,17 @@ private:
     int returnToQIdx_;
     quint64 loopDelay_; // in nanosecs
 
-    void (*udelayFn_)(unsigned long);
+    void (*udelayFn_)(unsigned long){udelay};
 
     bool usingInternalHandle_;
     pcap_t *handle_;
     bool sendQueueUsable_{false}; // link type of handle_ takes a send queue
-    volatile bool stop_;
-    volatile State state_;
+    std::atomic<bool> stop_;
+    std::atomic<State> state_;
 
     bool trackStreamStats_;
-    StatsTuple *stats_;
+    StatsTuple *stats_{nullptr};
+    PcapTxStats *sampler_{nullptr};
     StreamStats streamStats_;
     QMutex streamStatsLock_;
     quint8 ttagId_{0};

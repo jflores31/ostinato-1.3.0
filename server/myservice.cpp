@@ -32,24 +32,22 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #endif
 
 #include "../common/enginecapabilities.h"
-#include "../common/framevalueattrib.h"
 #include "../common/protocolmanager.h"
 #include "../common/streambase.h"
 #include "../rpc/pbrpccontroller.h"
 #include "device.h"
 #include "devicemanager.h"
+#include "pcapbackend.h"
 #include "portmanager.h"
 #include "versioncheck.h"
 
 #include <QJsonDocument>
 #include <QSet>
 #include <QStringList>
-#include <QSysInfo>
 #include <QThread>
 
 
 extern Drone *drone;
-extern ProtocolManager *OstProtocolManager;
 #include "version.h"
 
 MyService::MyService()
@@ -131,26 +129,6 @@ void MyService::getCapabilities(::google::protobuf::RpcController* /*controller*
 {
     qDebug("In %s", Q_FUNC_INFO);
 
-    // Every port has the pcap engine, and nothing here is read from a port: no
-    // lock is needed
-    EngineCapabilities caps = legacyCapabilities();
-    caps.engineVersion = version;
-#ifdef Q_OS_WIN
-    const QString os = "windows";
-#else
-    const QString os = QSysInfo::kernelType();
-#endif
-    caps.platforms = {os + '-' + QSysInfo::buildCpuArchitecture()};
-    caps.protocols.clear();
-    const auto *protocols = OstProto::Protocol_k_descriptor();
-    for (int i = 0; i < protocols->value_count(); i++) {
-        const int number = protocols->value(i)->number();
-        if (OstProtocolManager->isRegisteredProtocol(number))
-            caps.protocols.append(number);
-    }
-    const std::string manifest = QJsonDocument(caps.toJson())
-        .toJson(QJsonDocument::Compact).toStdString();
-
     // Each port once: an id repeated all over a 64 MiB request would ask for
     // several GB of manifests
     QSet<int> answered;
@@ -162,9 +140,14 @@ void MyService::getCapabilities(::google::protobuf::RpcController* /*controller*
         if ((id >= 0) && (id < portInfo.size()) && !answered.contains(id))
         {
             answered.insert(id);
+            portLock[id]->lockForRead();
+            const EngineCapabilities caps =
+                PortManager::instance()->backend(id)->capabilities();
+            portLock[id]->unlock();
             auto *port = response->add_port_capabilities();
             port->mutable_port_id()->set_id(id);
-            port->set_manifest_json(manifest);
+            port->set_manifest_json(QJsonDocument(caps.toJson())
+                .toJson(QJsonDocument::Compact).toStdString());
         }
     }
 
@@ -503,21 +486,30 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
 
     for (int i = 0; i < request->port_id_size(); i++)
     {
-        int frameError = 0;
         int portId = request->port_id(i).id();
 
         if ((portId < 0) || (portId >= portInfo.size())) {
             continue;
         }
 
+        BackendResult result;
         portLock[portId]->lockForWrite();
-        if (portInfo[portId]->isDirty())
-            frameError = portInfo[portId]->updatePacketList();
-        portInfo[portId]->startTransmit();
+        TrafficBackend *backend = PortManager::instance()->backend(portId);
+        // A port that transmits is left alone: its packet list is in use
+        if (backend->state() != JobState::Running) {
+            result = backend->prepare();
+            if (result.ok) {
+                const BackendResult started = backend->start();
+                if (!started.ok)
+                    result = started;
+            }
+        }
         portLock[portId]->unlock();
-        if (frameError) {
+
+        const QString text = result.ok ? result.warning : result.error;
+        if (!text.isEmpty()) {
             error = true;
-            notes += frameValueErrorNotes(portId, frameError);
+            notes += QString("Port %1: ").arg(portId) + text + "\n";
         }
     }
 
@@ -554,7 +546,7 @@ void MyService::stopTransmit(::google::protobuf::RpcController* /*controller*/,
         }
 
         portLock[portId]->lockForWrite();
-        portInfo[portId]->stopTransmit();
+        PortManager::instance()->backend(portId)->stop();
         portLock[portId]->unlock();
     }
 
@@ -574,10 +566,9 @@ int MyService::stopTransmitOnAllPorts()
     for (int i = 0; i < portInfo.size(); i++)
     {
         portLock[i]->lockForWrite();
-        if (portInfo[i]->isTransmitOn()) {
-            portInfo[i]->stopTransmit();
+        if (portInfo[i]->isTransmitOn())
             stopped++;
-        }
+        PortManager::instance()->backend(i)->stop();
         portLock[i]->unlock();
     }
 
@@ -728,6 +719,8 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
         s->set_tx_bytes(stats.txBytes);
         s->set_tx_pps(stats.txPps);
         s->set_tx_bps(stats.txBps);
+        s->set_tx_attempts(stats.txAttempts);
+        s->set_tx_failures(stats.txFailures);
 
         s->set_rx_drops(stats.rxDrops);
         s->set_rx_errors(stats.rxErrors);
@@ -1305,34 +1298,12 @@ _invalid_port:
 
 QString MyService::frameValueErrorNotes(int portId, int error)
 {
-    if (!error)
+    const QString text = packetListErrorText(
+        error, portInfo[portId]->packetListMemoryLimit());
+    if (text.isEmpty())
         return QString();
 
-    QString pfx = QString("Port %1: ").arg(portId);
-    auto errorFlags = static_cast<FrameValueAttrib::ErrorFlags>(error);
-
-    if (errorFlags & FrameValueAttrib::MemoryLimitError)
-        return pfx + QString("Error building packet buffers - more than %1 MiB "
-                             "needed, the packet list memory limit "
-                             "(PacketList/MaxMemory in drone.ini)\n")
-                         .arg(portInfo[portId]->packetListMemoryLimit() >> 20);
-
-    if (errorFlags & FrameValueAttrib::OutOfMemoryError)
-        return pfx + "Error building packet buffers - out of buffer memory\n";
-
-    // If smac resolve fails, dmac will always fail - so check that first
-    // and report only that so as not to confuse users (they may not realize
-    // that without a source device, we have no ARP table to lookup for dmac)
-
-    if (errorFlags & FrameValueAttrib::UnresolvedSrcMacError)
-        return pfx + "Source mac resolve failed for one or more "
-                     "streams - Device matching stream's source IP not found\n";
-
-    if (errorFlags & FrameValueAttrib::UnresolvedDstMacError)
-        return pfx + "Destination mac resolve failed for one or more "
-                     "streams - possible ARP/ND failure\n";
-
-    return QString();
+    return QString("Port %1: ").arg(portId) + text + "\n";
 }
 
 /*

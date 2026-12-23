@@ -405,7 +405,7 @@ Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─�
 - `BenchPort` (OST-400) gana `void failSendsFrom(quint64 n);`: su `startTransmit()` recorre la lista una vez en el hilo que llama, cuenta un intento por paquete, falla desde el n-ésimo y actualiza `txAttempts`, `txPkts` y `txFailures`.
 - Invariante, al terminar cada ejecución: `txAttempts == txPkts + txFailures`.
 
-- [ ] **Paso 1: tests que fallan** (`tst_pcapbackend`, con `BenchPort`):
+- [x] **Paso 1: tests que fallan** (`tst_pcapbackend`, con `BenchPort`):
   - `prepareStartStopReachesCompleted`;
   - `stopIsIdempotentAndCountersFinal`: parar dos veces da `ok`, el estado es `Completed`, y se cumple el invariante;
   - `sendFailuresAreCounted`: `failSendsFrom(50)` sobre 100 paquetes da `txPkts` 50 y `txFailures` 50;
@@ -413,11 +413,11 @@ Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─�
   - `destroyWhileRunningStops`: sin fugas ni avisos con ASan;
   - `capabilitiesFromPort`: velocidad, MTU y `maxFrameBytes` = `kMaxPktSize`;
   - `validateRejectsFrameAboveMax`.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3:** implementar. `MyService` sigue respondiendo igual a un cliente 1.3.0: los campos nuevos son `optional`.
-- [ ] **Paso 4:** ctest en las cinco configuraciones; `tst_txbench -median 7` dentro del margen de OST-400.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar. `MyService` sigue respondiendo igual a un cliente 1.3.0: los campos nuevos son `optional`.
+- [x] **Paso 4:** ctest en las cinco configuraciones; `tst_txbench -median 7` dentro del margen de OST-400.
 - [ ] **Paso 5 (Opus, con tu aprobación):** en el loopback, 1000 paquetes con la GUI por UIA. La fila "Tx Failures" da 0, y "Frames Sent" es igual a los intentos que da la CLI.
-- [ ] **Paso 6:** commit `feat: PCAP traffic backend with attempted, sent and failed TX counters`.
+- [x] **Paso 6:** commit `feat: PCAP traffic backend with attempted, sent and failed TX counters`.
 
 ---
 

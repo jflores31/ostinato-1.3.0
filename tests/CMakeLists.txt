@@ -453,16 +453,35 @@ ost_add_test(tst_txbench
 # its own PortManager; ostpcap is for the <pcap.h> of portmanager.h.
 ost_add_test(tst_myservice
     SOURCES ${PROJECT_SOURCE_DIR}/server/drone.h
-        ${PROJECT_SOURCE_DIR}/server/myservice.cpp ${OST_ABSTRACTPORT_SOURCES}
+        ${PROJECT_SOURCE_DIR}/server/myservice.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
     INCLUDES ${PROJECT_SOURCE_DIR}/server
     LIBS pbrpc ostproto ostversion ostpcap Qt6::Network)
+
+# drone's pcap engine on a BenchPort and the counters of its TX threads
+# (server/pcapbackend.cpp, pcaptxstats.cpp); on Linux also the real TX thread, on
+# a pcap_open_dead() handle (server/pcaptxthread.cpp)
+ost_add_test(tst_pcapbackend
+    SOURCES linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcaptxstats.cpp ${OST_ABSTRACTPORT_SOURCES}
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostproto ostversion Qt6::Network)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(tst_pcapbackend PRIVATE
+        ${PROJECT_SOURCE_DIR}/server/packetlistmemory.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcapextra.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcaptransmitter.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcaptxthread.cpp)
+    target_link_libraries(tst_pcapbackend PRIVATE ostpcap)
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # libnl-3 and libnl-route-3, as in server/CMakeLists.txt (its imported target is not visible here)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(OST_LIBNL REQUIRED IMPORTED_TARGET libnl-3.0 libnl-route-3.0)
 endif()
-foreach(test tst_txbench tst_myservice)
+foreach(test tst_txbench tst_myservice tst_pcapbackend)
     target_compile_definitions(${test} PRIVATE WIN32_LEAN_AND_MEAN)
     if(WIN32)
         target_compile_definitions(${test} PRIVATE NTDDI_VERSION=0x0A000000 _WIN32_WINNT=0x0A00)

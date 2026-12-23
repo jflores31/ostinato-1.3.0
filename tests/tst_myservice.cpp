@@ -22,7 +22,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "benchport.h"
 #include "drone.h"
 #include "enginecapabilities.h"
+#include "mac.pb.h"
 #include "myservice.h"
+#include "pcapbackend.h"
 #include "portmanager.h"
 #include "protocolmanager.h"
 #include "version.h"
@@ -46,11 +48,14 @@ PortManager *PortManager::instance_ = nullptr;
 PortManager::PortManager()
 {
     portList_ << new BenchPort(0) << new BenchPort(1);
+    for (AbstractPort *port : std::as_const(portList_))
+        backendList_ << new PcapBackend(port);
 }
 
 // ~MyService() deletes the instance: the next service gets new ports
 PortManager::~PortManager()
 {
+    qDeleteAll(backendList_);
     qDeleteAll(portList_);
     instance_ = nullptr;
 }
@@ -141,6 +146,57 @@ void addInvalidIdRows()
     // Past the last port
     QTest::newRow("0x7FFFFFFF") << 0x7FFFFFFFu;
     QTest::newRow("2") << 2u;
+}
+
+BenchPort *benchPort(int id)
+{
+    return static_cast<BenchPort*>(PortManager::instance()->port(id));
+}
+
+// Gives the port an enabled stream of one 64 byte packet, with stream id 1; with
+// a MAC mode, a mac protocol whose address has to be resolved
+void addStream(MyService &service, uint port,
+               const OstProto::Mac *mac = nullptr)
+{
+    OstProto::StreamIdList ids;
+    ids.mutable_port_id()->set_id(port);
+    ids.add_stream_id()->set_id(1);
+    OstProto::StreamConfigList streams;
+    streams.mutable_port_id()->set_id(port);
+    OstProto::Stream *stream = streams.add_stream();
+    stream->mutable_stream_id()->set_id(1);
+    stream->mutable_core()->set_is_enabled(true);
+    if (mac) {
+        OstProto::Protocol *protocol = stream->add_protocol();
+        protocol->mutable_protocol_id()->set_id(
+            OstProto::Protocol::kMacFieldNumber);
+        protocol->MutableExtension(OstProto::mac)->CopyFrom(*mac);
+    }
+    OstProto::Ack ack;
+    service.addStream(nullptr, &ids, &ack,
+                      google::protobuf::NewCallback(&nothing));
+    service.modifyStream(nullptr, &streams, &ack,
+                         google::protobuf::NewCallback(&nothing));
+}
+
+OstProto::Ack startTransmit(MyService &service, uint port)
+{
+    OstProto::PortIdList request;
+    request.add_port_id()->set_id(port);
+    OstProto::Ack ack;
+    service.startTransmit(nullptr, &request, &ack,
+                          google::protobuf::NewCallback(&nothing));
+    return ack;
+}
+
+OstProto::PortStats portStats(MyService &service, uint port)
+{
+    OstProto::PortIdList request;
+    request.add_port_id()->set_id(port);
+    OstProto::PortStatsList response;
+    service.getStats(nullptr, &request, &response,
+                     google::protobuf::NewCallback(&nothing));
+    return response.port_stats(0);
 }
 
 } // namespace
@@ -246,6 +302,112 @@ private slots:
 
         QCOMPARE(result.ack.status(), OstProto::Ack::kRpcSuccess);
         QCOMPARE(result.notified, (QList<uint>{0, 1}));
+    }
+
+    // The texts are those of 1.3.0, byte for byte
+    void startOverMemoryLimitFailsEveryTime()
+    {
+        MyService service;
+        benchPort(0)->setPacketListMemoryLimit(1);
+        addStream(service, 0);
+
+        for (int i = 0; i < 2; i++) {
+            const OstProto::Ack ack = startTransmit(service, 0);
+            QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+            QCOMPARE(ack.notes(), std::string(
+                "Port 0: Error building packet buffers - more than 0 MiB "
+                "needed, the packet list memory limit (PacketList/MaxMemory "
+                "in drone.ini)\n"));
+        }
+        QCOMPARE(benchPort(0)->startCalls(), 0);
+    }
+
+    void unresolvedMacWarnsAndTransmits_data()
+    {
+        QTest::addColumn<bool>("source");
+        QTest::addColumn<QString>("notes");
+        QTest::newRow("source") << true
+            << "Port 0: Source mac resolve failed for one or more streams - "
+               "Device matching stream's source IP not found\n";
+        QTest::newRow("destination") << false
+            << "Port 0: Destination mac resolve failed for one or more "
+               "streams - possible ARP/ND failure\n";
+    }
+    void unresolvedMacWarnsAndTransmits()
+    {
+        QFETCH(bool, source);
+        QFETCH(QString, notes);
+        // The MAC hooks of myservice.cpp: no Drone service, so nothing resolves
+        Drone noService;
+        drone = &noService;
+        // Both addresses are resolved by default; a source one is reported
+        OstProto::Mac mac;
+        if (!source) {
+            mac.set_src_mac_mode(OstProto::Mac::e_mm_fixed);
+            mac.set_src_mac(1);
+        }
+        MyService service;
+        addStream(service, 0, &mac);
+
+        const OstProto::Ack ack = startTransmit(service, 0);
+
+        drone = nullptr;
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(QString::fromStdString(ack.notes()), notes);
+        QCOMPARE(benchPort(0)->startCalls(), 1);
+    }
+
+    // It does not build the list again under the feet of the TX thread
+    void startWhileTransmittingDoesNothing()
+    {
+        MyService service;
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        benchPort(0)->setDirty();
+
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        QCOMPARE(benchPort(0)->startCalls(), 1);
+        QVERIFY(benchPort(0)->isDirty());
+
+        OstProto::PortIdList request;
+        request.add_port_id()->set_id(0);
+        OstProto::Ack ack;
+        for (int i = 0; i < 2; i++)
+            service.stopTransmit(nullptr, &request, &ack,
+                                 google::protobuf::NewCallback(&nothing));
+        QCOMPARE(benchPort(0)->stopCalls(), 1);
+        QCOMPARE(service.stopTransmitOnAllPorts(), 0);
+    }
+
+    void stopTransmitOnAllPortsCountsThoseThatTransmit()
+    {
+        MyService service;
+        benchPort(1)->keepTransmitting(true);
+        addStream(service, 1);
+        QCOMPARE(startTransmit(service, 1).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        QCOMPARE(service.stopTransmitOnAllPorts(), 1);
+        QCOMPARE(benchPort(1)->stopCalls(), 1);
+    }
+
+    void getStatsHasAttemptsAndFailures()
+    {
+        MyService service;
+        benchPort(0)->failSendsFrom(0);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        const OstProto::PortStats stats = portStats(service, 0);
+        QVERIFY(stats.has_tx_attempts() && stats.has_tx_failures());
+        QCOMPARE(stats.tx_attempts(), quint64(1));
+        QCOMPARE(stats.tx_failures(), quint64(1));
+        QCOMPARE(stats.tx_pkts(), quint64(0));
     }
 };
 

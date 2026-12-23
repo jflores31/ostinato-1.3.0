@@ -24,8 +24,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 struct StatsTuple
 {
-    quint64 pkts;
-    quint64 bytes;
+    quint64 pkts = 0;       // sent
+    quint64 bytes = 0;      // sent
+    quint64 attempts = 0;   // passed to the send call
+    quint64 failures = 0;   // of those, not sent
 };
 
 #endif

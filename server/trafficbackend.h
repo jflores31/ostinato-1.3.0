@@ -68,7 +68,8 @@ private:
     QString reason_;
 };
 
-struct BackendResult { bool ok = true; QString error; };
+// warning: it was done, but there is something to say (an unresolved MAC)
+struct BackendResult { bool ok = true; QString error, warning; };
 
 struct BackendStats {
     quint64 txAttempts = 0, txPkts = 0, txFailures = 0, txBytes = 0, rxPkts = 0,

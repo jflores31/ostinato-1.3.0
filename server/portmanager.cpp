@@ -24,6 +24,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "interfaceinfo.h"
 #include "linuxport.h"
 #include "packetlistmemory.h"
+#include "pcapbackend.h"
 #include "pcapport.h"
 #include "portlistfilter.h"
 #include "settings.h"
@@ -147,9 +148,11 @@ PortManager::PortManager()
 
     FreePortList(deviceList);
 
-    foreach(AbstractPort *port, portList_)
+    foreach(AbstractPort *port, portList_) {
         port->init();
-    
+        backendList_.append(new PcapBackend(port));
+    }
+
 #if defined(Q_OS_WIN32)
     WinPcapPort::freeHostNetworkInfo();
 #elif defined(Q_OS_LINUX)
@@ -163,6 +166,10 @@ PortManager::PortManager()
 
 PortManager::~PortManager()
 {
+    // The backends first: each one stops the transmit of its port
+    qDeleteAll(backendList_);
+    backendList_.clear();
+
     while (!portList_.isEmpty())
         delete portList_.takeFirst();
 }

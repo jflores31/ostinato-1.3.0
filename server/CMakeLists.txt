@@ -38,6 +38,7 @@ qt_add_executable(drone
     portmanager.cpp
     abstractport.cpp
     pcapport.cpp
+    pcapbackend.cpp
     pcapsession.cpp
     pcaptransmitter.cpp
     pcaprxstats.cpp

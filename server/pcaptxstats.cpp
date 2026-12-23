@@ -45,10 +45,27 @@ void PcapTxStats::setTxThreadStats(StatsTuple *stats)
 
 void PcapTxStats::useExternalStats(AbstractPort::PortStats *stats)
 {
+    QMutexLocker lock(&lock_);
     if (usingInternalStats_)
         delete stats_;
     stats_ = stats;
     usingInternalStats_ = false;
+}
+
+void PcapTxStats::setPortStats(AbstractPort::PortStats *stats)
+{
+    portStats_ = stats;
+}
+
+void PcapTxStats::sample()
+{
+    QMutexLocker lock(&lock_);
+    stats_->txPkts = txThreadStats_->pkts;
+    stats_->txBytes = txThreadStats_->bytes;
+    if (portStats_) {
+        portStats_->txAttempts = txThreadStats_->attempts;
+        portStats_->txFailures = txThreadStats_->failures;
+    }
 }
 
 void PcapTxStats::start()
@@ -74,8 +91,7 @@ void PcapTxStats::run()
     qDebug("txStats: collection start");
 
     while (1) {
-        stats_->txPkts = txThreadStats_->pkts;
-        stats_->txBytes = txThreadStats_->bytes;
+        sample();
 
         if (stop_)
             break;

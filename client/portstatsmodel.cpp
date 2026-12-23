@@ -178,6 +178,11 @@ QVariant PortStatsModel::data(const QModelIndex &index, int role) const
                 return stats.tx_bytes_nic();
 #endif
 
+            case e_STAT_TX_FAILURES:
+                // A 1.3.0 drone does not send it: that is not zero failures
+                if (!stats.has_tx_failures())
+                    return QString("--");
+                return QString("%L1").arg(quint64(stats.tx_failures()));
             case e_STAT_RX_DROPS:
                 return QString("%L1").arg(quint64(stats.rx_drops()));
             case e_STAT_RX_ERRORS:

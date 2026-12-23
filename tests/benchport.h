@@ -23,12 +23,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QIODevice>
 #include <QList>
 
+#include <atomic>
 #include <cstring>
+#include <functional>
 
 // An AbstractPort with no pcap and no adapter (tst_txbench, OST-400): the packet
 // list calls of updatePacketList() are counted, and each packet is copied into
 // one reused buffer, so that the build is measured with no allocation per
-// packet. Transmit, capture and device emulation do nothing.
+// packet. Transmit "sends" each packet of the list once, at startTransmit().
+// Capture and device emulation do nothing.
 class BenchPort : public AbstractPort
 {
 public:
@@ -38,6 +41,20 @@ public:
     quint64 appendedBytes() const { return appendedBytes_; }
     int packetSets() const { return packetSets_; } // loopNextPacketSet() calls
 
+    // Transmit: the packets from the n-th on (from 0) fail
+    void failSendsFrom(quint64 n) { failFrom_ = n; }
+    // The transmit goes on until stopTransmit() or finishTransmit()
+    void keepTransmitting(bool keep) { keep_ = keep; }
+    void finishTransmit() { transmitting_ = false; }
+    int startCalls() const { return startCalls_; }
+    int stopCalls() const { return stopCalls_; }
+    // Called while the list is built (from clearPacketList()) and stopped
+    std::function<void()> hook;
+
+    void setPacketListMemoryLimit(quint64 bytes) override { limit_ = bytes; }
+    quint64 packetListMemoryLimit() const override { return limit_; }
+    bool packetListMemoryLimitReached() const override { return limitReached_; }
+
     bool hasExclusiveControl() override { return false; }
     bool setExclusiveControl(bool) override { return false; }
 
@@ -46,6 +63,9 @@ public:
         appendedPackets_ = 0;
         appendedBytes_ = 0;
         packetSets_ = 0;
+        limitReached_ = false;
+        if (hook)
+            hook();
     }
     void loopNextPacketSet(qint64, qint64, long, long) override
     {
@@ -55,6 +75,10 @@ public:
     {
         if (length < 0 || length > kMaxPktSize)
             return false;
+        if (limit_ && appendedBytes_ + quint64(length) > limit_) {
+            limitReached_ = true;
+            return false;
+        }
         std::memcpy(copy_, packet, size_t(length));
         appendedPackets_++;
         appendedBytes_ += quint64(length);
@@ -63,9 +87,23 @@ public:
     void setPacketListLoopMode(bool, quint64, quint64) override {}
     bool setPacketListTtagMarkers(QList<uint>, uint) override { return true; }
 
-    void startTransmit() override {}
-    void stopTransmit() override {}
-    bool isTransmitOn() override { return false; }
+    void startTransmit() override
+    {
+        startCalls_++;
+        const quint64 sent = qMin(appendedPackets_, failFrom_);
+        stats_.txAttempts += appendedPackets_;
+        stats_.txPkts += sent;
+        stats_.txFailures += appendedPackets_ - sent;
+        transmitting_ = keep_;
+    }
+    void stopTransmit() override
+    {
+        stopCalls_++;
+        if (hook)
+            hook();
+        transmitting_ = false;
+    }
+    bool isTransmitOn() override { return transmitting_; }
     double lastTransmitDuration() override { return 0; }
 
     void startCapture() override {}
@@ -81,6 +119,13 @@ private:
     quint64 appendedPackets_ = 0;
     quint64 appendedBytes_ = 0;
     int packetSets_ = 0;
+    quint64 limit_ = 0;
+    bool limitReached_ = false;
+    quint64 failFrom_ = ~quint64(0);
+    bool keep_ = false;
+    std::atomic<bool> transmitting_{false};
+    int startCalls_ = 0;
+    int stopCalls_ = 0;
     uchar copy_[kMaxPktSize];
 };
 

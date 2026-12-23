@@ -277,6 +277,11 @@ message PortStats {
     optional uint64 tx_bytes_nic = 24;
     optional uint64 tx_pps = 25;
     optional uint64 tx_bps = 26;
+    // Counted by drone since the last clearStats: the packets passed to the send
+    // call, and those of them that it did not send. tx_pkts is the counter of the
+    // interface on Linux and BSD, so there it can differ from their difference
+    optional uint64 tx_attempts = 27;
+    optional uint64 tx_failures = 28;
 
     optional uint64 rx_drops = 100;
     optional uint64 rx_errors = 101;

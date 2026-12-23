@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define _SERVER_PORT_MANAGER_H
 
 #include "abstractport.h"
+#include "trafficbackend.h"
 
 #include <pcap.h>
 #include <QByteArray>
@@ -34,6 +35,7 @@ public:
 
     int portCount() { return portList_.size(); }
     AbstractPort* port(int id) { return portList_[id]; }
+    TrafficBackend* backend(int id) { return backendList_[id]; }
 
     static PortManager* instance();
 
@@ -46,6 +48,7 @@ private:
     void FreePortList(pcap_if_t *deviceList);
 
     QList<AbstractPort*>    portList_;
+    QList<TrafficBackend*>  backendList_;   // same index as portList_
     static PortManager      *instance_;
 #ifdef Q_OS_WIN32
     HMODULE                 ipHlpApi_;
