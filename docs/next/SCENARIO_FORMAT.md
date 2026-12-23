@@ -125,6 +125,7 @@ These are fields of the stream (`common/protocol.proto`). They need a drone that
 - `--token-file`, `--tls` and `--pin` are used for every agent: a scenario cannot yet span drones with different tokens or certificates.
 - **The token does not go where only the document says.** With a token (`--token-file` or `OSTINATO_DRONE_TOKEN`), each agent must be on this machine (`localhost`, `127.0.0.0/8`, `::1`), be named with `--allow-agent` (one per agent, port 7878 by default), or prove the certificate of `--tls --pin`. Otherwise the CLI connects to none and ends with exit code 2, `error.code` `agent_not_allowed` and the agents in `error.agents`. `validate` without `--online` lists the agents of a document without connecting. Without `--tls` the token travels in clear text to the agents you allow.
 - The result has `ports`, one object per port of the document with `agent`, `port`, `transmit_mode`, `streams`, `tx_pkts`, `tx_bytes`, `tx_attempts`, `tx_failures`, `tx_seconds` and `stream_stats`. An error about one port names it in `error.agent` and `error.port`.
+- `stream_stats` is empty unless the port keeps stream statistics: **Stream Statistics** in the port configuration of the GUI, off by default. The CLI cannot turn it on; once on, it stays on while drone runs.
 - Each element of `stream_stats` has `sequence`: `null` for a stream without sequence numbers (or a drone that does not count them), or what the port received of them:
 
 ```json

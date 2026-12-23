@@ -145,9 +145,11 @@ Primero los tests, vistos en rojo.
 
 ### Prueba en vivo (Opus, con permiso del usuario justo antes)
 Solo en el loopback de Npcap, con un drone aparte en `127.0.0.1` y `PortList/Include` de solo loopback, en una copia nueva dentro de `out/`:
-- [ ] 1000 paquetes UDP de 64 bytes con secuencia, a 200 pps, capturados con `dumpcap` en ese mismo adaptador
-- [ ] La secuencia va de 0 a 999, la ejecución es la misma en todos y el checksum UDP es correcto
-- [ ] Un segundo envío empieza en 0 con la ejecución siguiente
+- [x] 1000 paquetes UDP de 64 bytes con secuencia, a 200 pps, capturados con `dumpcap` en ese mismo adaptador
+- [x] La secuencia va de 0 a 999, la ejecución es la misma en todos y el checksum UDP es correcto
+- [x] Un segundo envío empieza en 0 con la ejecución siguiente
+
+**Hecha el 2026-12-23** con permiso del usuario («Si , lanzalo»), junto con la de OST-406a y sobre el commit `07624b5`: dos envíos de 1000 paquetes, 0 fallos y 2000 capturados. En cada uno, los números de 0 a 999 en orden, una sola ejecución (la segunda, la siguiente) y los 1000 checksums UDP correctos.
 
 ## Informe
 - **Rojo:** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File out/ost405/dev.ps1 <tests>` (compila en msvc-release y ejecuta), con los cuerpos vacíos: 3 fallos en `tst_sign`, 67 en `tst_txpacket`, 2 en `tst_enginecapabilities`, 2 en `tst_txbench` y 8 en `tst_compatfixtures`.
@@ -190,6 +192,6 @@ El criterio del 10 % no se cumple. Son de 0,4 a 0,9 ns, menos del 0,04 % de los 
 - **Rollback:** revertir el commit. Ningún archivo de usuario cambia de formato.
 
 ## Aprobaciones
-- Revisión de Opus: hecha (`qt-cpp-review` con su linter y `ecc:security-review`, en línea). Retoques: un comentario mal cortado y el límite de la longitud puesta a mano, en `SCENARIO_FORMAT.md`. La prueba en vivo queda pendiente.
+- Revisión de Opus: hecha (`qt-cpp-review` con su linter y `ecc:security-review`, en línea). Retoques: un comentario mal cortado y el límite de la longitud puesta a mano, en `SCENARIO_FORMAT.md`. La prueba en vivo se hizo después, el mismo día.
 - Aprobación del usuario: sí, 2026-12-23 («Sí, apruébalo»), para implementarlo y hacer el commit en local. No incluye la prueba en vivo, push, PR ni merge.
 - Cerrado por Opus después de la aprobación, sin cambiar lo que va por la red: la marca `0x86`, el checksum 0 fuera de UDP, y los fragmentos, AH y ESP.

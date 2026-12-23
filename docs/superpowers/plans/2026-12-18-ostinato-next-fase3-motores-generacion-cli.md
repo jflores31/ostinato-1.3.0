@@ -593,7 +593,7 @@ ScheduleReport interleavedScheduleReport(const QList<InterleavedStream> &, quint
 - [x] **Paso 2:** ver que fallan.
 - [x] **Paso 3:** implementar.
 - [x] **Paso 4:** ctest en las cinco configuraciones; `tst_txbench` dentro del margen para las filas sin sello. **El margen no se cumple** (de +10 a +19 %, menos de 1 ns por paquete; aceptado, ver el brief).
-- [ ] **Paso 5 (Opus, con tu aprobación):** captura del loopback durante 1000 paquetes con secuencia; la secuencia va de 0 a 999 y la ejecución es la misma en todos.
+- [x] **Paso 5 (Opus, con tu aprobación):** captura del loopback durante 1000 paquetes con secuencia; la secuencia va de 0 a 999 y la ejecución es la misma en todos.
 - [x] **Paso 6:** commit `feat: per-stream sequence numbers and job ids in the packet signature`.
 
 ---
@@ -637,7 +637,7 @@ public:
 - [x] **Paso 2:** ver que fallan.
 - [x] **Paso 3:** implementar.
 - [x] **Paso 4:** ctest en las cinco configuraciones.
-- [ ] **Paso 5 (Opus, con tu aprobación):** en el loopback, TX y RX en el mismo adaptador, 10 000 paquetes con secuencia. `rx_unique` 10 000, y duplicados, reordenados y huecos a 0.
+- [x] **Paso 5 (Opus, con tu aprobación):** en el loopback, TX y RX en el mismo adaptador, 10 000 paquetes con secuencia. `rx_unique` 10 000, y duplicados, reordenados y huecos a 0.
 - [x] **Paso 6:** commit `feat: loss, duplicate, reorder and gap statistics from packet sequence numbers`.
 
 ---

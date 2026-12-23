@@ -120,15 +120,26 @@ Primero los tests, vistos en rojo. El modelo de referencia es `out/ost404b/seq40
 
 ### Prueba en vivo (Opus, con permiso del usuario justo antes)
 El plan pedía enviar y recibir por el mismo adaptador. En Windows no sirve: drone descarta lo que lleva su propio puerto TX. En su lugar, solo en el loopback de Npcap y con un drone aparte en `127.0.0.1`, se reenvía una captura hecha a mano con la firma de otro puerto TX, que drone manda sin tocar (OST-405):
-- [ ] 10 000 paquetes en orden: `rx_unique` 10 000 y lo demás a 0
-- [ ] La misma captura con pérdidas, duplicados y desorden conocidos: los contadores dan justo esos números
+- [x] 10 000 paquetes en orden: `rx_unique` 10 000 y lo demás a 0
+- [x] La misma captura con pérdidas, duplicados y desorden conocidos: los contadores dan justo esos números
+
+**Hecha el 2026-12-23** con permiso del usuario («Si , lanzalo»), sobre el commit `07624b5`, instalado en una copia aparte cuyo único puerto era el del loopback, comprobado antes de cada envío. En lugar de una captura se usó una trama en Hex Dump con los números en una lista: es lo mismo en la red. `dumpcap` recogió todos los paquetes tal como se enviaron, sin fallos.
+
+| Envío | Resultado |
+|---|---|
+| 10 000 en orden | `unique` 10 000 y lo demás a 0 |
+| 2466 con fallos conocidos | `unique` 2413, `duplicates` 47, `reordered` 120, `max_reorder_depth` 58, `late` 1, `stale` 2 y huecos `{2065, 57, 3, 1, 2}`: lo mismo que el modelo en Python |
+| 2 × 1000 numerados por el propio drone | `sequence` a `null`: drone no cuenta lo que lleva su puerto TX |
+
+- **El puerto tiene que llevar estadísticas por stream** («Stream Statistics» en la configuración del puerto de la GUI, apagado por defecto). Sin eso, `stream_stats` sale vacío. La CLI no lo puede activar: la prueba lo hizo por RPC. `SCENARIO_FORMAT.md` y `README.md` ya lo dicen.
+- **`rx_pkts` es 0 en estos envíos:** sin dirección en pcap, drone resta lo que él mismo envió, como en 1.3.0.
 
 ## Informe
 - **Rojo:** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File out/ost406a/dev.ps1 <tests>` (compila en msvc-release y ejecuta), con los cuerpos vacíos: 18 fallos en `tst_seqtracker`, 2 en `tst_sign`, 4 en `tst_myservice`, 1 en `tst_streamstatsmodel` y 2 en `tst_cli`.
 - **Verde:** ctest 55/55 en msvc-release, msvc-debug, linux-release, linux-clang-release y linux-asan, con 0 informes de ASan y UBSan.
 - **Contra el modelo en Python:** 3000 series al azar (7 millones de paquetes, con tardíos, cambios de ejecución, saltos y la vuelta de los 24 bits) dan lo mismo.
 - **Sin ver fallar:** `withoutSequenceTheTableIsAsBefore` y `clearRemovesSequenceColumns`, que fijan lo de hoy, y las medidas de coste.
-- **Sin test automático:** el candado y el descarte del puerto TX propio en `PcapRxStats`. Necesitan una captura real: son la prueba en vivo.
+- **Sin test automático:** el candado y el descarte del puerto TX propio en `PcapRxStats`. Necesitan una captura real: la prueba en vivo los ejecuta.
 
 ### Coste por paquete recibido
 msvc-release, `-median 5`, con el candado libre:
@@ -155,5 +166,5 @@ Dibujada con los seis temas y sin ninguno: las columnas nuevas siguen a «Pkt Lo
 - **Rollback:** revertir el commit. Ningún archivo de usuario cambia de formato.
 
 ## Aprobaciones
-- Revisión de Opus: hecha (`qt-cpp-review` con su linter, `qt-ui-design` y `ecc:security-review`, en línea), sin defectos en el código. La prueba en vivo queda pendiente.
+- Revisión de Opus: hecha (`qt-cpp-review` con su linter, `qt-ui-design` y `ecc:security-review`, en línea), sin defectos en el código. La prueba en vivo se hizo después, el mismo día.
 - Aprobación del usuario: sí, 2026-12-23 («Sí, apruébalo»), para implementarlo y hacer el commit en local. No incluye la prueba en vivo, push, PR ni merge.
