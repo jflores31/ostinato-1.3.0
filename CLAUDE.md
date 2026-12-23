@@ -99,6 +99,7 @@ common/            protocols, protobuf messages, protocol config widgets (*.ui)
   macedit.h        MAC address editor (mac.ui, stp.ui, client/devicegroupdialog.ui)
 rpc/               protobuf RPC layer
 server/            drone (drone.exe), drone.rc
+cli/               ostinato-cli (ostinato-cli.exe): import, export, ports and run without the GUI, one JSON document each
 launcher/          Ostinato.exe / Drone.exe launchers of the distribution
 rust/              cargo workspace: crates/ost-capture (PCAP/PCAPNG/gzip reader), crates/ost-ffi (CXX bridge), fuzz/ (cargo-fuzz, outside the workspace)
 cmake/OstRust.cmake  Corrosion + the ostcapture_ffi bridge target
@@ -118,7 +119,7 @@ extra/             qhexedit2, modeltest (Debug only)
 Ostinato.exe        launcher: runs bin\ostinato.exe (GUI, returns at once)
 Drone.exe           launcher: runs bin\drone.exe in the same console, waits, returns its exit code
 COPYING
-bin/                ostinato.exe, drone.exe, Qt DLLs, MSVC runtime DLLs,
+bin/                ostinato.exe, drone.exe, ostinato-cli.exe, Qt DLLs, MSVC runtime DLLs,
                     platforms/ styles/ imageformats/ iconengines/ tls/ networkinformation/
   themes/           6 x (.qss + .rcc)
   fonts/            Inter + OFL.txt
@@ -149,7 +150,7 @@ Plugins sit next to the executables (no `qt.conf`). Npcap must be installed on t
 
 **Main window layout** (`mainwindow.cpp`): `portsWindow` is the `centralWidget` (NOT a dock). `statsDock` (objectName `"statsDock"`) sits in `BottomDockWidgetArea`, tabified with `logsDock_`. The default layout (`applyDefaultDockLayout()`, also View → Restore Defaults) is applied once the window is shown: port stats on top, `kDefaultStatsDockHeight` = 300 px. It goes through `arrangeBottomTabbedDocks()` (`client/docklayout.cpp`), which docks again only what is out of place: with Qt 6.8, adding a dock that is already tabified leaves an empty dock tab bar visible over the real one, which the material/qds themes paint opaque, so the dock tabs looked blank (`tst_docklayout`).
 
-**Rust capture reader**: `PcapFileFormat::open()` goes through the Rust reader by default (`openRust()` in `common/pcapfileformat.cpp`): `openPdmlWithRust()` with `ViaPdml` (tshark dissects, Rust gives the bytes) or `openWithRust()` without it; the importer of 1.3.0 is behind `UseLegacyImporter` ("Use the previous importer") and goes in OST-115. A capture Rust does not read (`ErrorCode::NotACapture`) is converted to a temporary PCAP by tshark (`convertToStandardPcap()` through `runTshark()`, `-w -`). With a declared FCS of 4 the direct path leaves it out of the content (`importedContentLen()`, `capturetiming.h`), so `frame_len` counts it once. The contract of the bridge (versions, ownership, one thread, errors as values, limits, UTF-8 paths) is `docs/next/FFI_CONTRACT.md`: change the bridge only with a version bump on both sides. The Rust code is in `ostinato.exe` only, not in `drone`. Saving goes through the Rust writer too (`RustCaptureWriter`, `common/capture/rustcapturewriter.*`, `PcapFileFormat::save()`): PCAP or PCAPNG by the extension, snaplen 65535 or 262144 when a frame is longer, nothing cut, errors reported (bridge version 2). `captureimporttool` (`tests/`) compares the two importers and measures them; its results are in `docs/next/IMPORT_COMPATIBILITY_REPORT.md`.
+**Rust capture reader**: `PcapFileFormat::open()` goes through the Rust reader by default (`openRust()` in `common/pcapfileformat.cpp`): `openPdmlWithRust()` with `ViaPdml` (tshark dissects, Rust gives the bytes) or `openWithRust()` without it; the importer of 1.3.0 is behind `UseLegacyImporter` ("Use the previous importer") and goes in OST-115. A capture Rust does not read (`ErrorCode::NotACapture`) is converted to a temporary PCAP by tshark (`convertToStandardPcap()` through `runTshark()`, `-w -`). With a declared FCS of 4 the direct path leaves it out of the content (`importedContentLen()`, `capturetiming.h`), so `frame_len` counts it once. The contract of the bridge (versions, ownership, one thread, errors as values, limits, UTF-8 paths) is `docs/next/FFI_CONTRACT.md`: change the bridge only with a version bump on both sides. The Rust code is in `ostinato.exe` and `ostinato-cli.exe`, not in `drone`. Saving goes through the Rust writer too (`RustCaptureWriter`, `common/capture/rustcapturewriter.*`, `PcapFileFormat::save()`): PCAP or PCAPNG by the extension, snaplen 65535 or 262144 when a frame is longer, nothing cut, errors reported (bridge version 2). `captureimporttool` (`tests/`) compares the two importers and measures them; its results are in `docs/next/IMPORT_COMPATIBILITY_REPORT.md`.
 
 **User scripts**: QuickJS-NG in `common/userscript.cpp`; one runtime and one context per thread; each entry gets 1 s, 64 MiB and 256 KiB of stack, and a nested entry shares the deadline of the outer one; a stop by a limit while sending disables the script until its program changes; no `quickjs-libc` (no file, network or process access).
 

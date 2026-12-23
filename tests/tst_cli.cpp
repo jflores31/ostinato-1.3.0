@@ -1,0 +1,812 @@
+/*
+This file is part of "Ostinato"
+
+This is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <http://www.gnu.org/licenses/>
+*/
+
+// Runs the built ostinato-cli as a process, against FakeDrone for the commands
+// that talk to a drone. No traffic is sent: everything stays on 127.0.0.1.
+
+#include "fakedrone.h"
+
+#include "capture/rustcapturereader.h"
+#include "crc32c.h"
+#include "fileformat.pb.h"
+#include "ostmfileformat.h"
+#include "ostprotolib.h"
+#include "pcapfileformat.h"
+#include "protocolmanager.h"
+
+#include <google/protobuf/util/message_differencer.h>
+
+#include <QtEndian>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QSignalSpy>
+#include <QStandardPaths>
+#include <QTcpServer>
+#include <QTemporaryDir>
+#include <QTest>
+
+extern ProtocolManager *OstProtocolManager;
+
+namespace {
+
+const char kToken[] = "test-token-0123456789";
+const char kWrongToken[] = "wrong-token-0123456789";
+// Of tests/tls/test-rsa.p12, as typed by hand: lower case, no ':'
+const char kPin[] =
+    "b07845ed6cb470e9ee315265deb6f13d8900cfc37e3f14aa93846a65957227cd";
+const char kPinText[] =
+    "B0:78:45:ED:6C:B4:70:E9:EE:31:52:65:DE:B6:F1:3D:89:00:CF:C3:7E:3F:14:AA:"
+    "93:84:6A:65:95:72:27:CD";
+
+struct Run
+{
+    int exitCode{-1};
+    QByteArray out;
+    QByteArray err;
+    QJsonObject doc;    // empty if 'out' is not exactly one JSON document
+
+    QString code() const
+    {
+        return doc.value("error").toObject().value("code").toString();
+    }
+    // "0 ok", "3 auth_failed"... to compare in one go
+    QString summary() const
+    {
+        if (doc.isEmpty())
+            return QStringLiteral("%1 not a JSON document").arg(exitCode);
+        return QStringLiteral("%1 %2").arg(exitCode).arg(
+            doc.value("ok").toBool() ? QStringLiteral("ok") : code());
+    }
+    QByteArray dump() const
+    {
+        return summary().toUtf8() + "\nout: " + out + "\nerr: " + err;
+    }
+};
+
+// 'run' is evaluated once: it may be a call to runCli()
+#define CLI_COMPARE(run, expected) \
+    do { \
+        const Run &result_ = (run); \
+        QVERIFY2(result_.summary() == QLatin1String(expected), \
+                 result_.dump().constData()); \
+    } while (false)
+
+Run runCli(const QStringList &args, const QString &envToken = QString())
+{
+    QProcess process;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove(QStringLiteral("OSTINATO_DRONE_TOKEN"));
+    if (!envToken.isEmpty())
+        env.insert(QStringLiteral("OSTINATO_DRONE_TOKEN"), envToken);
+    process.setProcessEnvironment(env);
+
+    // Not waitForFinished(): FakeDrone needs the event loop of this thread
+    QSignalSpy finished(&process, &QProcess::finished);
+    process.start(QStringLiteral(OSTINATO_CLI), args);
+    Run run;
+    if (!finished.wait(60000)) {
+        process.kill();
+        run.err = "ostinato-cli did not finish";
+        return run;
+    }
+    if (process.exitStatus() == QProcess::NormalExit)
+        run.exitCode = process.exitCode();
+    run.out = process.readAllStandardOutput();
+    run.err = process.readAllStandardError();
+    QJsonParseError parse;
+    const QJsonDocument doc = QJsonDocument::fromJson(run.out, &parse);
+    if (parse.error == QJsonParseError::NoError)
+        run.doc = doc.object();
+    return run;
+}
+
+QString corpus(const QString &name)
+{
+    return QStringLiteral(OST_CORPUS_DIR "/") + name;
+}
+
+bool writeFile(const QString &path, const QByteArray &data)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+}
+
+QByteArray readFile(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+bool libraryImport(const QString &capture, bool legacy, bool viaPdml,
+                   OstProto::StreamConfigList &streams)
+{
+    PcapFileFormat format;
+    format.setImportOptions({{"ViaPdml", viaPdml},
+                             {"UseLegacyImporter", legacy},
+                             {"DoDiff", false},
+                             {"RecalculateCksums", true}});
+    QString error;
+    if (!format.open(capture, streams, error))
+        return false;
+    streams.mutable_port_id()->set_id(0); // required, the importers leave it
+    return true;
+}
+
+// An .ostm with the 3 streams of pcap-le-usec.pcap
+bool writeStreams(const QString &path)
+{
+    OstProto::StreamConfigList streams;
+    OstmFileFormat ostm;
+    QString error;
+    return libraryImport(corpus("pcap-le-usec.pcap"), false, false, streams)
+        && ostm.save(streams, path, error);
+}
+
+// The same file as a newer Ostinato would write it
+bool makeNewer(const QString &path)
+{
+    QByteArray data = readFile(path);
+    // format_version_minor (3) = 2 and format_version_revision (4) = 4
+    const qsizetype version = data.indexOf(QByteArray("\x18\x02\x20\x04", 4));
+    if (version < 0)
+        return false;
+    data[version + 3] = 5;
+    // The checksum, the last 4 bytes, is computed with 0 in its place
+    char *checksum = data.data() + data.size() - 4;
+    qToLittleEndian<quint32>(0, checksum);
+    qToLittleEndian<quint32>(
+        checksumCrc32C(reinterpret_cast<quint8*>(data.data()), data.size()),
+        checksum);
+    return writeFile(path, data);
+}
+
+// The bytes of the frames of a capture
+QList<QByteArray> frames(const QString &path)
+{
+    QList<QByteArray> list;
+    RustCaptureReader reader;
+    OstCapture::Error error;
+    if (!reader.open(path, OstCapture::OpenOptions(), error))
+        return list;
+    for (;;) {
+        const OstCapture::Batch batch = reader.nextBatch(1000, 1 << 20);
+        for (const OstCapture::PacketMeta &p : batch.packets)
+            list << batch.data.mid(p.dataOffset, p.capturedLen);
+        if (batch.status != OstCapture::BatchStatus::More)
+            return list;
+    }
+}
+
+} // namespace
+
+class TestCli : public QObject
+{
+    Q_OBJECT
+
+    QString tshark_;
+
+private slots:
+    void initTestCase()
+    {
+        OstProtocolManager = new ProtocolManager();
+        tshark_ = QStandardPaths::findExecutable("tshark");
+#ifdef Q_OS_WIN
+        if (tshark_.isEmpty())
+            tshark_ = QStandardPaths::findExecutable(
+                "tshark", {"C:/Program Files/Wireshark"});
+#endif
+        OstProtoLib::setExternalApplicationPaths(
+            tshark_, QStandardPaths::findExecutable("gzip"));
+    }
+
+    void importMatchesLibrary_data()
+    {
+        QTest::addColumn<QString>("capture");
+        QTest::addColumn<bool>("legacy");
+        QTest::addColumn<bool>("viaPdml");
+        QTest::addColumn<QString>("output");
+
+        const char *captures[] = {"pcap-le-usec.pcap", "pcap-be-nsec.pcap",
+                                  "pcapng-le-single.pcapng",
+                                  "pcapng-be-single.pcapng"};
+        for (const char *capture : captures) {
+            QTest::addRow("%s", capture)
+                << QString(capture) << false << false
+                << QStringLiteral("out.ostm");
+            QTest::addRow("%s previous importer", capture)
+                << QString(capture) << true << false
+                << QStringLiteral("out.ostm");
+        }
+        QTest::newRow("via PDML")
+            << QStringLiteral("pcap-le-usec.pcap") << false << true
+            << QStringLiteral("out.ostm");
+        QTest::newRow("spaces and non-Latin path")
+            << QStringLiteral("pcap-le-usec.pcap") << false << false
+            << QStringLiteral("a folder ñandú/прием 测试.ostm");
+    }
+
+    void importMatchesLibrary()
+    {
+        QFETCH(QString, capture);
+        QFETCH(bool, legacy);
+        QFETCH(bool, viaPdml);
+        QFETCH(QString, output);
+
+        if (tshark_.isEmpty()
+                && (viaPdml || (legacy && capture.endsWith(".pcapng"))))
+            QSKIP("this import needs tshark");
+
+        OstProto::StreamConfigList expected;
+        QVERIFY(libraryImport(corpus(capture), legacy, viaPdml, expected));
+        QVERIFY(expected.stream_size() > 0);
+
+        QTemporaryDir dir;
+        const QString path = dir.filePath(output);
+        QVERIFY(QDir().mkpath(QFileInfo(path).path()));
+        QStringList args{"import", corpus(capture), "-o", path};
+        if (legacy)
+            args << "--legacy-importer";
+        if (viaPdml)
+            args << "--via-pdml";
+        const Run run = runCli(args);
+        CLI_COMPARE(run, "0 ok");
+        QCOMPARE(run.doc.value("command").toString(), "import");
+        QCOMPARE(run.doc.value("streams").toInt(), expected.stream_size());
+
+        OstProto::StreamConfigList actual;
+        OstmFileFormat ostm;
+        QString error;
+        QVERIFY2(ostm.open(path, actual, error), qPrintable(error));
+        QVERIFY(google::protobuf::util::MessageDifferencer::Equals(actual,
+                                                                  expected));
+    }
+
+    void exportRoundTrip_data()
+    {
+        QTest::addColumn<QString>("extension");
+        QTest::newRow("pcap") << "pcap";
+        QTest::newRow("pcapng") << "pcapng";
+    }
+
+    void exportRoundTrip()
+    {
+        QFETCH(QString, extension);
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        const QList<QByteArray> original =
+            frames(corpus("pcap-le-usec.pcap"));
+        QCOMPARE(original.size(), 3);
+
+        const QString capture = dir.filePath("out." + extension);
+        Run run = runCli({"export", ostm, "-o", capture});
+        CLI_COMPARE(run, "0 ok");
+        QCOMPARE(run.doc.value("streams").toInt(), 3);
+        QCOMPARE(frames(capture), original);
+
+        const QString back = dir.filePath("back.ostm");
+        CLI_COMPARE(runCli({"import", capture, "-o", back}), "0 ok");
+        const QString again = dir.filePath("again." + extension);
+        CLI_COMPARE(runCli({"export", back, "-o", again}), "0 ok");
+        QCOMPARE(frames(again), original);
+    }
+
+    void failedImportKeepsOutput()
+    {
+        QTemporaryDir dir;
+        const QString capture = dir.filePath("broken.pcap");
+        const QString output = dir.filePath("keep.ostm");
+        QVERIFY(writeFile(capture, "not a capture"));
+        QVERIFY(writeFile(output, "what was there"));
+
+        const Run run = runCli({"import", capture, "-o", output});
+        CLI_COMPARE(run, "2 open_failed");
+        QCOMPARE(readFile(output), QByteArray("what was there"));
+    }
+
+    void portsListsFakePorts()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        const Run run = runCli({"ports", "--drone", drone.address()});
+        CLI_COMPARE(run, "0 ok");
+
+        const QJsonArray ports = run.doc.value("ports").toArray();
+        QCOMPARE(ports.size(), 2);
+        const QJsonObject first = ports.at(0).toObject();
+        QCOMPARE(first.value("id").toInt(), 1);
+        QCOMPARE(first.value("name").toString(), "eth-fake0");
+        QCOMPARE(first.value("description").toString(), "first fake port");
+        QCOMPARE(first.value("speed_mbps").toDouble(), 1000.0);
+        QCOMPARE(first.value("mtu").toInt(), 1500);
+        QCOMPARE(first.value("transmit_mode").toString(), "sequential");
+        QCOMPARE(first.value("link").toString(), "up");
+        const QJsonObject second = ports.at(1).toObject();
+        QCOMPARE(second.value("id").toInt(), 2);
+        QCOMPARE(second.value("name").toString(), "eth-fake1");
+        QCOMPARE(second.value("speed_mbps").toDouble(), 10000.0);
+        QCOMPARE(second.value("mtu").toInt(), 9000);
+        QCOMPARE(second.value("transmit_mode").toString(), "interleaved");
+        QCOMPARE(second.value("link").toString(), "down");
+        QVERIFY(drone.changes.isEmpty());
+    }
+
+    // It may be ::1 first, where this drone does not listen
+    void hostName()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        CLI_COMPARE(runCli({"ports", "--drone",
+                            drone.address().replace("127.0.0.1", "localhost")}),
+                    "0 ok");
+    }
+
+    void runAppliesStartsAndReports()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        const QString report = dir.filePath("report.json");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "2", "--streams", ostm, "--report", report});
+        CLI_COMPARE(run, "0 ok");
+        QCOMPARE(drone.changes,
+                 QStringList({"addStream", "modifyStream",
+                              "resolveDeviceNeighbors", "build",
+                              "startTransmit"}));
+        QCOMPARE(drone.addedIds, QList<quint32>({1, 2, 3}));
+        QCOMPARE(drone.startedPort, 2);
+        QCOMPARE(drone.modified.port_id().id(), 2u);
+        QCOMPARE(drone.modified.stream_size(), 3);
+        for (int i = 0; i < 3; i++) {
+            QCOMPARE(drone.modified.stream(i).stream_id().id(), quint32(i + 1));
+            QCOMPARE(drone.modified.stream(i).core().ordinal(), quint32(i));
+        }
+
+        const QJsonObject port = run.doc.value("port").toObject();
+        QCOMPARE(port.value("id").toInt(), 2);
+        QCOMPARE(port.value("name").toString(), "eth-fake1");
+        QCOMPARE(run.doc.value("transmit_mode").toString(), "interleaved");
+        QCOMPARE(run.doc.value("streams").toInt(), 3);
+        QCOMPARE(run.doc.value("tx_pkts").toInt(), 100);
+        QCOMPARE(run.doc.value("tx_bytes").toInt(), 6400);
+        QCOMPARE(run.doc.value("tx_seconds").toDouble(), 0.5);
+        const QJsonObject stream =
+            run.doc.value("stream_stats").toArray().at(0).toObject();
+        QCOMPARE(stream.value("guid").toInt(), 77);
+        QCOMPARE(stream.value("tx_pkts").toInt(), 100);
+        QCOMPARE(stream.value("rx_pkts").toInt(), 99);
+        QCOMPARE(stream.value("tx_duration").toDouble(), 0.5);
+        QCOMPARE(QJsonDocument::fromJson(readFile(report)).object(), run.doc);
+    }
+
+    // It opens, without what this version does not know
+    void newerFileWarns()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        QVERIFY(makeNewer(ostm));
+        FakeDrone drone;
+        QVERIFY(drone.start());
+
+        for (const Run &run : {
+                 runCli({"export", ostm, "-o", dir.filePath("out.pcap")}),
+                 runCli({"run", "--drone", drone.address(), "--port", "1",
+                         "--streams", ostm})}) {
+            CLI_COMPARE(run, "0 ok");
+            QVERIFY2(run.doc.value("warnings").toString()
+                         .contains("newer version"),
+                     run.dump().constData());
+        }
+    }
+
+    // drone is still counting the packets of the transmission before
+    void runCountsOnlyItsPackets()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.latePkts = 50;
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "1", "--streams", ostm});
+        CLI_COMPARE(run, "0 ok");
+        QCOMPARE(run.doc.value("tx_pkts").toInt(), 100);
+    }
+
+    // drone cuts them without a word, and the counters do not show it
+    void runWarnsAboutCutFrames()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("in.ostm");
+        OstProto::StreamConfigList streams;
+        QVERIFY(libraryImport(corpus("pcap-le-usec.pcap"), false, false,
+                              streams));
+        streams.mutable_stream(0)->mutable_core()->set_frame_len(20000);
+        OstmFileFormat ostm;
+        QString error;
+        QVERIFY(ostm.save(streams, path, error));
+        FakeDrone drone;
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "1", "--streams", path});
+        CLI_COMPARE(run, "0 ok");
+        QVERIFY2(run.doc.value("warnings").toString().contains("1 of 3"),
+                 run.dump().constData());
+    }
+
+    void portWithStreamsNeedsReplace()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.streamIds = {7, 9};
+        QVERIFY(drone.start());
+
+        const QStringList args{"run", "--drone", drone.address(), "--port",
+                               "eth-fake0", "--streams", ostm};
+        CLI_COMPARE(runCli(args), "4 port_has_streams");
+        QVERIFY(drone.changes.isEmpty());
+
+        CLI_COMPARE(runCli(args + QStringList{"--replace-streams"}), "0 ok");
+        QCOMPARE(drone.changes.value(0), "deleteStream");
+        QCOMPARE(drone.deletedIds, QList<quint32>({7, 9}));
+        QCOMPARE(drone.startedPort, 1);
+    }
+
+    void transmittingPortIsRefused()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.transmitting = true;
+        drone.txPolls = -1;
+        QVERIFY(drone.start());
+
+        CLI_COMPARE(runCli({"run", "--drone", drone.address(), "--port", "1",
+                            "--streams", ostm, "--replace-streams"}),
+                    "4 port_busy");
+        QVERIFY(drone.changes.isEmpty());
+    }
+
+    void buildErrorDoesNotTransmit()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        const QString report = dir.filePath("report.json");
+        QVERIFY(writeStreams(ostm));
+        QVERIFY(writeFile(report, "an older report"));
+        FakeDrone drone;
+        drone.buildError = "frame 1 could not be built";
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "1", "--streams", ostm, "--report", report});
+        CLI_COMPARE(run, "4 build_failed");
+        QVERIFY(run.out.contains("frame 1 could not be built"));
+        QVERIFY(!drone.changes.contains("startTransmit"));
+        QCOMPARE(readFile(report), QByteArray("an older report"));
+    }
+
+    void refusedCallExits4()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.refuseAdd = true;
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "1", "--streams", ostm});
+        CLI_COMPARE(run, "4 drone_refused");
+        QVERIFY(run.out.contains("fake refusal"));
+        QVERIFY(!drone.changes.contains("startTransmit"));
+    }
+
+    void droppedConnectionExits3()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.dropAtBuild = true;
+        QVERIFY(drone.start());
+
+        CLI_COMPARE(runCli({"run", "--drone", drone.address(), "--port", "1",
+                            "--streams", ostm}),
+                    "3 connection_lost");
+        QVERIFY(!drone.changes.contains("startTransmit"));
+    }
+
+    void runTimeoutStopsAndReports()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        const QString report = dir.filePath("report.json");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.txPolls = -1;
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "1", "--streams", ostm, "--timeout", "1",
+                                "--report", report});
+        CLI_COMPARE(run, "5 timeout");
+        QCOMPARE(drone.changes.last(), "stopTransmit");
+        QCOMPARE(run.doc.value("tx_pkts").toInt(), 100);
+        QCOMPARE(QJsonDocument::fromJson(readFile(report)).object(), run.doc);
+    }
+
+    void unreachableDroneExitsQuickly()
+    {
+        QTcpServer closed;
+        QVERIFY(closed.listen(QHostAddress::LocalHost, 0));
+        const QString address =
+            QStringLiteral("127.0.0.1:%1").arg(closed.serverPort());
+        closed.close();
+
+        QElapsedTimer clock;
+        clock.start();
+        CLI_COMPARE(runCli({"ports", "--drone", address}), "3 unreachable");
+        // On Windows it takes the whole deadline of the CLI, 4 s; the rest is
+        // for a busy computer
+        QVERIFY2(clock.elapsed() < 8000,
+                 qPrintable(QString::number(clock.elapsed())));
+    }
+
+    void wrongTokenExits3()
+    {
+        QTemporaryDir dir;
+        const QString good = dir.filePath("good.token");
+        const QString wrong = dir.filePath("wrong.token");
+        QVERIFY(writeFile(good, QByteArray(kToken) + "\r\n"));
+        QVERIFY(writeFile(wrong, QByteArray(kWrongToken) + "\n"));
+        FakeDrone drone;
+        drone.token = kToken;
+        QVERIFY(drone.start());
+        const QStringList args{"ports", "--drone", drone.address()};
+
+        for (const Run &run : {runCli(args + QStringList{"--token-file", wrong}),
+                               runCli(args, kWrongToken),
+                               // the file wins over the variable
+                               runCli(args + QStringList{"--token-file", wrong},
+                                      kToken),
+                               runCli(args)}) {
+            CLI_COMPARE(run, "3 auth_failed");
+            QVERIFY(!(run.out + run.err).contains(kWrongToken));
+            QVERIFY(!(run.out + run.err).contains(kToken));
+        }
+        for (const Run &run : {runCli(args + QStringList{"--token-file", good}),
+                               runCli(args, kToken)}) {
+            CLI_COMPARE(run, "0 ok");
+            QVERIFY(!(run.out + run.err).contains(kToken));
+        }
+    }
+
+    void tlsConnects()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start(RpcTlsMode::Required));
+        const Run run = runCli({"ports", "--drone", drone.address(), "--tls",
+                                "--pin", kPin});
+        CLI_COMPARE(run, "0 ok");
+        QCOMPARE(run.doc.value("ports").toArray().size(), 2);
+    }
+
+    void tlsPinMismatchExits3()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start(RpcTlsMode::Optional));
+        const QString other = QString(64, '0');
+        const Run run = runCli({"ports", "--drone", drone.address(), "--tls",
+                                "--pin", other});
+        CLI_COMPARE(run, "3 tls_pin_mismatch");
+        const QJsonObject error = run.doc.value("error").toObject();
+        QCOMPARE(error.value("presented").toString(), kPinText);
+        QCOMPARE(error.value("pinned").toString(),
+                 QByteArray(32, '\0').toHex(':'));
+    }
+
+    void tlsRequiredExits3()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start(RpcTlsMode::Required));
+        CLI_COMPARE(runCli({"ports", "--drone", drone.address()}),
+                    "3 tls_required");
+    }
+
+    // Never back to clear text
+    void tlsAgainstPlainDroneExits3()
+    {
+        FakeDrone drone;
+        drone.token = kToken;
+        QVERIFY(drone.start());
+        CLI_COMPARE(runCli({"ports", "--drone", drone.address(), "--tls",
+                            "--pin", kPin}, kToken),
+                    "3 tls_failed");
+    }
+
+    void usageErrorsExit1_data()
+    {
+        QTest::addColumn<QStringList>("args");
+        const QStringList run{"run", "--drone", "127.0.0.1:1", "--port", "1",
+                              "--streams", "{ostm}"};
+        const QStringList ports{"ports", "--drone", "127.0.0.1:1"};
+
+        QTest::newRow("no command") << QStringList();
+        QTest::newRow("unknown command") << QStringList{"frobnicate"};
+        QTest::newRow("unknown option")
+            << (ports + QStringList{"--replace-streams"});
+        QTest::newRow("token on the command line")
+            << (ports + QStringList{"--token", kToken});
+        QTest::newRow("no -o") << QStringList{"import", "{pcap}"};
+        QTest::newRow("no capture") << QStringList{"import", "-o", "x.ostm"};
+        QTest::newRow("import extension")
+            << QStringList{"import", "{pcap}", "-o", "x.pcap"};
+        QTest::newRow("export extension")
+            << QStringList{"export", "{ostm}", "-o", "x.ostm"};
+        QTest::newRow("both importers")
+            << QStringList{"import", "{pcap}", "-o", "x.ostm",
+                           "--via-pdml", "--legacy-importer"};
+        QTest::newRow("import onto itself")
+            << QStringList{"import", "{ostm}", "-o", "{ostm}"};
+        QTest::newRow("report onto the streams")
+            << (run + QStringList{"--report", "{ostm}"});
+        QTest::newRow("no --drone") << QStringList{"ports"};
+        QTest::newRow("port out of range")
+            << QStringList{"ports", "--drone", "127.0.0.1:65536"};
+        QTest::newRow("port 0")
+            << QStringList{"ports", "--drone", "127.0.0.1:0"};
+        QTest::newRow("bare IPv6")
+            << QStringList{"ports", "--drone", "::1"};
+        QTest::newRow("--tls without --pin") << (ports + QStringList{"--tls"});
+        QTest::newRow("--pin without --tls")
+            << (ports + QStringList{"--pin", kPin});
+        QTest::newRow("short pin")
+            << (ports + QStringList{"--tls", "--pin", "B0:78"});
+        QTest::newRow("pin with other text")
+            << (ports + QStringList{"--tls", "--pin",
+                                    QString(kPin).replace(0, 2, "zz")});
+        QTest::newRow("--timeout 0") << (run + QStringList{"--timeout", "0"});
+        QTest::newRow("--timeout too long")
+            << (run + QStringList{"--timeout", "86401"});
+    }
+
+    void usageErrorsExit1()
+    {
+        QFETCH(QStringList, args);
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        const QByteArray before = readFile(ostm);
+        for (QString &arg : args) {
+            arg.replace("{ostm}", ostm);
+            arg.replace("{pcap}", corpus("pcap-le-usec.pcap"));
+        }
+        const Run run = runCli(args);
+        CLI_COMPARE(run, "1 usage");
+        QCOMPARE(readFile(ostm), before);
+        QVERIFY(!(run.out + run.err).contains(kToken));
+    }
+
+    void missingFileExits2_data()
+    {
+        QTest::addColumn<QStringList>("args");
+        QTest::addColumn<QString>("code");
+        const QStringList run{"run", "--drone", "127.0.0.1:1", "--port", "1",
+                              "--streams"};
+
+        QTest::newRow("capture")
+            << QStringList{"import", "{dir}/no.pcap", "-o", "{dir}/x.ostm"}
+            << "open_failed";
+        QTest::newRow("capture, previous importer")
+            << QStringList{"import", "{dir}/no.pcap", "-o", "{dir}/x.ostm",
+                           "--legacy-importer"}
+            << "open_failed";
+        QTest::newRow("streams to export")
+            << QStringList{"export", "{dir}/no.ostm", "-o", "{dir}/x.pcap"}
+            << "open_failed";
+        QTest::newRow("output folder")
+            << QStringList{"export", "{dir}/in.ostm", "-o",
+                           "{dir}/no/x.pcap"}
+            << "save_failed";
+        QTest::newRow("streams to run")
+            << (run + QStringList{"{dir}/no.ostm"}) << "open_failed";
+        QTest::newRow("no streams to run")
+            << (run + QStringList{"{dir}/empty.ostm"}) << "no_streams";
+        QTest::newRow("token file")
+            << (run + QStringList{"{dir}/in.ostm", "--token-file",
+                                  "{dir}/no.token"})
+            << "open_failed";
+        QTest::newRow("short token")
+            << (run + QStringList{"{dir}/in.ostm", "--token-file",
+                                  "{dir}/short.token"})
+            << "bad_token";
+        QTest::newRow("token file too big")
+            << (run + QStringList{"{dir}/in.ostm", "--token-file",
+                                  "{dir}/big.token"})
+            << "bad_token";
+        QTest::newRow("report folder")
+            << (run + QStringList{"{dir}/in.ostm", "--report",
+                                  "{dir}/no/r.json"})
+            << "report_not_writable";
+    }
+
+    void missingFileExits2()
+    {
+        QFETCH(QStringList, args);
+        QFETCH(QString, code);
+        QTemporaryDir dir;
+        QVERIFY(writeStreams(dir.filePath("in.ostm")));
+        OstProto::StreamConfigList none;
+        none.mutable_port_id()->set_id(0);
+        OstmFileFormat ostm;
+        QString error;
+        QVERIFY(ostm.save(none, dir.filePath("empty.ostm"), error));
+        QVERIFY(writeFile(dir.filePath("short.token"), "short\n"));
+        QVERIFY(writeFile(dir.filePath("big.token"), QByteArray(5000, 'a')));
+        for (QString &arg : args)
+            arg.replace("{dir}", dir.path());
+
+        const Run run = runCli(args);
+        QCOMPARE(run.summary(), "2 " + code);
+        QVERIFY(!QFile::exists(dir.filePath("x.ostm")));
+    }
+
+    void unknownPortExits2()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        QVERIFY(drone.start());
+
+        for (const char *port : {"3", "eth-fake", "ETH-FAKE0"})
+            CLI_COMPARE(runCli({"run", "--drone", drone.address(), "--port",
+                                port, "--streams", ostm}),
+                        "2 port_not_found");
+        QVERIFY(drone.changes.isEmpty());
+    }
+
+    void helpAndVersion()
+    {
+        for (const QString &option : {QStringLiteral("--help"),
+                                      QStringLiteral("--version")}) {
+            const Run run = runCli({option});
+            QCOMPARE(run.exitCode, 0);
+            QVERIFY(run.out.contains("ostinato-cli"));
+        }
+    }
+};
+
+QTEST_GUILESS_MAIN(TestCli)
+#include "tst_cli.moc"

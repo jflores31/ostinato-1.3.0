@@ -260,20 +260,20 @@ Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─�
 - El token se lee de `--token-file` o de la variable `OSTINATO_DRONE_TOKEN` (`kRpcTokenEnvVar`, `rpc/rpctoken.h:84`, la misma que lee drone), nunca de la línea de órdenes, y se valida con `rpcTokenFromSetting()`. Con TLS, `--tls --pin <sha256>`: sin confianza en el primer uso.
 - Los fallos de conexión salen con `Connection` y un `error.code` propio: `unreachable`, `auth_failed`, `tls_failed` (handshake) y `tls_pin_mismatch` (con las dos huellas en el JSON).
 
-- [ ] **Paso 1: tests que fallan** (`tst_cli`; ejecuta el `ostinato-cli` compilado con `QProcess`, contra `FakeDrone` en 127.0.0.1:0, en el mismo proceso que el test; espera a la CLI con `QSignalSpy(&process, &QProcess::finished).wait()`, nunca con `waitForFinished()`, que bloquearía el bucle de eventos de `FakeDrone`):
+- [x] **Paso 1: tests que fallan** (`tst_cli`; ejecuta el `ostinato-cli` compilado con `QProcess`, contra `FakeDrone` en 127.0.0.1:0, en el mismo proceso que el test; espera a la CLI con `QSignalSpy(&process, &QProcess::finished).wait()`, nunca con `waitForFinished()`, que bloquearía el bucle de eventos de `FakeDrone`):
   - `importMatchesLibrary_data`: 4 capturas de `tests/corpus`; el `.ostm` de la CLI es igual (`MessageDifferencer`) al que da `PcapFileFormat` en el proceso del test, con los dos importadores;
   - `exportRoundTrip`: de `.ostm` a `.pcapng` y de vuelta, mismas tramas;
   - `portsListsFakePorts`: el JSON trae los dos puertos falsos con id, nombre, velocidad y MTU;
   - `runAppliesStartsAndReports`: `FakeDrone` recibe `modifyStream` y `startTransmit` y responde con TX apagado y 100 paquetes. Sale con 0, y el informe tiene `tx_pkts` 100;
   - `portWithStreamsNeedsReplace`: sale con 4 y `FakeDrone` no recibe ningún `modifyStream`;
-  - `unreachableDroneExitsQuickly`: un puerto cerrado da 3 y `unreachable` en menos de 5 s;
+  - `unreachableDroneExitsQuickly`: un puerto cerrado da 3 y `unreachable` en menos de 8 s (la CLI espera 4 s, y en Windows los agota);
   - `wrongTokenExits3` (`auth_failed`) y `tlsPinMismatchExits3` (`tls_pin_mismatch`), con los certificados de `tests/tls/`;
   - `runTimeoutStopsAndReports`: con TX que no acaba, `--timeout 1` da 5, `FakeDrone` recibe `stopTransmit` y el informe existe;
   - `usageErrorsExit1` y `missingFileExits2`.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3:** implementar. `ostinato-cli` usa `QCoreApplication` y no crea widgets. Enlaza como `captureimporttool` (`tests/CMakeLists.txt:392-399`): `ostprotogui` (por `PcapFileFormat`, y con él el lector Rust), `pbrpc`, `ostproto`, `ostversion` y `Qt6::Widgets`. `cli/main.cpp` define los dos ganchos que hoy pone `tests/linkstubs.cpp` (`getDeviceMacAddress`, `getNeighborMacAddress`) devolviendo 0, porque la CLI no conoce los dispositivos de drone. Es de consola en Windows.
-- [ ] **Paso 4:** ctest en las cinco configuraciones; `cmake --install` en una carpeta nueva de `out/` lleva `bin/ostinato-cli.exe`, y `--help` funciona desde ahí.
-- [ ] **Paso 5:** commit `feat: ostinato-cli to import, export and run streams without the GUI`.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar. `ostinato-cli` usa `QCoreApplication` y no crea widgets. Enlaza como `captureimporttool` (`tests/CMakeLists.txt:392-399`): `ostprotogui` (por `PcapFileFormat`, y con él el lector Rust), `pbrpc`, `ostproto`, `ostversion` y `Qt6::Widgets`. `cli/main.cpp` define los dos ganchos que hoy pone `tests/linkstubs.cpp` (`getDeviceMacAddress`, `getNeighborMacAddress`) devolviendo 0, porque la CLI no conoce los dispositivos de drone. Es de consola en Windows.
+- [x] **Paso 4:** ctest en las cinco configuraciones; `cmake --install` en una carpeta nueva de `out/` lleva `bin/ostinato-cli.exe`, y `--help` funciona desde ahí.
+- [x] **Paso 5:** commit `feat: ostinato-cli to import, export and run streams without the GUI`.
 
 ---
 

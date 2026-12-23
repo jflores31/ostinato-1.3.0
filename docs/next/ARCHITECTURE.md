@@ -18,8 +18,9 @@ Evidence tags: **[observed]** checked in this repository with a `path:line`; **[
 | `ostinato` | GUI executable | `client/CMakeLists.txt:6` | link list at `client/CMakeLists.txt:76-87` |
 | `ostpcap` | INTERFACE library | `server/CMakeLists.txt:3` | libpcap or Npcap SDK |
 | `drone` | agent executable | `server/CMakeLists.txt:31` | link list at `server/CMakeLists.txt:62-70`; libnl on Linux at `server/CMakeLists.txt:80-83` |
+| `ostinato-cli` | console executable | `cli/CMakeLists.txt` | import, export, ports and run without the GUI (OST-401); links `ostprotogui` (and with it the Rust reader), `pbrpc`, `ostproto` |
 | launchers | executables | `launcher/CMakeLists.txt:5-6` | Windows only |
-| tests | one executable each | `tests/CMakeLists.txt:4-12` (`ost_add_test`) | 40 tests, run by CTest |
+| tests | one executable each | `tests/CMakeLists.txt:4-12` (`ost_add_test`) | run by CTest |
 | `captureimporttool` | executable | `tests/CMakeLists.txt` (last block) | compares the two PCAP importers and measures them; not a test, build tree only (OST-107) |
 
 The root `CMakeLists.txt:34-44,53` adds the subdirectories.

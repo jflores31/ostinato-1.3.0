@@ -375,6 +375,21 @@ ost_add_test(tst_compatfixtures
     LIBS ostprotogui ostproto ostversion Qt6::Core)
 target_compile_definitions(tst_compatfixtures PRIVATE OST_COMPAT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/compat")
 
+# ostinato-cli (cli/) run as a process against FakeDrone, a drone inside the
+# test (tests/fakedrone.h)
+ost_add_test(tst_cli
+    SOURCES fakedrone.h linkstubs.cpp
+    # pcapfileformat.h includes the uic header generated for libostprotogui
+    INCLUDES ${PROJECT_SOURCE_DIR}/common ${PROJECT_SOURCE_DIR}/rpc
+             ${PROJECT_SOURCE_DIR}/server
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets Qt6::Network)
+target_compile_definitions(tst_cli PRIVATE
+    OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus"
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls"
+    OSTINATO_CLI="$<TARGET_FILE:ostinato-cli>")
+add_dependencies(tst_cli ostinato-cli)
+
 # Not a test: a tshark that sleeps or fails, for tst_pdmlimport (FAKE_TSHARK_MODE)
 add_executable(faketshark faketshark.cpp)
 
