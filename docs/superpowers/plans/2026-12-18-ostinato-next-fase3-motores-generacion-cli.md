@@ -204,24 +204,26 @@ Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─�
 
   | Nombre | Streams | Paquete | Tasa | Paquetes |
   |---|---|---|---|---|
-  | `single-topspeed` | 1, secuencial | 64 B | 1 000 000 pps | 1 000 000 |
+  | `single-topspeed` | 1, secuencial | 64 B | 1 000 000 pps | 2 000 000 |
   | `single-10k` | 1, secuencial | 64 B | 10 000 pps | 100 000 |
   | `interleaved-1000` | 1000, interleaved | 64 B | 10 pps cada uno | 100 cada uno |
   | `sequential-10000` | 10 000, secuencial | 64 B | 10 000 pps cada uno | 10 cada uno |
 
+  El primer stream lleva Signature. Sin un T-Tag en la lista, `7132b35` usa la cola de envío en cada `PacketSequence` de 1 s o menos; el loopback la rechaza y ese drone cuenta los paquetes igual (OST-020, B6).
+
 - El guion arranca cada drone, con su `drone.ini` (`RpcServer/Address=127.0.0.1`, `PortList/Include` de solo el loopback). Anota los segundos de CPU de drone (`Get-Process`, antes y después) y su `PeakWorkingSet64`, y guarda los JSON brutos en `out/txbench/results/`.
 
-- [ ] **Paso 1: tests que fallan** (`tst_txbench`; cada fila mide con `QBENCHMARK` y además comprueba el resultado):
+- [x] **Paso 1: tests que fallan** (`tst_txbench`; cada fila mide con `QBENCHMARK` y además comprueba el resultado):
   - `sendTxPacket_data`: 64 y 1518 bytes, con y sin T-Tag; con un lambda que cuenta, se cuenta 1 por llamada y el paquete queda igual después.
   - `sendQueueResult_data`: 1 MiB de paquetes de 64 bytes con `TestHdr`; `sent` es el número de paquetes del buffer.
   - `interleavedSchedule_data`: 10 y 1000 streams; las visitas `Added` son las previstas.
   - `updatePacketList_data`: con `BenchPort`, 1, 100 y 10 000 streams, secuencial e interleaved, longitud fija y aleatoria; `appendedPackets()` es igual a la suma de paquetes distintos esperada.
-- [ ] **Paso 2:** ver que fallan (faltan `BenchPort` y el target).
-- [ ] **Paso 3:** implementar `BenchPort`, `rpcSyncCall`, `txbenchtool` y el guion. `tst_txbench` compila `server/abstractport.cpp` y las fuentes que pida para enlazar, como `tst_timestamp`. Si alguna arrastra pcap, enlaza `ostpcap`, que se carga en diferido, sin llamar a pcap.
-- [ ] **Paso 4:** ctest en las cinco configuraciones. Medida: `tst_txbench -median 7` en `msvc-release` (y en `linux-release`, como dato), con las medianas al informe.
-- [ ] **Paso 5 (Opus):** build de `7132b35` en `out/base-7132b35/`. Se extrae con `git archive` (nunca un worktree) y se compila solo `drone`, con su preset, Qt 6.8.3 y su manifiesto de vcpkg. Si vcpkg tiene que descargar algo, te pregunto antes.
-- [ ] **Paso 6 (Opus, con tu aprobación justo antes):** `run-txbench.ps1` con los dos drones (`7132b35` y este), 4 escenarios × 3 ejecuciones. El informe lleva los datos brutos, las medianas, la diferencia y por qué el loopback no mide `pcap_sendqueue_transmit` (OST-709).
-- [ ] **Paso 7:** commit `test: TX baseline benchmarks and loopback measurement against 7132b35`.
+- [x] **Paso 2:** ver que fallan (faltan `BenchPort` y el target).
+- [x] **Paso 3:** implementar `BenchPort`, `rpcSyncCall`, `txbenchtool` y el guion. `tst_txbench` compila `server/abstractport.cpp` y las fuentes que pida para enlazar, como `tst_timestamp`. Si alguna arrastra pcap, enlaza `ostpcap`, que se carga en diferido, sin llamar a pcap.
+- [x] **Paso 4:** ctest en las cinco configuraciones. Medida: `tst_txbench -median 7` en `msvc-release` (y en `linux-release`, como dato), con las medianas al informe.
+- [x] **Paso 5 (Opus):** build de `7132b35` en `out/base-7132b35/`. Se extrae con `git archive` (nunca un worktree) y se compila solo `drone`, con su preset, Qt 6.8.3 y su manifiesto de vcpkg. Si vcpkg tiene que descargar algo, te pregunto antes.
+- [x] **Paso 6 (Opus, con tu aprobación justo antes):** `run-txbench.ps1` con los dos drones (`7132b35` y este), 4 escenarios × 3 ejecuciones. El informe lleva los datos brutos, las medianas, la diferencia y por qué el loopback no mide `pcap_sendqueue_transmit` (OST-709).
+- [x] **Paso 7:** commit `test: TX baseline benchmarks and loopback measurement against 7132b35`.
 
 ---
 

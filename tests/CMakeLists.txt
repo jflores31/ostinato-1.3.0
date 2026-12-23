@@ -2,13 +2,16 @@
 # On Windows, Qt's bin dir is prepended to PATH so the tests find the Qt DLLs.
 
 function(ost_add_test name)
-    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES" ${ARGN})
+    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES;ARGS;LABELS" ${ARGN})
     add_executable(${name} ${name}.cpp ${ARG_SOURCES})
     target_include_directories(${name} PRIVATE ${ARG_INCLUDES})
     target_link_libraries(${name} PRIVATE Qt6::Test ${ARG_LIBS})
-    add_test(NAME ${name} COMMAND ${name})
+    add_test(NAME ${name} COMMAND ${name} ${ARG_ARGS})
     set_tests_properties(${name} PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${QT6_INSTALL_PREFIX}/bin")
+    if(ARG_LABELS)
+        set_tests_properties(${name} PROPERTIES LABELS "${ARG_LABELS}")
+    endif()
 endfunction()
 
 ost_add_test(tst_params
@@ -397,3 +400,41 @@ target_link_libraries(captureimporttool PRIVATE ostprotogui ostproto ostversion 
 if(WIN32)
     target_link_libraries(captureimporttool PRIVATE psapi)
 endif()
+
+# TX baseline (OST-400): QBENCHMARK of the TX helpers and of the build of the packet
+# list of a port (server/abstractport.cpp, tests/benchport.h), no pcap, and
+# rpcSyncCall() (rpc/rpcsynccall.h). CTest runs one iteration of each row, which only
+# checks it; "tst_txbench -median 7" measures (docs/next/TX_BASELINE_REPORT.md). The
+# host device files are all listed: each one is empty outside its own platform.
+ost_add_test(tst_txbench
+    SOURCES
+        benchport.h
+        linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/abstractport.cpp
+        ${PROJECT_SOURCE_DIR}/server/bsdhostdevice.cpp
+        ${PROJECT_SOURCE_DIR}/server/device.cpp
+        ${PROJECT_SOURCE_DIR}/server/devicemanager.cpp
+        ${PROJECT_SOURCE_DIR}/server/emuldevice.cpp
+        ${PROJECT_SOURCE_DIR}/server/linuxhostdevice.cpp
+        ${PROJECT_SOURCE_DIR}/server/packetbuffer.cpp
+        ${PROJECT_SOURCE_DIR}/server/streamtiming.cpp
+        ${PROJECT_SOURCE_DIR}/server/winhostdevice.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS pbrpc ostproto ostversion Qt6::Network
+    ARGS -iterations 1
+    LABELS benchmark)
+target_compile_definitions(tst_txbench PRIVATE WIN32_LEAN_AND_MEAN)
+if(WIN32)
+    target_compile_definitions(tst_txbench PRIVATE NTDDI_VERSION=0x0A000000 _WIN32_WINNT=0x0A00)
+    target_link_libraries(tst_txbench PRIVATE iphlpapi)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # libnl-3 and libnl-route-3, as in server/CMakeLists.txt (its imported target is not visible here)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(OST_LIBNL REQUIRED IMPORTED_TARGET libnl-3.0 libnl-route-3.0)
+    target_link_libraries(tst_txbench PRIVATE PkgConfig::OST_LIBNL)
+endif()
+
+# Not a test: measures the TX of a drone on the loopback by RPC (tests/txbench/run-txbench.ps1,
+# docs/next/TX_BASELINE_REPORT.md). Build tree only, no CTest.
+add_executable(txbenchtool txbenchtool.cpp linkstubs.cpp)
+target_link_libraries(txbenchtool PRIVATE pbrpc ostproto ostversion Qt6::Network)
