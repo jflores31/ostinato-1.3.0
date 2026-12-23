@@ -33,6 +33,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -68,12 +69,17 @@ const char kUsage[] =
     "[--report file.json] [connection]\n"
     "  ostinato-cli run --scenario <file.json> [--replace-streams] "
     "[--timeout s]\n"
-    "               [--report file.json] [connection]\n"
-    "  ostinato-cli validate <file.json> [--online [connection]]\n"
+    "               [--report file.json] [--allow-agent host[:port]]... "
+    "[connection]\n"
+    "  ostinato-cli validate <file.json> [--online "
+    "[--allow-agent host[:port]]...\n"
+    "               [connection]]\n"
     "  ostinato-cli --help | --version\n"
     "\n"
     "connection: [--token-file file] [--tls --pin <sha256>]\n"
-    "The token may also come in the OSTINATO_DRONE_TOKEN variable.\n"
+    "The token may also come in the OSTINATO_DRONE_TOKEN variable. Without "
+    "--tls --pin\na scenario sends it only to this machine and to the agents "
+    "of --allow-agent.\n"
     "\n"
     "Every command writes one JSON document. Exit codes: 0 done, 1 usage, "
     "2 input,\n3 connection, 4 refused, 5 timeout.\n";
@@ -804,12 +810,55 @@ CliExit checkFit(Target &t, const ScenarioPort &wanted, qsizetype index,
     return CliExit::Ok;
 }
 
+// The document may be of somebody else and name any address: the token goes
+// only to this machine, to the drone with the pinned certificate or to an agent
+// the user names
+CliExit checkTokenAgents(const QCommandLineParser &parser,
+                         const Scenario &scenario, const DroneAuth &auth,
+                         QJsonObject &doc)
+{
+    QStringList allowed;
+    for (const QString &value : parser.values("allow-agent")) {
+        allowed << normalizedAgent(value);
+        if (allowed.last().isEmpty())
+            return usage(doc, "--allow-agent is host[:port]");
+    }
+    if (auth.token.isEmpty() || auth.tls) // --tls always has its --pin
+        return CliExit::Ok;
+
+    QStringList refused;
+    for (const ScenarioPort &port : scenario.ports) {
+        DroneAddress address;
+        parseAgentAddress(port.agent, &address.host, &address.port);
+        if (address.host != "localhost"
+                && !QHostAddress(address.host).isLoopback()
+                && !allowed.contains(port.agent)
+                && !refused.contains(port.agent))
+            refused << port.agent;
+    }
+    if (refused.isEmpty())
+        return CliExit::Ok;
+    const CliExit exit = fail(
+        doc, CliExit::Input, "agent_not_allowed",
+        "the scenario would send the token to the drones in 'agents': allow "
+        "each one with --allow-agent, or use --tls --pin");
+    QJsonObject details = doc["error"].toObject();
+    details["agents"] = QJsonArray::fromStringList(refused);
+    doc["error"] = details;
+    return exit;
+}
+
 // Connects to the agents and checks every port; nothing is changed. A run also
 // needs the ports to be free
-CliExit checkScenario(const Scenario &scenario, const DroneAuth &auth,
-                      bool forRun, bool replaceStreams, Agents &agents,
-                      QList<Target> *targets, QJsonObject &doc)
+CliExit checkScenario(const QCommandLineParser &parser,
+                      const Scenario &scenario, const DroneAuth &auth,
+                      bool forRun, Agents &agents, QList<Target> *targets,
+                      QJsonObject &doc)
 {
+    const CliExit allowed = checkTokenAgents(parser, scenario, auth, doc);
+    if (allowed != CliExit::Ok)
+        return allowed;
+
     QList<ValidationIssue> issues;
     for (qsizetype p = 0; p < scenario.ports.size(); p++) {
         const ScenarioPort &wanted = scenario.ports.at(p);
@@ -828,7 +877,7 @@ CliExit checkScenario(const Scenario &scenario, const DroneAuth &auth,
         t.wanted = wanted.port;
         exit = findPort(t, doc);
         if (exit == CliExit::Ok && forRun)
-            exit = checkIdle(t, replaceStreams, doc);
+            exit = checkIdle(t, parser.isSet("replace-streams"), doc);
         if (exit == CliExit::Ok)
             exit = checkFit(t, wanted, p, &issues, doc);
         if (exit != CliExit::Ok)
@@ -854,7 +903,7 @@ CliExit validateCommand(const QCommandLineParser &parser, QJsonObject &doc)
 {
     const bool online = parser.isSet("online");
     if (!online && (parser.isSet("token-file") || parser.isSet("tls")
-                    || parser.isSet("pin")))
+                    || parser.isSet("pin") || parser.isSet("allow-agent")))
         return usage(doc, "the connection options go with --online");
     DroneAuth auth;
     CliExit exit = tlsOptions(parser, doc, &auth);
@@ -866,14 +915,14 @@ CliExit validateCommand(const QCommandLineParser &parser, QJsonObject &doc)
     if (exit == CliExit::Ok && online) {
         Agents agents;
         QList<Target> targets;
-        exit = checkScenario(scenario, auth, false, false, agents, &targets,
+        exit = checkScenario(parser, scenario, auth, false, agents, &targets,
                              doc);
     }
     if (exit != CliExit::Ok)
         return exit;
 
     qint64 streams = 0;
-    QStringList agents; // where a run connects, and sends the token
+    QStringList agents; // where a run connects
     for (const ScenarioPort &port : scenario.ports) {
         streams += port.streams.size();
         if (!agents.contains(port.agent))
@@ -921,9 +970,7 @@ CliExit scenarioCommand(const QCommandLineParser &parser, QJsonObject &doc)
     // when a scenario spans drones that do not share them
     Agents agents;
     QList<Target> targets;
-    exit = checkScenario(scenario, auth, true,
-                         parser.isSet("replace-streams"), agents, &targets,
-                         doc);
+    exit = checkScenario(parser, scenario, auth, true, agents, &targets, doc);
     for (Target &t : targets) {
         if (exit != CliExit::Ok)
             break;
@@ -978,6 +1025,8 @@ CliExit transmitCommand(const QCommandLineParser &parser, QJsonObject &doc)
 {
     if (parser.isSet("scenario"))
         return scenarioCommand(parser, doc);
+    if (parser.isSet("allow-agent"))
+        return usage(doc, "--allow-agent goes with --scenario");
     for (const char *option : {"drone", "port", "streams"})
         if (!parser.isSet(option))
             return usage(doc, QStringLiteral("an option is missing: ")
@@ -1039,9 +1088,10 @@ CliExit runCommand(const QStringList &arguments, QJsonObject &doc)
         {"export", 1, {"o"}, exportCommand},
         {"ports", 0, {"drone", "token-file", "tls", "pin"}, portsCommand},
         {"run", 0, {"drone", "port", "streams", "scenario", "replace-streams",
-                    "timeout", "report", "token-file", "tls", "pin"},
+                    "timeout", "report", "allow-agent", "token-file", "tls",
+                    "pin"},
          transmitCommand},
-        {"validate", 1, {"online", "token-file", "tls", "pin"},
+        {"validate", 1, {"online", "allow-agent", "token-file", "tls", "pin"},
          validateCommand},
     };
 

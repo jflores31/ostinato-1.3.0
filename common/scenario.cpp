@@ -46,21 +46,6 @@ void add(QList<ValidationIssue> *issues, const char *code,
                         reason.left(kMaxIssueText), recommendation});
 }
 
-// "host:port" in lower case, so that an agent is written one way (but for the
-// interface of an IPv6 link-local address: it has case); empty if bad
-QString normalizedAgent(const QString &text)
-{
-    QString host;
-    quint16 port = 7878;
-    if (!parseAgentAddress(text, &host, &port))
-        return QString();
-    const qsizetype scope = host.indexOf('%');
-    host = host.left(scope).toLower() + (scope < 0 ? "" : host.mid(scope));
-    if (host.contains(':'))
-        host = '[' + host + ']';
-    return host + ':' + QString::number(port);
-}
-
 // 'at' is the path of the object, empty or with its '.'
 void checkKeys(const QJsonObject &object, const QString &at,
                const QStringList &known, QList<ValidationIssue> *issues)
@@ -380,6 +365,19 @@ bool parseAgentAddress(const QString &text, QString *host, quint16 *port)
         *port = quint16(number);
     }
     return true;
+}
+
+QString normalizedAgent(const QString &text)
+{
+    QString host;
+    quint16 port = 7878;
+    if (!parseAgentAddress(text, &host, &port))
+        return QString();
+    const qsizetype scope = host.indexOf('%');
+    host = host.left(scope).toLower() + (scope < 0 ? "" : host.mid(scope));
+    if (host.contains(':'))
+        host = '[' + host + ']';
+    return host + ':' + QString::number(port);
 }
 
 std::optional<Scenario> scenarioFromJson(const QByteArray &json,

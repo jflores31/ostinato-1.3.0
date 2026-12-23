@@ -3,8 +3,8 @@
 A scenario is a JSON document that says what each port of each drone transmits, with the rate in the unit you choose and the duration in seconds. `ostinato-cli` reads it (`common/scenario.{h,cpp}`).
 
 ```powershell
-ostinato-cli validate <scenario.json> [--online [connection]]
-ostinato-cli run --scenario <scenario.json> [--replace-streams] [--timeout seconds] [--report file.json] [connection]
+ostinato-cli validate <scenario.json> [--online [--allow-agent host[:port]]... [connection]]
+ostinato-cli run --scenario <scenario.json> [--replace-streams] [--timeout seconds] [--report file.json] [--allow-agent host[:port]]... [connection]
 # connection: [--token-file file] [--tls --pin <SHA-256 fingerprint>]
 ```
 
@@ -63,7 +63,7 @@ The value is finite and over 0, and `line_percent` is 100 at most. `line_percent
 - If something fails with ports already started, also the loss of an agent, the others are stopped. Ctrl+C ends the CLI, not the transmissions.
 - The streams stay on the ports when the run ends, and so does a transmit mode that the run changed.
 - `--token-file`, `--tls` and `--pin` are used for every agent: a scenario cannot yet span drones with different tokens or certificates.
-- **The token goes to every agent the document names**, also when it comes from `OSTINATO_DRONE_TOKEN`. Before you run a document that somebody else wrote, look at `agents` in the result of `validate`; with `--tls --pin` only the drone with that certificate gets the token.
+- **The token does not go where only the document says.** With a token (`--token-file` or `OSTINATO_DRONE_TOKEN`), each agent must be on this machine (`localhost`, `127.0.0.0/8`, `::1`), be named with `--allow-agent` (one per agent, port 7878 by default), or prove the certificate of `--tls --pin`. Otherwise the CLI connects to none and ends with exit code 2, `error.code` `agent_not_allowed` and the agents in `error.agents`. `validate` without `--online` lists the agents of a document without connecting. Without `--tls` the token travels in clear text to the agents you allow.
 - The result has `ports`, one object per port of the document with `agent`, `port`, `transmit_mode`, `streams`, `tx_pkts`, `tx_bytes`, `tx_attempts`, `tx_failures`, `tx_seconds` and `stream_stats`. An error about one port names it in `error.agent` and `error.port`.
 
 ## Issues

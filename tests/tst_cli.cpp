@@ -944,7 +944,7 @@ private slots:
         CLI_COMPARE(good, "0 ok");
         QCOMPARE(good.doc.value("ports").toInt(), 2);
         QCOMPARE(good.doc.value("streams").toInt(), 2);
-        // Where a run would connect, and send the token
+        // Where a run would connect
         QCOMPARE(good.doc.value("agents").toArray(), QJsonArray{address});
         QVERIFY(!agent.hasPendingConnections());
     }
@@ -1114,6 +1114,82 @@ private slots:
                     "1 usage");
         CLI_COMPARE(runCli({"validate", file, "--tls", "--pin", kPin}),
                     "1 usage");
+        CLI_COMPARE(runCli({"validate", file, "--allow-agent", "lab"}),
+                    "1 usage");
+        CLI_COMPARE(runCli({"run", "--scenario", file, "--allow-agent",
+                            "::1"}),
+                    "1 usage");
+        CLI_COMPARE(runCli({"run", "--drone", "127.0.0.1:1", "--port", "1",
+                            "--streams", ostm, "--allow-agent", "lab"}),
+                    "1 usage");
+    }
+
+    // A document of somebody else may name any address: without --tls --pin
+    // the token leaves this machine only for the agents the user names
+    void scenarioTokenNeedsAnAllowedAgent_data()
+    {
+        QTest::addColumn<QStringList>("args");
+        QTest::addColumn<QString>("token");
+        QTest::addColumn<QStringList>("refused");
+        const QStringList run{"run", "--scenario", "{file}"};
+        const QStringList both{"drone.invalid:7878", "127.0.0.1.invalid:1"};
+
+        QTest::newRow("run") << run << kWrongToken << both;
+        QTest::newRow("validate")
+            << QStringList{"validate", "{file}", "--online"}
+            << kWrongToken << both;
+        QTest::newRow("token file")
+            << (run + QStringList{"--token-file", "{token}"})
+            << QString() << both;
+        QTest::newRow("other agents allowed")
+            << (run + QStringList{"--allow-agent", "DRONE.invalid",
+                                  "--allow-agent", "127.0.0.1.invalid:2"})
+            << kWrongToken << both.mid(1);
+        QTest::newRow("allowed")
+            << (run + QStringList{"--allow-agent", "DRONE.invalid",
+                                  "--allow-agent", "127.0.0.1.invalid:1"})
+            << kWrongToken << QStringList();
+        QTest::newRow("pinned certificate")
+            << (run + QStringList{"--tls", "--pin", kPin})
+            << kWrongToken << QStringList();
+        QTest::newRow("no token") << run << QString() << QStringList();
+    }
+
+    void scenarioTokenNeedsAnAllowedAgent()
+    {
+        QFETCH(QStringList, args);
+        QFETCH(QString, token);
+        QFETCH(QStringList, refused);
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        const QString tokenFile = dir.filePath("wrong.token");
+        QVERIFY(writeFile(tokenFile, kWrongToken));
+        // The first agent rejects every client: a 2 instead of a 3 means that
+        // nothing was connected to, and the other agents are never looked up
+        FakeDrone drone;
+        drone.token = kToken;
+        QVERIFY(drone.start());
+        QVERIFY(writeScenario(file, {
+            scenarioPort(drone.address(), "1"),
+            scenarioPort("localhost:1", "1"), scenarioPort("[::1]:1", "1"),
+            scenarioPort("drone.invalid", "1"),
+            scenarioPort("127.0.0.1.invalid:1", "1")}));
+        for (QString &arg : args) {
+            arg.replace("{file}", file);
+            arg.replace("{token}", tokenFile);
+        }
+
+        const Run run = runCli(args, token);
+        const QJsonObject error = run.doc.value("error").toObject();
+        QVERIFY(!(run.out + run.err).contains(kWrongToken));
+        if (refused.isEmpty()) {
+            QVERIFY2(run.exitCode == 3, run.dump().constData());
+            QCOMPARE(error.value("agent").toString(), drone.address());
+        } else {
+            CLI_COMPARE(run, "2 agent_not_allowed");
+            QCOMPARE(error.value("agents").toArray(),
+                     QJsonArray::fromStringList(refused));
+        }
     }
 
     void helpAndVersion()

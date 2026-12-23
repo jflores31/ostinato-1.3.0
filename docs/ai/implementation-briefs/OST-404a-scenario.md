@@ -177,7 +177,7 @@ El implementador, en `msvc-release`: `powershell.exe -NoProfile -ExecutionPolicy
 
 ## Aprobaciones
 - Revisión de Opus: hecha (`qt-cpp-review` con su linter y `ecc:security-review`, por el JSON externo). Corregido, con su test cuando cambia un resultado:
-  - **el token va a todos los agentes que nombre el documento,** que puede venir de otra persona. `validate` los lista en `agents`, y `SCENARIO_FORMAT.md` lo advierte;
+  - **el token iba a todos los agentes que nombre el documento,** que puede venir de otra persona. En el commit solo quedó advertido y con la lista `agents` de `validate`; corregido después, en un commit aparte: sin `--tls --pin`, la CLI solo manda el token a este equipo y a los agentes de `--allow-agent`, y si hay otro no se conecta a ninguno (`agent_not_allowed`, 2);
   - un JSON mal formado dice en qué byte falla;
   - la interfaz de una dirección IPv6 de enlace local (`%Eth0`) conserva sus mayúsculas: en Linux cuentan;
   - al fallar una ejecución, cada parada espera 5 s como mucho y no 20;

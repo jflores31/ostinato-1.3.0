@@ -60,6 +60,9 @@ struct Scenario {
 
 // host, host:port, [ipv6] or [ipv6]:port; *port is left alone without one
 bool parseAgentAddress(const QString &text, QString *host, quint16 *port);
+// "host:port" in lower case, so that an agent is written one way (but for the
+// interface of an IPv6 link-local address: it has case); empty if bad
+QString normalizedAgent(const QString &text);
 
 // All the checks of the document; nullopt with at least one issue
 std::optional<Scenario> scenarioFromJson(const QByteArray &json,
