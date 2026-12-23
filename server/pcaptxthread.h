@@ -67,6 +67,7 @@ public:
     void stop();
     bool isRunning();
     double lastTxDuration();
+    TxWindowStats txWindows() const { return windows_.stats(); }
 
 private:
     enum State
@@ -120,6 +121,8 @@ private:
     TtagIds ttagIds_; // never cleared
 
     double lastTxDuration_{0.0}; // in secs
+    TimeStamp startTime_; // of the current transmit
+    TxWindows windows_;
 
     // XXX: Ttag Marker config derived; not updated during Tx
     int firstTtagPkt_;

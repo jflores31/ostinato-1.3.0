@@ -73,6 +73,7 @@
 | `OstService` | `rpc getCapabilities(PortIdList) returns (PortCapabilitiesList);` al final | OST-402 |
 | mensajes nuevos | `PortCapabilities { required PortId port_id = 1; optional string manifest_json = 2; }`, `PortCapabilitiesList { repeated PortCapabilities port_capabilities = 1; optional string agent_json = 2; }` | OST-402 (`agent_json`, OST-408) |
 | `PortStats` | `tx_attempts = 27`, `tx_failures = 28` (uint64) | OST-403 |
+| `PortStats` | `tx_duration = 29` (double, s), `tx_windows = 30` (uint32), `tx_window_pps_min = 31`, `tx_window_pps_max = 32` (double) | OST-406c |
 | `StreamCore` | `random_seed = 18` (uint64), `random_algorithm = 19` (uint32, 1 = SplitMix64 v1), `length_list = 20` (repeated `LengthEntry`); enum `FrameLengthMode.e_fl_list = 5` | OST-404b |
 | mensaje nuevo | `LengthEntry { required uint32 length = 1; optional uint32 weight = 2 [default = 1]; }` | OST-404b |
 | `VariableField` | `list_values = 8` (repeated uint32), `repeat = 9` (uint32, por defecto 1); enum `Mode.kList = 3` | OST-404b |
@@ -702,11 +703,11 @@ RateLayers rateLayers(quint64 pkts, quint64 bytesNoFcs, quint32 l2HeaderBytes);
 
 Separada de OST-406b el 2026-12-23. Archivos, interfaces y tests: su brief, `docs/ai/implementation-briefs/OST-406c-rate-accuracy.md`. De la lista de OST-406b son suyos `common/ratelayers.h`, `rateLayers_data` y `linuxClockIsMonotonic`.
 
-- [ ] **Paso 1:** aprobación del brief (riesgo alto).
-- [ ] **Paso 2:** tests que fallan.
-- [ ] **Paso 3:** implementar.
-- [ ] **Paso 4:** ctest en las cinco configuraciones.
-- [ ] **Paso 5:** commit.
+- [x] **Paso 1:** aprobación del brief (riesgo alto).
+- [x] **Paso 2:** tests que fallan.
+- [x] **Paso 3:** implementar.
+- [x] **Paso 4:** ctest en las cinco configuraciones.
+- [x] **Paso 5:** commit.
 
 ---
 

@@ -608,6 +608,46 @@ private slots:
         QCOMPARE(stats.tx_failures(), quint64(1));
         QCOMPARE(stats.tx_pkts(), quint64(0));
     }
+
+    void getStatsHasDurationAndWindowsOfTheTransmit()
+    {
+        MyService service;
+        BenchPort *bench = benchPort(0);
+
+        // Never transmitted
+        OstProto::PortStats stats = portStats(service, 0);
+        QVERIFY(!stats.has_tx_duration() && !stats.has_tx_windows());
+        QVERIFY(!stats.has_tx_window_pps_min()
+                && !stats.has_tx_window_pps_max());
+
+        // Transmitting: the windows so far, and not the duration of the
+        // transmit before
+        bench->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        bench->lastDuration = 2.5;
+        bench->windows = {2, 998.5, 1001.5};
+        stats = portStats(service, 0);
+        QVERIFY(!stats.has_tx_duration());
+        QCOMPARE(stats.tx_windows(), quint32(2));
+        QCOMPARE(stats.tx_window_pps_min(), 998.5);
+        QCOMPARE(stats.tx_window_pps_max(), 1001.5);
+
+        bench->finishTransmit();
+        stats = portStats(service, 0);
+        QCOMPARE(stats.tx_duration(), 2.5);
+        QCOMPARE(stats.tx_windows(), quint32(2));
+        QCOMPARE(stats.tx_window_pps_min(), 998.5);
+        QCOMPARE(stats.tx_window_pps_max(), 1001.5);
+
+        // Too short for a window
+        bench->windows = {};
+        stats = portStats(service, 0);
+        QCOMPARE(stats.tx_duration(), 2.5);
+        QVERIFY(!stats.has_tx_windows() && !stats.has_tx_window_pps_min()
+                && !stats.has_tx_window_pps_max());
+    }
 };
 
 QTEST_GUILESS_MAIN(TestMyService)

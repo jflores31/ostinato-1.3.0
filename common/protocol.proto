@@ -298,6 +298,12 @@ message PortStats {
     // interface on Linux and BSD, so there it can differ from their difference
     optional uint64 tx_attempts = 27;
     optional uint64 tx_failures = 28;
+    // Of the last transmit (clearStats keeps them): its duration in seconds,
+    // and the rate in windows of 1 s or a little more
+    optional double tx_duration = 29;
+    optional uint32 tx_windows = 30;
+    optional double tx_window_pps_min = 31;
+    optional double tx_window_pps_max = 32;
 
     optional uint64 rx_drops = 100;
     optional uint64 rx_errors = 101;

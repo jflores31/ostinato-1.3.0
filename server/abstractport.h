@@ -24,6 +24,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "seqtracker.h"
 #include "streamstats.h"
 #include "streamtiming.h"
+#include "txpacket.h"
 
 #include <QList>
 #include <QReadWriteLock>
@@ -131,6 +132,8 @@ public:
     virtual void stopTransmit() = 0;
     virtual bool isTransmitOn() = 0;
     virtual double lastTransmitDuration() = 0;
+    // Rate of the last transmit, window by window
+    virtual TxWindowStats txWindows() { return {}; }
 
     virtual void startCapture() = 0;
     virtual void stopCapture() = 0;

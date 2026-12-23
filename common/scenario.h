@@ -51,6 +51,9 @@ struct ScenarioPort {
     QString port;  // port name or id
     OstProto::TransmitMode mode = OstProto::kSequentialTransmit;
     QList<ScenarioStream> streams;
+    bool streamStats = false; // turn them on, and report them
+
+    bool receiveOnly() const { return streamStats && streams.isEmpty(); }
 };
 
 struct Scenario {
@@ -68,6 +71,10 @@ QString normalizedAgent(const QString &text);
 
 // The average frame length of the stream, FCS included
 double averageFrameLen(const OstProto::StreamCore &);
+// The packets per second the enabled streams ask of a port, as drone sends
+// them; nullopt with a stream at top speed or with no packet
+std::optional<double> targetPps(const OstProto::StreamConfigList &,
+                                OstProto::TransmitMode);
 
 // All the checks of the document; nullopt with at least one issue
 std::optional<Scenario> scenarioFromJson(const QByteArray &json,

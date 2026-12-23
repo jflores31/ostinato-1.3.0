@@ -42,6 +42,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QtTest>
 
+#ifdef Q_OS_LINUX
+#include "timestamp.h"
+#endif
+
 #include <memory>
 
 extern ProtocolManager *OstProtocolManager;
@@ -100,6 +104,8 @@ private slots:
     void sendQueueResult();
     void interleavedSchedule_data();
     void interleavedSchedule();
+    void txWindowsMark();
+    void linuxGetTimeStamp();
     void updatePacketList_data();
     void updatePacketList();
 
@@ -268,6 +274,33 @@ void TestTxBench::interleavedSchedule()
     QVERIFY(completed);
     // 1 s at 100 pps for every stream
     QCOMPARE(added, quint64(streams) * kPps);
+}
+
+void TestTxBench::txWindowsMark()
+{
+    // The cost for each packet: no window closes
+    TxWindows windows;
+    windows.mark(0, 0);
+    volatile qint64 usec = 500000;
+    quint64 sent = 0;
+    QBENCHMARK {
+        windows.mark(usec, ++sent);
+    }
+    QCOMPARE(windows.stats().count, quint32(0));
+}
+
+void TestTxBench::linuxGetTimeStamp()
+{
+#ifdef Q_OS_LINUX
+    TimeStamp start, now;
+    getTimeStamp(&start);
+    QBENCHMARK {
+        getTimeStamp(&now);
+    }
+    QVERIFY(udiffTimeStamp(&start, &now) >= 0);
+#else
+    QSKIP("Linux only");
+#endif
 }
 
 void TestTxBench::updatePacketList_data()

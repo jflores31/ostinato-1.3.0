@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "scenario.h"
 
+#include "ratelayers.h"
 #include "streamrandom.h"
 #include "hexdump.pb.h"
 #include "mac.pb.h"
@@ -217,6 +218,45 @@ QList<QByteArray> hugeKeys()
     return {R"({"format":"ostinato-scenario","version":1,")" + huge + R"(":1})",
             document(port(R"({"stream":{"stream_id":{"id":1},")" + huge
                           + R"(":1}})"))};
+}
+
+struct Row
+{
+    const char *name;
+    QByteArray json;
+    const char *expected;
+};
+
+QList<Row> receiveRows()
+{
+    const QByteArray sender = port(entry());
+    // A second port; 'members' are those beside agent and port
+    const auto with = [&](const QByteArray &members) {
+        return document(sender + R"(,{"agent":"127.0.0.1","port":"2",)"
+                        + members + "}");
+    };
+    return {
+        {"no streams", with(R"("stream_stats":true)"), ""},
+        {"empty streams",
+         with(R"("stream_stats":true,"streams":[])"), ""},
+        {"empty without stream_stats", with(R"("streams":[])"),
+         "missing_field ports[1].streams"},
+        {"none with stream_stats false", with(R"("stream_stats":false)"),
+         "missing_field ports[1].streams"},
+        {"not a boolean", with(R"("stream_stats":1)"),
+         "invalid_value ports[1].stream_stats, "
+         "missing_field ports[1].streams"},
+        {"a mode that would be ignored",
+         with(R"("stream_stats":true,"transmit_mode":"sequential")"),
+         "invalid_value ports[1].transmit_mode"},
+        {"nothing enabled",
+         with(R"("stream_stats":true,"streams":[)"
+              + entry({}, "{}", "{}") + "]"),
+         "invalid_value ports[1].streams"},
+        {"nobody sends",
+         document(R"({"agent":"a","port":"1","stream_stats":true})"),
+         "invalid_value ports"},
+    };
 }
 
 } // namespace
@@ -542,6 +582,162 @@ private slots:
                                  : control.packets_per_sec();
         QVERIFY2(qAbs(got - expected) < 0.01,
                  qPrintable(QString::number(got, 'f', 3)));
+    }
+
+    void rateLayers_data()
+    {
+        QTest::addColumn<QList<QList<int>>>("protocols"); // of each stream
+        QTest::addColumn<QList<int>>("disabled"); // of one more stream
+        QTest::addColumn<int>("bytes"); // of a packet, without the FCS
+        QTest::addColumn<int>("header"); // -1: not known
+        QTest::addColumn<int>("l3"); // of 10 packets, -1: none
+
+        const auto row = [](const char *name,
+                            const QList<QList<int>> &protocols, int header,
+                            int l3, int bytes = 64,
+                            const QList<int> &disabled = {}) {
+            QTest::newRow(name)
+                << protocols << disabled << bytes << header << l3;
+        };
+        row("ethernet", {{100, 200}}, 14, 500);
+        row("vlan", {{100, 205, 200}}, 18, 460);
+        row("svlan and vlan", {{100, 204, 205, 200}}, 22, 420);
+        row("vlan stack", {{100, 208, 200}}, 22, 420);
+        row("the same on two", {{100, 200}, {100, 200, 301}}, 14, 500);
+        row("a disabled one apart", {{100, 200}}, 14, 500, 64, {100, 201});
+        row("shorter than its header", {{100, 200}}, 14, 0, 8);
+        row("different", {{100, 200}, {100, 205, 200}}, -1, -1);
+        row("802.3", {{100, 201}}, -1, -1);
+        row("no mac", {{200}}, -1, -1);
+        row("no stream", {}, -1, -1);
+    }
+
+    void rateLayers()
+    {
+        QFETCH(QList<QList<int>>, protocols);
+        QFETCH(QList<int>, disabled);
+        QFETCH(int, bytes);
+        QFETCH(int, header);
+        QFETCH(int, l3);
+
+        OstProto::StreamConfigList list;
+        const auto add = [&list](const QList<int> &ids, bool enabled) {
+            OstProto::Stream *stream = list.add_stream();
+            stream->mutable_core()->set_is_enabled(enabled);
+            for (int id : ids)
+                stream->add_protocol()->mutable_protocol_id()->set_id(id);
+        };
+        for (const QList<int> &ids : protocols)
+            add(ids, true);
+        if (!disabled.isEmpty())
+            add(disabled, false);
+
+        const auto found = l2HeaderBytes(list);
+        QCOMPARE(found ? int(*found) : -1, header);
+        const RateLayers layers = ::rateLayers(10, 10 * bytes, found);
+        QCOMPARE(layers.l2, quint64(10 * bytes + 40));
+        QCOMPARE(layers.l1, quint64(10 * bytes + 240));
+        QCOMPARE(layers.l3 ? qint64(*layers.l3) : -1, qint64(l3));
+    }
+
+    void targetRate_data()
+    {
+        // Of each stream: rate, count (packets or bursts), packets per burst
+        // (0: the rate and the count are of packets), next, enabled
+        QTest::addColumn<QList<QList<int>>>("streams");
+        QTest::addColumn<bool>("interleaved");
+        QTest::addColumn<double>("expected"); // -1: none
+
+        const auto row = [](const char *name,
+                            const QList<QList<int>> &streams, double expected,
+                            bool interleaved = false) {
+            QTest::newRow(name) << streams << interleaved << expected;
+        };
+        const int stop = OstProto::StreamControl::e_nw_stop;
+        const int next = OstProto::StreamControl::e_nw_goto_next;
+        const int back = OstProto::StreamControl::e_nw_goto_id;
+        const QList<int> slow{100, 100, 0, next, 1};
+        const QList<int> fast{1000, 100, 0, next, 1};
+        row("one", {{1000, 10, 0, next, 1}}, 1000);
+        row("two rates", {slow, fast}, 200 / 1.1);
+        row("loop", {slow, {1000, 100, 0, back, 1}, {5, 5, 0, next, 1}},
+            200 / 1.1);
+        row("stop", {{100, 100, 0, stop, 1}, fast}, 100);
+        row("disabled, next and all", {{100, 100, 0, stop, 0}, fast}, 1000);
+        row("bursts", {{10, 5, 20, next, 1}}, 200);
+        row("bursts and packets", {{10, 5, 20, next, 1}, slow}, 200 / 1.5);
+        row("interleaved", {{100, 100, 0, stop, 1}, fast}, 1100, true);
+        row("top speed", {slow, {0, 10, 0, next, 1}}, -1);
+        row("top speed interleaved", {slow, {0, 10, 0, next, 1}}, -1, true);
+        row("top speed past the stop",
+            {{100, 100, 0, stop, 1}, {0, 10, 0, next, 1}}, 100);
+        row("nothing enabled", {{100, 100, 0, next, 0}}, -1);
+        row("no packets", {{100, 0, 0, next, 1}}, -1);
+    }
+
+    void targetRate()
+    {
+        QFETCH(QList<QList<int>>, streams);
+        QFETCH(bool, interleaved);
+        QFETCH(double, expected);
+
+        OstProto::StreamConfigList list;
+        for (const QList<int> &s : streams) {
+            OstProto::Stream *stream = list.add_stream();
+            stream->mutable_core()->set_is_enabled(s.at(4));
+            auto *control = stream->mutable_control();
+            control->set_next(OstProto::StreamControl::NextWhat(s.at(3)));
+            if (s.at(2)) {
+                control->set_unit(OstProto::StreamControl::e_su_bursts);
+                control->set_bursts_per_sec(s.at(0));
+                control->set_num_bursts(s.at(1));
+                control->set_packets_per_burst(s.at(2));
+            } else {
+                control->set_packets_per_sec(s.at(0));
+                control->set_num_packets(s.at(1));
+            }
+        }
+        const auto pps = targetPps(list,
+                                   interleaved
+                                       ? OstProto::kInterleavedTransmit
+                                       : OstProto::kSequentialTransmit);
+        QCOMPARE(pps.value_or(-1), expected);
+    }
+
+    void receiveOnlyPort_data()
+    {
+        QTest::addColumn<QByteArray>("json");
+        QTest::addColumn<QString>("expected"); // "code field", "" if valid
+
+        for (const auto &row : receiveRows())
+            QTest::newRow(row.name) << row.json << QString(row.expected);
+    }
+
+    void receiveOnlyPort()
+    {
+        QFETCH(QByteArray, json);
+        QFETCH(QString, expected);
+
+        QList<ValidationIssue> issues;
+        const auto scenario = scenarioFromJson(json, &issues);
+        QCOMPARE(codes(issues), expected);
+        if (!expected.isEmpty())
+            return;
+        QVERIFY(scenario);
+        QVERIFY(!scenario->ports.at(0).receiveOnly());
+        QVERIFY(scenario->ports.at(1).receiveOnly());
+
+        // Written and read, the same
+        const QByteArray written = scenarioToJson(*scenario);
+        const auto back = scenarioFromJson(written, &issues);
+        QCOMPARE(codes(issues), QString());
+        QVERIFY(back);
+        QVERIFY(back->ports.at(1).receiveOnly());
+        QVERIFY(!back->ports.at(0).streamStats);
+        QCOMPARE(scenarioToJson(*back), written);
+        QCOMPARE(written.count("\"stream_stats\""), 1);
+        QCOMPARE(written.count("\"streams\""), 1);
+        QCOMPARE(written.count("\"transmit_mode\""), 1);
     }
 
     void durationToCount_data()

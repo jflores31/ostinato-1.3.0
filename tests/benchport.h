@@ -130,7 +130,11 @@ public:
         transmitting_ = false;
     }
     bool isTransmitOn() override { return transmitting_; }
-    double lastTransmitDuration() override { return 0; }
+    // What the engine would have measured, set by a test
+    double lastDuration = 0;
+    TxWindowStats windows;
+    double lastTransmitDuration() override { return lastDuration; }
+    TxWindowStats txWindows() override { return windows; }
 
     void startCapture() override {}
     void stopCapture() override {}

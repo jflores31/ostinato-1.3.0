@@ -20,18 +20,33 @@ ostinato-cli schedule <scenario.json> [--speed Mbps]
 | `agent` | port | required | `host[:port]` of the drone, as `--drone` (port 7878 by default) |
 | `port` | port | required | a text: the id if it is a number, otherwise the exact name |
 | `transmit_mode` | port | optional | `sequential` (default) or `interleaved` |
-| `streams` | port | required | 1 to 100000 entries |
+| `streams` | port | required | 1 to 100000 entries; with `stream_stats` `true` it may be missing or `[]` (see [Ports that receive](#ports-that-receive)) |
+| `stream_stats` | port | optional | `true`: turn **Stream Statistics** on in the port and report them |
 | `stream` | entry | required | the protobuf JSON of `OstProto::Stream`, with the field names of `common/protocol.proto`; `stream_id` is required |
 | `rate` | entry | optional | `{"value": number, "unit": unit}`; it replaces the rate of the stream |
 | `duration_sec` | entry | optional | seconds to send the stream for |
 
 - Protocols are written as protobuf does: `{"protocol_id": {"id": 100}, "[OstProto.mac]": {...}}`. Protobuf writes 64 bit integers as texts; an integer of 2^63 or more must be a text.
-- **`core.is_enabled` is false when missing** and a disabled stream is not sent: a port without any enabled stream is refused.
+- **`core.is_enabled` is false when missing** and a disabled stream is not sent: a port with streams and none enabled is refused.
 - The streams of a port are sent in the order of the document: `run` numbers `stream_id` and `ordinal` again on the port. `stream_id` must still be unique within the port.
 - A key the format does not have is an error, so that a document of a newer version is not run by halves. Of a key written twice in one object, the last one counts.
 - The token and the certificates never go in the document.
 - `localhost:7878` and `127.0.0.1:7878` are two agents, even if they are one drone: write each drone one way, or a port given under both is set up twice.
 - Size: 16 MiB at most.
+
+## Ports that receive
+
+```json
+{"agent": "127.0.0.1:7878", "port": "eth2", "stream_stats": true}
+```
+
+A port with `stream_stats` `true` and no streams only receives. At least one port of the document must send, and `transmit_mode` is refused on a port that does not.
+
+- `run` turns **Stream Statistics** on if it is off (it stays on) and **clears the stream statistics of the port** just before the first start: all of them, also what it counted as sent. It does not touch its streams, with or without `--replace-streams`, and neither starts nor stops it.
+- A port that is transmitting is refused (`port_busy`), before anything is changed. Nothing tells the CLI that somebody else is using the port only to receive: their stream statistics are cleared too.
+- Its result has `agent`, `port`, `role` `"receive"`, `rx_pkts` and `rx_bytes` (of the port, any traffic included) and `stream_stats`. The stream statistics are read until their received counts stop growing, 10 readings 1.2 s apart at most.
+- If drone cannot turn the statistics on, in this port or in one that sends, the run ends with exit code 4 and `error.code` `no_stream_stats` before any port is started.
+- A port that sends may also have `stream_stats` `true`. Its statistics start at its own start, so what reached it earlier from another port is not counted: to measure loss, use a port that only receives.
 
 ## Rate units
 
@@ -118,14 +133,27 @@ These are fields of the stream (`common/protocol.proto`). They need a drone that
 
 - `validate` without `--online` opens no connection. It cannot check what depends on a drone (the speed, the capabilities of the port), but it does refuse a length list out of its limits and a `kList` modifier without values. Its result has `agents`, the drones the document names, and `ports` and `streams`, the number of each.
 - `validate --online` connects to each agent, finds each port and checks its speed and capabilities. Nothing is changed.
-- `run --scenario` checks every port of every agent before it changes any: the port exists, is not transmitting, has no streams (or `--replace-streams`), and its speed and capabilities fit. Then it sets each port up and, when all are built, starts them in the order of the document. **The starts are not simultaneous:** they are one RPC call apart.
+- `run --scenario` checks every port of every agent before it changes any: the port exists, is not transmitting, has no streams (or `--replace-streams`), and its speed and capabilities fit; of a port that only receives, only that it exists and is not transmitting. Then it sets each port up and, when all are built, starts those that send in the order of the document. **The starts are not simultaneous:** they are one RPC call apart.
 - `--timeout` (300 s by default) is one for the whole run. When it passes, the ports still sending are stopped.
 - If something fails with ports already started, also the loss of an agent, the others are stopped. Ctrl+C ends the CLI, not the transmissions.
 - The streams stay on the ports when the run ends, and so does a transmit mode that the run changed.
 - `--token-file`, `--tls` and `--pin` are used for every agent: a scenario cannot yet span drones with different tokens or certificates.
 - **The token does not go where only the document says.** With a token (`--token-file` or `OSTINATO_DRONE_TOKEN`), each agent must be on this machine (`localhost`, `127.0.0.0/8`, `::1`), be named with `--allow-agent` (one per agent, port 7878 by default), or prove the certificate of `--tls --pin`. Otherwise the CLI connects to none and ends with exit code 2, `error.code` `agent_not_allowed` and the agents in `error.agents`. `validate` without `--online` lists the agents of a document without connecting. Without `--tls` the token travels in clear text to the agents you allow.
-- The result has `ports`, one object per port of the document with `agent`, `port`, `transmit_mode`, `streams`, `tx_pkts`, `tx_bytes`, `tx_attempts`, `tx_failures`, `tx_seconds` and `stream_stats`. An error about one port names it in `error.agent` and `error.port`.
-- `stream_stats` is empty unless the port keeps stream statistics: **Stream Statistics** in the port configuration of the GUI, off by default. The CLI cannot turn it on; once on, it stays on while drone runs.
+- The result has `ports`, one object per port of the document. One that sends has `agent`, `port`, `role` `"transmit"`, `transmit_mode`, `streams`, `tx_pkts`, `tx_bytes`, `tx_attempts`, `tx_failures`, `tx_seconds`, `rate` and `stream_stats`; one that only receives, what [Ports that receive](#ports-that-receive) says. `run --streams` gives `rate` too, without `role`. An error about one port names it in `error.agent` and `error.port`.
+- `tx_seconds` is the duration drone gives for the transmit; without it (1.3.0, or a port that did not stop), that of its stream statistics or the clock of the CLI.
+- `rate` compares what was asked with what drone sent (definitions in [ARCHITECTURE.md](ARCHITECTURE.md#achieved-rate)); it is `null` if drone does not give the duration:
+
+```json
+{"target_pps": 1000, "achieved_pps": 999.8, "deviation_percent": -0.02,
+ "achieved_bps": {"l1": 703859.2, "l2": 543891.2, "l3": 399920},
+ "windows": {"count": 9, "min_pps": 998.1, "max_pps": 1001.5}}
+```
+
+- `target_pps` is `null` with a stream at top speed. In sequential mode it is the packets of the streams by the time they should take, following `next`; with a stream that goes back to the start, that of one turn. In interleaved mode, the sum of the rates.
+- `deviation_percent` is `null` without `target_pps` or with fewer than 100 packets sent. A run stopped by `--timeout` may not have sent a whole turn, and then the deviation says nothing.
+- `achieved_bps.l3` is `null` unless every enabled stream starts with the same Ethernet II header, VLAN tags included.
+- `windows` is `null` for a transmit too short to have one (about 1 s).
+- `stream_stats` is empty unless the port keeps stream statistics: **Stream Statistics** in the port configuration of the GUI, off by default, or `stream_stats` `true` in the document; once on, it stays on while drone runs.
 - Each element of `stream_stats` has `sequence`: `null` for a stream without sequence numbers (or a drone that does not count them), or what the port received of them:
 
 ```json

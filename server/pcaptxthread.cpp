@@ -345,12 +345,13 @@ void PcapTxThread::run()
     const int kSyncTransmit = 1;
     int i;
     qint64 overHead = 0; // overHead should be negative or zero
-    TimeStamp startTime, endTime;
+    TimeStamp endTime;
 
     // Per transmit state
     txPktsAttempted_ = 0;
     txFailures_ = 0;
     failedStreamStats_.clear();
+    windows_.clear();
 
     qDebug("packetSequenceList_.size = %lld",
             qlonglong(packetSequenceList_.size()));
@@ -382,7 +383,7 @@ void PcapTxThread::run()
     nextTtagPkt_ = firstTtagPkt_ < 0 ? (std::numeric_limits<quint64>::max)()
                                      : quint64(firstTtagPkt_);
 
-    getTimeStamp(&startTime);
+    getTimeStamp(&startTime_);
     state_ = kRunning;
     i = 0;
     while (i < packetSequenceList_.size()) {
@@ -404,6 +405,8 @@ _restart:
                 if (sendQueueUsable_ && seq->usecDuration_ <= long(1e6)
                         && firstTtagPkt_ < 0 && sequence_.isEmpty()) {
                     getTimeStamp(&ovrStart);
+                    windows_.mark(udiffTimeStamp(&startTime_, &ovrStart),
+                                  txPktsAttempted_ - txFailures_);
                     // Returns the number of bytes of the send queue buffer
                     // actually sent; less than queue->len means an error
                     // (Npcap SDK docs npcap-api.html, example sendcap.c)
@@ -512,7 +515,7 @@ _restart:
 
 _exit:
     getTimeStamp(&endTime);
-    lastTxDuration_ = udiffTimeStamp(&startTime, &endTime)/1e6;
+    lastTxDuration_ = udiffTimeStamp(&startTime_, &endTime)/1e6;
 
 _exit2:
     if (txFailures_ > 0)
@@ -661,6 +664,8 @@ int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
 
             ts = hdr->ts;
             getTimeStamp(&ovrStart);
+            windows_.mark(udiffTimeStamp(&startTime_, &ovrStart),
+                          txPktsAttempted_ - txFailures_);
         }
 
         Q_ASSERT(pktLen > 0);
@@ -845,25 +850,12 @@ void PcapTxThread::udelay(unsigned long usec)
     while (curTicks.QuadPart < tgtTicks.QuadPart)
         QueryPerformanceCounter(&curTicks);
 #elif defined(Q_OS_LINUX)
-    struct timeval delay, target, now;
+    TimeStamp start, now;
 
-    //qDebug("usec delay = %ld", usec);
-
-    delay.tv_sec = 0;
-    delay.tv_usec = usec;
-
-    while (delay.tv_usec >= 1000000)
-    {
-        delay.tv_sec++;
-        delay.tv_usec -= 1000000;
-    }
-
-    gettimeofday(&now, NULL);
-    timeradd(&now, &delay, &target);
-
+    getTimeStamp(&start);
     do {
-        gettimeofday(&now, NULL);
-    } while (timercmp(&now, &target, <));
+        getTimeStamp(&now);
+    } while (udiffTimeStamp(&start, &now) < qint64(usec));
 #else
     QThread::usleep(usec);
 #endif

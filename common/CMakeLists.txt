@@ -84,6 +84,7 @@ add_library(ostproto STATIC
     sign.h
     userscript.h
     enginecapabilities.h
+    ratelayers.h
     scenario.h
     abstractprotocol.cpp
     crc32c.cpp

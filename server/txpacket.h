@@ -29,6 +29,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QHash>
 #include <QList>
+#include <QMutex>
 #include <QRandomGenerator>
 #include <QtEndian>
 #include <QtGlobal>
@@ -36,6 +37,58 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <algorithm>
 #include <cstring>
 #include <optional>
+
+struct TxWindowStats
+{
+    quint32 count = 0;
+    double minPps = 0, maxPps = 0;
+};
+
+// The rate of a transmit in windows of 1 s or a little more. Each one begins
+// and ends just before a send: a send queue is counted whole, when it ends, so
+// a window that closed at any other time would be off by up to a queue
+class TxWindows
+{
+public:
+    void clear()
+    {
+        QMutexLocker lock(&mutex_);
+        stats_ = {};
+        startUsec_ = -1;
+    }
+
+    // Just before a send, by the thread that sends: usec since the transmit
+    // began, and the packets sent before it. The first call opens the first
+    // window
+    void mark(qint64 usec, quint64 sent)
+    {
+        if (startUsec_ >= 0) {
+            const qint64 span = usec - startUsec_;
+            if (span < 1000000)
+                return;
+            const double pps = double(sent - startSent_) * 1e6 / double(span);
+            QMutexLocker lock(&mutex_);
+            stats_.minPps = stats_.count ? qMin(stats_.minPps, pps) : pps;
+            stats_.maxPps = qMax(stats_.maxPps, pps);
+            stats_.count++;
+        }
+        startUsec_ = usec;
+        startSent_ = sent;
+    }
+
+    // From any thread
+    TxWindowStats stats() const
+    {
+        QMutexLocker lock(&mutex_);
+        return stats_;
+    }
+
+private:
+    mutable QMutex mutex_;
+    TxWindowStats stats_;
+    qint64 startUsec_ = -1; // of the open window, as startSent_
+    quint64 startSent_ = 0;
+};
 
 // The T-Tag is the TTag TLV of the Sign protocol trailer; its place is counted
 // from the end of the packet (see common/sign.h):

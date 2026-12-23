@@ -56,6 +56,7 @@ public:
     void stop();
     bool isRunning();
     double lastTxDuration();
+    TxWindowStats txWindows() const { return txThread_.txWindows(); }
 private slots:
     void updateTxThreadStreamStats();
 private:

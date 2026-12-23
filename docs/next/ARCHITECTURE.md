@@ -141,6 +141,20 @@ Limits:
 - The signature has no authentication: anyone on the network can send back a copy of a marked packet and give a false sample.
 - ICMP does not pass the receive filter of drone, so ICMP streams are not measured.
 
+## Achieved rate
+
+`getStats` gives the duration of the last transmit of a port (`tx_duration`, only once it has stopped) and its rate by windows (`tx_windows`, `tx_window_pps_min`, `tx_window_pps_max`); `clearStats` keeps them. `ostinato-cli` compares them with the rate asked, in `rate` (OST-406c, [SCENARIO_FORMAT.md](SCENARIO_FORMAT.md)).
+
+- **Achieved packets per second** are `(tx_attempts − tx_failures) / tx_duration` of the transmit: what the send call took, not what left on the wire.
+- **Windows** (`TxWindows`, `server/txpacket.h`) are measured by the TX thread, each 1 s or a little more. One ends only just before a send, with the time of that send: on Windows a batch lasts up to 1 s and is counted whole when it ends, so a window cut anywhere else would take in or leave out a whole batch. The window left open at the end does not count. On Linux the clock is `CLOCK_MONOTONIC`: a step of the system clock does not change the duration or the gaps.
+- **Layers** (`common/ratelayers.h`): drone counts bytes without the FCS. L2 adds 4 per packet, the FCS; L1 adds another 20, the preamble, the start of frame delimiter and the inter-frame gap; L3 takes away the Ethernet II header with its VLAN tags, and is given only if every enabled stream has the same one.
+
+Limits:
+
+- On Linux `tx_pkts` and `tx_bytes`, and with them the rates in bits, are the counters of the interface: they include any other traffic that leaves through it.
+- Bursts over 1 s apart, or streams at different rates, pull the minimum and the maximum apart even when drone keeps to the schedule.
+- The interleaved schedule does not give every stream the rate asked (see [SCENARIO_FORMAT.md](SCENARIO_FORMAT.md#schedule)): the deviation shows it, nothing corrects it.
+
 ## Invariants of the GUI (from CLAUDE.md)
 
 - `statsDock` is created at `client/mainwindow.cpp:129-135` and found again by `client/portstatswindow.cpp:349-358` (`findChild` and `tabifyDockWidget`). **[observed]**

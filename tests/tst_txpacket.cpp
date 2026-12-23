@@ -290,6 +290,8 @@ private slots:
     void udpChecksumDisabledStays();
     void udpChecksumZeroIsSentAsFfff();
     void tcpChecksumZeroIsCorrected();
+    void txWindows_data();
+    void txWindows();
 };
 
 void TestTxPacket::ttagWrittenDuringSendAndRestored_data()
@@ -978,6 +980,71 @@ void TestTxPacket::tcpChecksumZeroIsCorrected()
 
     QVERIFY(s.stamped);
     QCOMPARE(f.sum(s.packet), quint16(0xFFFF));
+}
+
+void TestTxPacket::txWindows_data()
+{
+    // 'sends' sends of 'batch' packets, one every 'periodUsec'; from the send
+    // 'stallAt' on they come 3 s late
+    QTest::addColumn<quint64>("batch");
+    QTest::addColumn<double>("periodUsec");
+    QTest::addColumn<int>("sends");
+    QTest::addColumn<int>("stallAt");
+    QTest::addColumn<quint32>("count");
+    QTest::addColumn<double>("minPps");
+    QTest::addColumn<double>("maxPps");
+
+    QTest::newRow("1000 pps") << quint64(1) << 1000.0 << 3001 << -1
+                              << quint32(3) << 1000.0 << 1000.0;
+    // Queues of the Windows path: counted whole, but only once they are sent
+    QTest::newRow("1000 pps, queues of 950")
+        << quint64(950) << 950000.0 << 9 << -1 << quint32(4)
+        << 1000.0 << 1000.0;
+    QTest::newRow("1000 pps, queues of 600")
+        << quint64(600) << 600000.0 << 7 << -1 << quint32(3)
+        << 1000.0 << 1000.0;
+    QTest::newRow("1.5 pps") << quint64(1) << 1e6/1.5 << 7 << -1
+                             << quint32(3) << 1.5 << 1.5;
+    QTest::newRow("0.4 pps") << quint64(1) << 2500000.0 << 5 << -1
+                             << quint32(4) << 0.4 << 0.4;
+    // The window from 1 s on ends with the send 1500, at 4.5 s: 500 packets
+    QTest::newRow("stall of 3 s") << quint64(1) << 1000.0 << 2501 << 1500
+                                  << quint32(3) << 500/3.5 << 1000.0;
+    QTest::newRow("under 1 s") << quint64(1) << 1000.0 << 1000 << -1
+                               << quint32(0) << 0.0 << 0.0;
+}
+
+void TestTxPacket::txWindows()
+{
+    QFETCH(quint64, batch);
+    QFETCH(double, periodUsec);
+    QFETCH(int, sends);
+    QFETCH(int, stallAt);
+    QFETCH(quint32, count);
+    QFETCH(double, minPps);
+    QFETCH(double, maxPps);
+
+    TxWindows windows;
+    for (int i = 0; i < sends; i++) {
+        const qint64 stall = stallAt >= 0 && i >= stallAt ? 3000000 : 0;
+        windows.mark(qRound64(i * periodUsec) + stall, quint64(i) * batch);
+    }
+
+    const TxWindowStats stats = windows.stats();
+    QCOMPARE(stats.count, count);
+    QVERIFY2(qAbs(stats.minPps - minPps) <= 1e-6 * minPps,
+             qPrintable(QString::number(stats.minPps, 'g', 12)));
+    QVERIFY2(qAbs(stats.maxPps - maxPps) <= 1e-6 * maxPps,
+             qPrintable(QString::number(stats.maxPps, 'g', 12)));
+
+    // A new transmit: nothing of the one before, not even the open window
+    windows.clear();
+    QCOMPARE(windows.stats().count, quint32(0));
+    windows.mark(0, 0);
+    windows.mark(1000000, 5);
+    QCOMPARE(windows.stats().count, quint32(1));
+    QCOMPARE(windows.stats().minPps, 5.0);
+    QCOMPARE(windows.stats().maxPps, 5.0);
 }
 
 QTEST_GUILESS_MAIN(TestTxPacket)

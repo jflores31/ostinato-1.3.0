@@ -24,6 +24,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "ostprotolib.h"
 #include "packet.h"
 #include "pcapfileformat.h"
+#include "ratelayers.h"
 #include "rpcframe.h"
 #include "rpctoken.h"
 #include "scenario.h"
@@ -422,6 +423,8 @@ struct Target
     OstProto::PortStats before, stats;
     double seconds = 0;
     bool started = false;
+    bool streamStats = false;   // of the scenario: turned on and reported
+    bool receive = false;       // and nothing else: it is not started
 };
 
 // The port a failure of a scenario is about; --streams has only one
@@ -476,6 +479,8 @@ CliExit checkIdle(Target &t, bool replaceStreams, QJsonObject &doc)
     if (t.before.state().is_transmit_on())
         return fail(doc, CliExit::Refused, "port_busy",
                     "the port is transmitting");
+    if (t.receive) // its streams stay
+        return CliExit::Ok;
     QString error;
     if (!t.client->call(&OstProto::OstService::Stub::getStreamIdList,
                         t.port.port_id(), &t.old, &error))
@@ -492,15 +497,32 @@ CliExit setUp(Target &t, QJsonObject &doc)
     using Stub = OstProto::OstService::Stub;
     DroneClient &client = *t.client;
     CliExit exit = CliExit::Ok;
-    if (t.mode != t.port.transmit_mode()) {
+    const bool newMode = t.mode != t.port.transmit_mode();
+    const bool turnOn = t.streamStats && !t.port.is_tracking_stream_stats();
+    if (newMode || turnOn) {
         OstProto::PortConfigList config;
         OstProto::Port *port = config.add_port();
         *port->mutable_port_id() = t.port.port_id();
-        port->set_transmit_mode(t.mode);
+        if (newMode)
+            port->set_transmit_mode(t.mode);
+        if (turnOn)
+            port->set_is_tracking_stream_stats(true);
         exit = ackCall(client, &Stub::modifyPort, config, doc);
         if (exit != CliExit::Ok)
             return exit;
     }
+    if (turnOn) { // drone answers the same if they did not start
+        OstProto::PortConfigList now;
+        QString error;
+        if (!client.call(&Stub::getPortConfig, portIdList(t), &now, &error))
+            return droneFailure(client, doc, error);
+        if (now.port_size() != 1 || !now.port(0).is_tracking_stream_stats())
+            return fail(doc, CliExit::Refused, "no_stream_stats",
+                        "drone could not turn on the stream statistics of "
+                        "the port");
+    }
+    if (t.receive)
+        return exit;
 
     OstProto::StreamIdList added;
     *added.mutable_port_id() = t.port.port_id();
@@ -535,7 +557,9 @@ CliExit setUp(Target &t, QJsonObject &doc)
 CliExit settlePortStats(QList<Target> &targets,
                         OstProto::PortStats Target::*reading, QJsonObject &doc)
 {
-    QList<bool> settled(targets.size(), false);
+    QList<bool> settled; // a port that only receives has nothing to wait for
+    for (const Target &t : targets)
+        settled << t.receive;
     for (int i = 0; i < kSettleTries && settled.contains(false); i++) {
         waitMs(kSettleMs);
         for (qsizetype j = 0; j < targets.size(); j++) {
@@ -607,16 +631,94 @@ QJsonValue latencyStats(const OstProto::StreamStats &s)
         {"timestamp_source", QString::fromStdString(s.timestamp_source())}};
 }
 
-// What a port that has stopped sent
-CliExit portResult(Target &t, QJsonObject *result, QJsonObject &doc)
+OstProto::StreamGuidList allStreams(const Target &t)
 {
     OstProto::StreamGuidList guids; // no guid: all those of the port
     *guids.mutable_port_id_list() = portIdList(t);
+    return guids;
+}
+
+// The stream stats of the port; of one that reports them, once what it has
+// received of its streams stops growing (not the counters of the port: any
+// traffic changes them)
+CliExit readStreamStats(Target &t, OstProto::StreamStatsList *stats,
+                        QJsonObject &doc)
+{
+    std::optional<std::pair<quint64, quint64>> last;
+    for (int i = 0; i < kSettleTries; i++) {
+        if (i)
+            waitMs(kSettleMs);
+        QString error;
+        if (!t.client->call(&OstProto::OstService::Stub::getStreamStats,
+                            allStreams(t), stats, &error))
+            return droneFailure(*t.client, doc, error);
+        if (!t.streamStats)
+            break;
+        std::pair<quint64, quint64> received{0, 0};
+        for (const OstProto::StreamStats &s : stats->stream_stats()) {
+            received.first += s.rx_pkts();
+            received.second += s.rx_bytes();
+        }
+        if (last == received)
+            break;
+        last = received;
+    }
+    return CliExit::Ok;
+}
+
+// What was asked of the port and what it did; null without the duration of
+// drone (1.3.0, or a port that did not stop)
+QJsonValue rateReport(const Target &t)
+{
+    const OstProto::PortStats &stats = t.stats;
+    const OstProto::PortStats &before = t.before;
+    const double seconds = stats.tx_duration();
+    if (!(seconds > 0))
+        return QJsonValue::Null;
+
+    const quint64 sent = (stats.tx_attempts() - before.tx_attempts())
+        - (stats.tx_failures() - before.tx_failures());
+    const double achieved = double(sent) / seconds;
+    const std::optional<double> target = targetPps(t.streams, t.mode);
+    QJsonValue deviation(QJsonValue::Null);
+    if (target && sent >= 100) // under that, one packet is over 1 %
+        deviation = 100 * (achieved - *target) / *target;
+
+    const RateLayers layers = rateLayers(stats.tx_pkts() - before.tx_pkts(),
+                                         stats.tx_bytes() - before.tx_bytes(),
+                                         l2HeaderBytes(t.streams));
+    const auto bps = [seconds](quint64 bytes) {
+        return 8 * double(bytes) / seconds;
+    };
+
+    QJsonValue windows(QJsonValue::Null);
+    if (stats.tx_windows())
+        windows = QJsonObject{
+            {"count", qint64(stats.tx_windows())},
+            {"min_pps", stats.tx_window_pps_min()},
+            {"max_pps", stats.tx_window_pps_max()}};
+
+    return QJsonObject{
+        {"target_pps", target ? QJsonValue(*target) : QJsonValue::Null},
+        {"achieved_pps", achieved},
+        {"deviation_percent", deviation},
+        {"achieved_bps", QJsonObject{
+            {"l1", bps(layers.l1)},
+            {"l2", bps(layers.l2)},
+            {"l3", layers.l3 ? QJsonValue(bps(*layers.l3))
+                             : QJsonValue::Null}}},
+        {"windows", windows}};
+}
+
+// What a port that has stopped sent, or what one that only receives got
+CliExit portResult(Target &t, QJsonObject *result, QJsonObject &doc)
+{
     OstProto::StreamStatsList streamStats;
-    QString error;
-    if (!t.client->call(&OstProto::OstService::Stub::getStreamStats, guids,
-                        &streamStats, &error))
-        return named(t, droneFailure(*t.client, doc, error), doc);
+    CliExit exit = readStreamStats(t, &streamStats, doc);
+    if (exit == CliExit::Ok && t.receive)
+        exit = readPortStats(*t.client, t.port.port_id().id(), &t.stats, doc);
+    if (exit != CliExit::Ok)
+        return named(t, exit, doc);
 
     QJsonArray perStream;
     double measured = 0; // by drone, when it keeps stream stats
@@ -643,6 +745,14 @@ CliExit portResult(Target &t, QJsonObject *result, QJsonObject &doc)
     r["port"] = QJsonObject{
         {"id", qint64(t.port.port_id().id())},
         {"name", QString::fromStdString(t.port.name())}};
+    r["stream_stats"] = perStream;
+    if (!t.agent.isEmpty())
+        r["role"] = t.receive ? "receive" : "transmit";
+    if (t.receive) {
+        r["rx_pkts"] = qint64(stats.rx_pkts() - before.rx_pkts());
+        r["rx_bytes"] = qint64(stats.rx_bytes() - before.rx_bytes());
+        return CliExit::Ok;
+    }
     OstProto::Port sent = t.port;
     sent.set_transmit_mode(t.mode);
     r["transmit_mode"] = transmitMode(sent);
@@ -656,8 +766,9 @@ CliExit portResult(Target &t, QJsonObject *result, QJsonObject &doc)
     r["tx_failures"] = stats.has_tx_failures()
         ? QJsonValue(qint64(stats.tx_failures() - before.tx_failures()))
         : QJsonValue(QJsonValue::Null);
-    r["tx_seconds"] = measured > 0 ? measured : t.seconds;
-    r["stream_stats"] = perStream;
+    r["tx_seconds"] = stats.tx_duration() > 0 ? stats.tx_duration()
+        : measured > 0 ? measured : t.seconds;
+    r["rate"] = rateReport(t);
     return CliExit::Ok;
 }
 
@@ -671,7 +782,20 @@ CliExit transmit(QList<Target> &targets, int timeoutSeconds,
     CliExit exit = settlePortStats(targets, &Target::before, doc);
     if (exit != CliExit::Ok)
         return exit;
+    // What only receives counts from here
     for (Target &t : targets) {
+        if (!t.receive)
+            continue;
+        exit = readPortStats(*t.client, t.port.port_id().id(), &t.before, doc);
+        if (exit == CliExit::Ok)
+            exit = ackCall(*t.client, &Stub::clearStreamStats, allStreams(t),
+                           doc);
+        if (exit != CliExit::Ok)
+            return named(t, exit, doc);
+    }
+    for (Target &t : targets) {
+        if (t.receive)
+            continue;
         t.started = true; // a refusal may come with the port already sending
         exit = ackCall(*t.client, &Stub::startTransmit, portIdList(t), doc);
         if (exit != CliExit::Ok)
@@ -878,6 +1002,9 @@ CliExit checkFit(Target &t, const ScenarioPort &wanted, qsizetype index,
     if (exit != CliExit::Ok)
         return exit;
 
+    if (t.receive) // nothing to send, and it keeps its mode
+        return CliExit::Ok;
+
     const QString at = QStringLiteral("ports[%1].").arg(index);
     QList<ValidationIssue> found;
     t.mode = wanted.mode;
@@ -970,6 +1097,8 @@ CliExit checkScenario(const QCommandLineParser &parser,
                 return named(t, exit, doc);
         }
         t.wanted = wanted.port;
+        t.streamStats = wanted.streamStats;
+        t.receive = wanted.receiveOnly();
         exit = findPort(t, doc);
         if (exit == CliExit::Ok && forRun)
             exit = checkIdle(t, parser.isSet("replace-streams"), doc);

@@ -28,6 +28,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QRegularExpression>
 #include <QSet>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -192,7 +193,8 @@ ScenarioPort readPort(const QJsonObject &object, const QString &at,
                       QList<ValidationIssue> *issues)
 {
     ScenarioPort port;
-    checkKeys(object, at, {"agent", "port", "transmit_mode", "streams"},
+    checkKeys(object, at,
+              {"agent", "port", "transmit_mode", "streams", "stream_stats"},
               issues);
     const QJsonValue agent = member(object, at, "agent", QJsonValue::String,
                                     true, issues);
@@ -214,8 +216,19 @@ ScenarioPort readPort(const QJsonObject &object, const QString &at,
         add(issues, "invalid_value", at + "transmit_mode",
             "not a transmit mode", "use sequential or interleaved");
 
-    const QJsonArray streams =
-        list(object, at, "streams", kMaxScenarioStreams, issues);
+    port.streamStats = member(object, at, "stream_stats", QJsonValue::Bool,
+                              false, issues).toBool();
+    // A port that only receives has no streams, or an empty list of them
+    const QJsonValue given = object.value("streams");
+    const bool receives = port.streamStats
+        && (given.isUndefined()
+            || (given.isArray() && given.toArray().isEmpty()));
+    if (receives && object.contains("transmit_mode"))
+        add(issues, "invalid_value", at + "transmit_mode",
+            "the port sends nothing", "remove it");
+    const QJsonArray streams = receives
+        ? QJsonArray()
+        : list(object, at, "streams", kMaxScenarioStreams, issues);
     for (qsizetype i = 0; i < streams.size(); i++) {
         const QString in = at + QStringLiteral("streams[%1]").arg(i);
         if (streams.at(i).isObject())
@@ -380,6 +393,40 @@ double averageFrameLen(const OstProto::StreamCore &core)
     }
 }
 
+// As AbstractPort::updatePacketListSequential() and ...Interleaved()
+std::optional<double> targetPps(const OstProto::StreamConfigList &streams,
+                                OstProto::TransmitMode mode)
+{
+    const bool interleaved = mode == OstProto::kInterleavedTransmit;
+    double sum = 0, packets = 0, seconds = 0;
+    for (const OstProto::Stream &stream : streams.stream()) {
+        if (!stream.core().is_enabled())
+            continue;
+        const OstProto::StreamControl &control = stream.control();
+        const bool bursts =
+            control.unit() == OstProto::StreamControl::e_su_bursts;
+        const double perBurst = bursts ? control.packets_per_burst() : 1;
+        const double pps = perBurst * (bursts ? control.bursts_per_sec()
+                                              : control.packets_per_sec());
+        if (!(pps > 0)) // top speed
+            return std::nullopt;
+        sum += pps;
+        if (interleaved)
+            continue;
+        const double count = perBurst * (bursts ? control.num_bursts()
+                                                : control.num_packets());
+        packets += count;
+        seconds += count / pps;
+        // A stop, or back to the first one: the rate of one turn
+        if (control.next() != OstProto::StreamControl::e_nw_goto_next)
+            break;
+    }
+    if (interleaved)
+        return sum > 0 ? std::optional<double>(sum) : std::nullopt;
+    return seconds > 0 ? std::optional<double>(packets / seconds)
+                       : std::nullopt;
+}
+
 bool parseAgentAddress(const QString &text, QString *host, quint16 *port)
 {
     static const QRegularExpression pattern(QRegularExpression::anchoredPattern(
@@ -501,11 +548,14 @@ QByteArray scenarioToJson(const Scenario &scenario)
                 object["duration_sec"] = *entry.durationSec;
             streams.append(object);
         }
-        ports.append(QJsonObject{
-            {"agent", port.agent},
-            {"port", port.port},
-            {"transmit_mode", QLatin1String(kModes[port.mode])},
-            {"streams", streams}});
+        QJsonObject object{{"agent", port.agent}, {"port", port.port}};
+        if (port.streamStats)
+            object["stream_stats"] = true;
+        if (!port.receiveOnly()) {
+            object["transmit_mode"] = QLatin1String(kModes[port.mode]);
+            object["streams"] = streams;
+        }
+        ports.append(object);
     }
     QJsonObject root{{"format", QLatin1String(kFormat)},
                      {"version", scenario.version},
@@ -561,11 +611,15 @@ QList<ValidationIssue> validateScenario(const Scenario &scenario)
                         issue.reason, issue.recommendation);
         }
         // is_enabled is false when missing: nobody must think it was sent
-        if (!enabled)
+        if (!enabled && !port.receiveOnly())
             add(&issues, "invalid_value", at + "streams",
                 "no stream of the port is enabled",
                 "set core.is_enabled to true");
     }
+    if (std::all_of(scenario.ports.cbegin(), scenario.ports.cend(),
+                    [](const ScenarioPort &p) { return p.receiveOnly(); }))
+        add(&issues, "invalid_value", "ports", "no port of the scenario sends",
+            "give a port streams");
     return issues;
 }
 

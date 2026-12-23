@@ -243,6 +243,25 @@ QJsonObject interleavedPort(const QString &agent, const QString &port,
             {"transmit_mode", "interleaved"}, {"streams", entries}};
 }
 
+// A port with one Ethernet II stream at 'pps'
+QJsonObject ethernetPort(const QString &agent, const QString &port, double pps)
+{
+    QJsonObject entry = scenarioEntry(9, pps);
+    QJsonObject stream = entry.value("stream").toObject();
+    QJsonArray protocols = stream.value("protocol").toArray();
+    protocols.append(QJsonObject{{"protocol_id", QJsonObject{{"id", 200}}},
+                                 {"[OstProto.eth2]", QJsonObject()}});
+    stream["protocol"] = protocols;
+    entry["stream"] = stream;
+    return {{"agent", agent}, {"port", port},
+            {"streams", QJsonArray{entry}}};
+}
+
+QJsonObject receivePort(const QString &agent, const QString &port)
+{
+    return {{"agent", agent}, {"port", port}, {"stream_stats", true}};
+}
+
 bool writeScenario(const QString &path, const QJsonArray &ports,
                    const QJsonValue &seed = QJsonValue::Undefined)
 {
@@ -1294,6 +1313,199 @@ private slots:
         QCOMPARE(run.doc.value("error").toObject().value("agent").toString(),
                  lost.address());
         QCOMPARE(other.changes.last(), "stopTransmit");
+    }
+
+    void rateIsReported_data()
+    {
+        QTest::addColumn<bool>("streams"); // --streams, not a scenario
+        QTest::addColumn<int>("failures"); // of 103 attempts
+        QTest::addColumn<double>("duration"); // 0: a 1.3.0 drone
+        QTest::newRow("100 packets") << false << 3 << 0.1;
+        QTest::newRow("99 packets") << false << 4 << 0.1;
+        QTest::newRow("1.3.0 drone") << false << 3 << 0.0;
+        QTest::newRow("--streams") << true << 3 << 0.1;
+    }
+
+    void rateIsReported()
+    {
+        QFETCH(bool, streams);
+        QFETCH(int, failures);
+        QFETCH(double, duration);
+        QTemporaryDir dir;
+        FakeDrone drone;
+        drone.failuresPerStart = failures;
+        if (duration > 0) {
+            drone.rateStats.set_tx_duration(duration);
+            if (!streams) {
+                drone.rateStats.set_tx_windows(3);
+                drone.rateStats.set_tx_window_pps_min(998);
+                drone.rateStats.set_tx_window_pps_max(1002);
+            }
+        }
+        QVERIFY(drone.start());
+
+        QStringList args;
+        if (streams) { // port 2 is interleaved
+            const QString ostm = dir.filePath("in.ostm");
+            QVERIFY(writeStreams(ostm));
+            args = {"run", "--drone", drone.address(), "--port", "2",
+                    "--streams", ostm};
+        } else {
+            const QString file = dir.filePath("s.json");
+            QVERIFY(writeScenario(file,
+                                  {ethernetPort(drone.address(), "1", 800)}));
+            args = {"run", "--scenario", file};
+        }
+        const Run run = runCli(args);
+        CLI_COMPARE(run, "0 ok");
+        const QJsonObject port = streams
+            ? run.doc : run.doc.value("ports").toArray().at(0).toObject();
+        QCOMPARE(port.value("role").toString(),
+                 streams ? "" : "transmit");
+        QCOMPARE(port.value("tx_seconds").toDouble(),
+                 duration > 0 ? duration : 0.5);
+        QVERIFY(port.contains("rate"));
+        if (duration == 0) {
+            QVERIFY2(port.value("rate").isNull(), run.dump().constData());
+            return;
+        }
+        const QJsonObject rate = port.value("rate").toObject();
+        const int sent = 103 - failures;
+        QCOMPARE(rate.value("achieved_pps").toDouble(), sent / duration);
+        if (streams) {
+            QVERIFY2(rate.value("windows").isNull(), run.dump().constData());
+            return;
+        }
+        QCOMPARE(rate.value("target_pps").toDouble(), 800.0);
+        QVERIFY(rate.contains("deviation_percent"));
+        if (sent >= 100)
+            QCOMPARE(rate.value("deviation_percent").toDouble(), 25.0);
+        else
+            QVERIFY2(rate.value("deviation_percent").isNull(),
+                     run.dump().constData());
+        // 100 packets of 64 bytes and 14 of header, without the FCS
+        const QJsonObject bps{
+            {"l1", 704000}, {"l2", 544000}, {"l3", 400000}};
+        QCOMPARE(rate.value("achieved_bps").toObject(), bps);
+        const QJsonObject windows{
+            {"count", 3}, {"min_pps", 998}, {"max_pps", 1002}};
+        QCOMPARE(rate.value("windows").toObject(), windows);
+    }
+
+    // It is set up and cleared, never started, and keeps its streams
+    void receiveOnlyPortIsRead()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone drone;
+        drone.streamIds = {7};
+        QVERIFY(drone.start());
+        QVERIFY(writeScenario(file, {
+            receivePort(drone.address(), "2"),
+            ethernetPort(drone.address(), "1", 800)}));
+
+        const Run run = runCli({"run", "--scenario", file,
+                                "--replace-streams"});
+        CLI_COMPARE(run, "0 ok");
+        QCOMPARE(drone.changes,
+                 QStringList({"modifyPort", "deleteStream", "addStream",
+                              "modifyStream", "resolveDeviceNeighbors",
+                              "build", "clearStreamStats", "startTransmit"}));
+        QCOMPARE(drone.tracking, (QMap<quint32, bool>{{2, true}}));
+        QVERIFY(drone.modes.isEmpty()); // port 2 keeps its interleaved mode
+        QCOMPARE(drone.deletedIds, QList<quint32>({7})); // of port 1 only
+        QCOMPARE(drone.clearedPorts, QList<quint32>({2}));
+        QCOMPARE(drone.clearedGuids, 0);
+        QCOMPARE(drone.startedPorts, QList<int>({1}));
+        QCOMPARE(drone.streamStatsReads.value(1), 1);
+        QCOMPARE(drone.streamStatsReads.value(2), 2);
+
+        const QJsonArray ports = run.doc.value("ports").toArray();
+        QCOMPARE(ports.size(), 2);
+        const QJsonObject receiver = ports.at(0).toObject();
+        QCOMPARE(receiver.keys(),
+                 QStringList({"agent", "port", "role", "rx_bytes", "rx_pkts",
+                              "stream_stats"}));
+        QCOMPARE(receiver.value("role").toString(), "receive");
+        QCOMPARE(receiver.value("rx_pkts").toInt(), 100);
+        QCOMPARE(receiver.value("rx_bytes").toInt(), 6400);
+        QCOMPARE(receiver.value("stream_stats").toArray().size(), 1);
+        QCOMPARE(ports.at(1).toObject().value("role").toString(), "transmit");
+    }
+
+    // Somebody else's traffic does not keep it reading
+    void receivePortStopsReading()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone drone;
+        drone.rxGrows = true;
+        drone.trackingPorts = {2};
+        QVERIFY(drone.start());
+        QVERIFY(writeScenario(file, {
+            ethernetPort(drone.address(), "1", 800),
+            receivePort(drone.address(), "2")}));
+
+        CLI_COMPARE(runCli({"run", "--scenario", file}), "0 ok");
+        QVERIFY(drone.tracking.isEmpty()); // already on
+        QCOMPARE(drone.streamStatsReads.value(2), 10);
+    }
+
+    // drone answers that it turned them on even if it could not
+    void streamStatsThatDoNotStart()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone drone;
+        drone.trackingFails = true;
+        QVERIFY(drone.start());
+        QVERIFY(writeScenario(file, {
+            ethernetPort(drone.address(), "1", 800),
+            receivePort(drone.address(), "2")}));
+
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, "4 no_stream_stats");
+        QCOMPARE(run.doc.value("error").toObject().value("port").toString(),
+                 "2");
+        QVERIFY(drone.startedPorts.isEmpty());
+    }
+
+    void receivePortUntouchedOnError_data()
+    {
+        QTest::addColumn<bool>("busy");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("it is transmitting") << true << "4 port_busy";
+        QTest::newRow("a stream does not fit")
+            << false << "2 invalid_scenario";
+    }
+
+    void receivePortUntouchedOnError()
+    {
+        QFETCH(bool, busy);
+        QFETCH(QString, expected);
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone drone;
+        if (busy)
+            drone.busyPorts = {2};
+        else
+            drone.noSpeed = true;
+        QVERIFY(drone.start());
+        QVERIFY(writeScenario(file, {
+            receivePort(drone.address(), "2"),
+            busy ? ethernetPort(drone.address(), "1", 800)
+                 : scenarioPort(drone.address(), "1",
+                                rate(10, "line_percent"))}));
+
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, expected.toLatin1());
+        if (busy)
+            QCOMPARE(run.doc.value("error").toObject().value("port")
+                         .toString(), "2");
+        else
+            QCOMPARE(issuesOf(run), QStringList(
+                         "out_of_range ports[1].streams[0].rate.value"));
+        QVERIFY(drone.changes.isEmpty());
     }
 
     void runNeedsOneSource()

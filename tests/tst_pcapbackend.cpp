@@ -40,6 +40,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QTest>
 #include <QThread>
 
+#include <chrono>
 #include <memory>
 
 extern ProtocolManager *OstProtocolManager;
@@ -543,6 +544,43 @@ private slots:
             }, first, int(sizeof(packet)), false, 0, &tx.sequence_);
             QCOMPARE(guid, 7u);
             QCOMPARE(seq, quint32(0));
+        }
+        pcap_close(dead);
+    }
+
+    void udelayWaits()
+    {
+        for (const unsigned long usec : {1UL, 2000UL}) {
+            const auto start = std::chrono::steady_clock::now();
+            PcapTxThread::udelay(usec);
+            QVERIFY(std::chrono::steady_clock::now() - start
+                    >= std::chrono::microseconds(usec));
+        }
+    }
+
+    void windowsOfTheLastRun()
+    {
+        pcap_t *dead = pcap_open_dead(DLT_EN10MB, 65535);
+        QVERIFY(dead);
+        AbstractPort::PortStats stats{};
+        {
+            PcapTransmitter tx("ost-no-such-device", &stats);
+            tx.setHandle(dead);
+            fillList(tx, true);
+            tx.start();
+            QTest::qWait(1200);
+            tx.stop();
+            const TxWindowStats windows = tx.txWindows();
+            QVERIFY(windows.count >= 1);
+            // Every send fails on this handle
+            QCOMPARE(windows.minPps, 0.0);
+            QCOMPARE(windows.maxPps, 0.0);
+
+            tx.clearPacketList();
+            fillList(tx, false);
+            tx.start();
+            QTRY_VERIFY(!tx.isRunning());
+            QCOMPARE(tx.txWindows().count, quint32(0));
         }
         pcap_close(dead);
     }

@@ -26,45 +26,27 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QtGlobal>
 
 #if defined(Q_OS_LINUX)
-#include <sys/time.h>
-#ifdef USE_NSEC_TIMESTAMP
+#include <sys/time.h> // struct timeval
+#include <time.h>
 typedef struct timespec TimeStamp;
 static void inline getTimeStamp(TimeStamp *stamp)
 {
+    // Not the clock of the system, which NTP (or WSL) steps: a step would
+    // stretch or cut a delay of the transmit
     clock_gettime(CLOCK_MONOTONIC, stamp);
-}
-
-// Returns time diff in nsecs between end and start
-static long inline ndiffTimeStamp(const TimeStamp *start, const TimeStamp *end)
-{
-    struct timespec diff;
-    timespecsub(end, start, &diff);
-
-    long nsecs = diff.tv_nsec;
-    if (diff.tv_sec)
-        nsecs += diff.tv_sec*1e9;
-
-    return nsecs;
-}
-#else
-typedef struct timeval TimeStamp;
-static void inline getTimeStamp(TimeStamp *stamp)
-{
-    gettimeofday(stamp, NULL);
 }
 
 // Returns time diff in usecs between end and start; 0 if end is before start
 static qint64 inline udiffTimeStamp(const TimeStamp *start, const TimeStamp *end)
 {
-    struct timeval diff;
+    struct timespec diff;
 
-    timersub(end, start, &diff);
+    timespecsub(end, start, &diff);
 
-    qint64 usecs = qint64(diff.tv_sec) * 1000000 + diff.tv_usec;
+    qint64 usecs = qint64(diff.tv_sec) * 1000000 + diff.tv_nsec / 1000;
 
     return usecs < 0 ? 0 : usecs;
 }
-#endif
 
 #elif defined(Q_OS_WIN32)
 #include <winsock2.h> // struct timeval

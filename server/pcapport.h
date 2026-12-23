@@ -87,6 +87,7 @@ public:
     virtual double lastTransmitDuration() {
         return transmitter_->lastTxDuration();
     }
+    virtual TxWindowStats txWindows() { return transmitter_->txWindows(); }
 
     virtual void startCapture() { capturer_->start(); }
     virtual void stopCapture()  { capturer_->stop(); }

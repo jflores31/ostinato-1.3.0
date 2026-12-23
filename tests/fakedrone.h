@@ -121,6 +121,7 @@ public:
                        ::OstProto::PortConfigList *response,
                        ::google::protobuf::Closure *done) override
     {
+        QMutexLocker lock(&mutex_);
         for (const auto &id : request->port_id()) {
             OstProto::Port *port = response->add_port();
             port->mutable_port_id()->set_id(id.id());
@@ -132,6 +133,9 @@ public:
             port->set_mtu(first ? 1500 : 9000);
             port->set_transmit_mode(first ? OstProto::kSequentialTransmit
                                           : OstProto::kInterleavedTransmit);
+            port->set_is_tracking_stream_stats(
+                trackingPorts.contains(id.id())
+                || (tracking.value(id.id()) && !trackingFails));
         }
         done->Run();
     }
@@ -151,7 +155,12 @@ public:
             stats->mutable_port_id()->set_id(id.id());
             stats->mutable_state()->set_link_state(
                 id.id() == 1 ? OstProto::LinkStateUp : OstProto::LinkStateDown);
-            stats->mutable_state()->set_is_transmit_on(transmitting);
+            stats->mutable_state()->set_is_transmit_on(
+                transmitting || busyPorts.contains(id.id()));
+            if (!transmitting) // as drone: no duration while it sends
+                stats->MergeFrom(rateStats);
+            stats->set_rx_pkts(rxPkts);
+            stats->set_rx_bytes(rxBytes);
             stats->set_tx_pkts(txPkts);
             stats->set_tx_bytes(txBytes);
             if (sendsCounters) {
@@ -222,8 +231,26 @@ public:
     {
         QMutexLocker lock(&mutex_);
         changes << QStringLiteral("modifyPort");
-        for (const auto &port : request->port())
-            modes[port.port_id().id()] = port.transmit_mode();
+        for (const auto &port : request->port()) {
+            const quint32 id = port.port_id().id();
+            if (port.has_transmit_mode())
+                modes[id] = port.transmit_mode();
+            if (port.has_is_tracking_stream_stats())
+                tracking[id] = port.is_tracking_stream_stats();
+        }
+        ack(response, done);
+    }
+
+    void clearStreamStats(::google::protobuf::RpcController *,
+                          const ::OstProto::StreamGuidList *request,
+                          ::OstProto::Ack *response,
+                          ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        changes << QStringLiteral("clearStreamStats");
+        for (const auto &id : request->port_id_list().port_id())
+            clearedPorts << id.id();
+        clearedGuids += request->stream_guid_size();
         ack(response, done);
     }
 
@@ -269,8 +296,10 @@ public:
         pollsLeft_ = txPolls;
         txPkts += 100;
         txBytes += 6400;
-        txAttempts += 103; // 3 of them fail
-        txFailures += 3;
+        txAttempts += 103; // 3 of them fail, unless the test says otherwise
+        txFailures += failuresPerStart;
+        rxPkts += 100;
+        rxBytes += 6400;
         ack(response, done);
     }
 
@@ -290,11 +319,14 @@ public:
                         ::OstProto::StreamStatsList *response,
                         ::google::protobuf::Closure *done) override
     {
+        QMutexLocker lock(&mutex_);
+        const quint32 portId = request->port_id_list().port_id(0).id();
+        const int reads = ++streamStatsReads[portId];
         OstProto::StreamStats *stats = response->add_stream_stats();
-        stats->mutable_port_id()->set_id(request->port_id_list().port_id(0).id());
+        stats->mutable_port_id()->set_id(portId);
         stats->mutable_stream_guid()->set_id(77);
         stats->set_tx_pkts(100);
-        stats->set_rx_pkts(99);
+        stats->set_rx_pkts(rxGrows ? 99 + reads : 99);
         stats->set_tx_duration(0.5);
         if (sequences) {
             stats->set_rx_unique(98);
@@ -329,6 +361,14 @@ public:
     QMap<quint32, QByteArray> manifests; // by port id
     bool noSpeed{false};        // the ports do not know their speed
     bool dropWhileTransmitting{false}; // closes the connection during the TX
+    OstProto::PortStats rateStats; // more fields, of a port that does not send
+    quint64 rxPkts{500};        // received before the run, by every port
+    quint64 rxBytes{32000};
+    quint64 failuresPerStart{3};
+    QList<quint32> busyPorts;     // transmitting for somebody else
+    QList<quint32> trackingPorts; // with stream statistics already on
+    bool trackingFails{false};  // they do not start; the answer is the same
+    bool rxGrows{false};        // the stream stats never stop growing
 
     // What a test reads: the calls that change the port, in order
     QStringList changes;
@@ -341,6 +381,10 @@ public:
     QMap<quint32, OstProto::StreamConfigList> modifiedByPort;
     QMap<quint32, int> modes;   // of modifyPort
     QList<int> startedPorts;
+    QMap<quint32, bool> tracking; // of modifyPort
+    QList<quint32> clearedPorts;  // of clearStreamStats
+    int clearedGuids{0};
+    QMap<quint32, int> streamStatsReads;
 
 private:
     static void ack(::OstProto::Ack *response, ::google::protobuf::Closure *done)

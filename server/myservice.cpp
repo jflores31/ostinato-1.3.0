@@ -705,6 +705,10 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
         st->set_is_capture_on(portInfo[portId]->isCaptureOn()); 
 
         portInfo[portId]->stats(&stats);
+        // None while it transmits: the TX thread writes it when it ends
+        const double txDuration = st->is_transmit_on() ?
+                0 : portInfo[portId]->lastTransmitDuration();
+        const TxWindowStats windows = portInfo[portId]->txWindows();
         portLock[portId]->unlock();
 
 #if 0
@@ -723,6 +727,13 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
         s->set_tx_bps(stats.txBps);
         s->set_tx_attempts(stats.txAttempts);
         s->set_tx_failures(stats.txFailures);
+        if (txDuration > 0)
+            s->set_tx_duration(txDuration);
+        if (windows.count > 0) {
+            s->set_tx_windows(windows.count);
+            s->set_tx_window_pps_min(windows.minPps);
+            s->set_tx_window_pps_max(windows.maxPps);
+        }
 
         s->set_rx_drops(stats.rxDrops);
         s->set_rx_errors(stats.rxErrors);
