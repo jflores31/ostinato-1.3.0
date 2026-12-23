@@ -126,11 +126,7 @@ QVariant PayloadProtocol::fieldData(int index, FieldAttrib attrib,
                     QByteArray fv;
                     int dataLen;
 
-                    dataLen = protocolFrameSize(streamIndex);
-
-                    // FIXME: Hack! Bad! Bad! Very Bad!!!
-                    if (dataLen <= 0)
-                        dataLen = 1;
+                    dataLen = protocolFrameSize(streamIndex); // 0: no room
 
                     fv.resize(dataLen+4);
                     switch(data.pattern_mode())

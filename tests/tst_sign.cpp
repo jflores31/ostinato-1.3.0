@@ -448,9 +448,6 @@ void TestSign::trailerBytes()
     frame.truncate(stream.frameValue(reinterpret_cast<uchar *>(frame.data()),
                                      int(frame.size()), 0));
     QCOMPARE(frame.size(), 60);
-    QEXPECT_FAIL("on, with a payload",
-                 "a payload with no room still writes 1 byte "
-                 "(common/payload.cpp), which cuts the magic", Abort);
     QCOMPARE(frame.right(trailer.size()), trailer);
 
     std::unique_ptr<ProtocolListIterator> iter(

@@ -830,9 +830,7 @@ void TestTxPacket::stampedChecksums_data()
     struct Case { const char *name; bool v6; int l4; bool vlan; int len; };
     const Case cases[] = {
         {"udp", false, 401, false, 128},
-        // 64 leaves no byte to the payload, which writes one anyway and cuts
-        // the signature (see TestSign::trailerBytes)
-        {"small udp", false, 401, false, 65},
+        {"udp with no payload", false, 401, false, 64},
         {"tcp", false, 400, false, 128},
         {"udp over ipv6", true, 401, false, 128},
         {"tcp over ipv6", true, 400, false, 128},

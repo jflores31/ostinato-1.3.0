@@ -494,6 +494,53 @@ private slots:
         payload->removeVariableField(0);
         QCOMPARE(stream->frameVariableCount(), 15);
     }
+
+    void payloadWithNoRoomAddsNothing_data()
+    {
+        QTest::addColumn<QString>("pattern");
+        QTest::addColumn<QString>("signature");
+        QTest::addColumn<int>("frameLen"); // the longest with no room
+
+        struct { const char *name, *text; } const patterns[] = {
+            {"fixed word", "pattern_mode: e_dp_fixed_word pattern: 0x5a010203"},
+            {"increment", "pattern_mode: e_dp_inc_byte"},
+            {"decrement", "pattern_mode: e_dp_dec_byte"},
+            {"random", "pattern_mode: e_dp_random"},
+        };
+        const QString sign = "protocol { protocol_id { id: 105 } "
+                             "[OstProto.sign] { stream_guid: 7 %1 } }";
+        for (const auto &p : patterns) {
+            // 42 bytes of headers and 4 of FCS
+            QTest::addRow("%s", p.name) << p.text << "" << 46;
+            QTest::addRow("%s, signature", p.name)
+                << p.text << sign.arg("") << 59;
+            QTest::addRow("%s, signature with sequence", p.name)
+                << p.text << sign.arg("sequence_numbers: true") << 64;
+        }
+    }
+
+    // The frame is the one of the same stream without the payload protocol:
+    // the signature is whole, and the UDP checksum covers what is sent
+    void payloadWithNoRoomAddsNothing()
+    {
+        QFETCH(QString, pattern);
+        QFETCH(QString, signature);
+        QFETCH(int, frameLen);
+
+        const QString text = "core { is_enabled: true frame_len: %1 } "
+            + QString(kMacEth)
+            + "protocol { protocol_id { id: 301 } } "
+              "protocol { protocol_id { id: 401 } [OstProto.udp] { "
+              "is_override_src_port: true is_override_dst_port: true "
+              "src_port: 1000 dst_port: 2000 } } %2" + signature;
+        const QString payload = "protocol { protocol_id { id: 101 } "
+                                "[OstProto.payload] { " + pattern + " } } ";
+        for (int len = frameLen; len > frameLen - 5; len--) {
+            const auto with = make(text.arg(len).arg(payload));
+            const auto without = make(text.arg(len).arg(QString()));
+            QCOMPARE(frame(*with, 0).toHex(' '), frame(*without, 0).toHex(' '));
+        }
+    }
 };
 
 QTEST_GUILESS_MAIN(TestGeneration)

@@ -107,10 +107,9 @@ These are fields of the stream (`common/protocol.proto`). They need a drone that
 
 | Signature | Bytes | IPv4/UDP | with VLAN | IPv4/TCP | IPv6/UDP |
 |---|---|---|---|---|---|
-| without sequence numbers | 13 | 64 | 64 | 72 | 80 |
-| with them | 18 | **65** | 69 | 77 | 85 |
+| without sequence numbers | 13 | 64 | 64 | 71 | 79 |
+| with them | 18 | **64** | 68 | 76 | 84 |
 
-- One byte less works only with no Payload protocol, where the headers and the signature are the whole frame (64, 68, 76 and 84 with sequence numbers): a payload with no room still writes 1 byte.
 - A list with numbered packets is sent packet by packet, on Windows too (without the send queue of Npcap): it is slower at high rates.
 - drone corrects the TCP, UDP, ICMP, IGMP and ICMPv6 checksum as it writes the number. It does not correct the inner checksum of a tunnel (IP over IP, GRE), one behind AH or ESP, in an 802.3 (LLC/SNAP) frame, or of a datagram whose signature is in a fragment other than the first. A checksum typed by hand moves by the same difference: a wrong one stays wrong. If an IP or UDP length typed by hand leaves the signature out of the datagram, a right checksum goes out wrong.
 - A drone without the feature (1.3.0) is sent nothing: the whole scenario is refused. One that receives these frames counts their GUID as always.
