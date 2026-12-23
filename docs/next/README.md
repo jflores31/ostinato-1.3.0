@@ -16,6 +16,7 @@ Each row names the document and the Plan Maestro section 16.2 row it answers.
 | [FFI_CONTRACT.md](FFI_CONTRACT.md) | contract v1 of the Rust/C++ bridge of the capture reader: types, ownership, threads, errors, limits, paths | FFI contract (OST-107) |
 | [CAPTURE_FORMAT_SUPPORT.md](CAPTURE_FORMAT_SUPPORT.md) | what `ost-capture` reads and what the Preview import makes of it, with each error code and its text | capture format support (OST-107) |
 | [IMPORT_COMPATIBILITY_REPORT.md](IMPORT_COMPATIBILITY_REPORT.md) | the two PCAP importers on 44 captures, speed and memory, 4.4 GB reader memory, recommendation for Phase 2b | import compatibility (OST-107) |
+| [SCENARIO_FORMAT.md](SCENARIO_FORMAT.md) | the scenario documents of `ostinato-cli`: keys, rate units, duration, limits, issue codes and an example (OST-404a) | scenario format |
 | [TX_BASELINE_REPORT.md](TX_BASELINE_REPORT.md) | the TX before OST-403 and OST-405: benchmarks of the TX helpers and of the packet list build, and the loopback measurement of `7132b35` and this build | TX baseline (OST-400) |
 | [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | steps of a release | release |
 | [ADR-0001-base.md](ADR-0001-base.md) | decision: this repository is the base | ADR |

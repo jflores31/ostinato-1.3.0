@@ -128,7 +128,7 @@ public:
             port->set_name(first ? "eth-fake0" : "eth-fake1");
             port->set_description(first ? "first fake port"
                                         : "second fake port");
-            port->set_speed(first ? 1000 : 10000);
+            port->set_speed(noSpeed ? 0 : first ? 1000 : 10000);
             port->set_mtu(first ? 1500 : 9000);
             port->set_transmit_mode(first ? OstProto::kSequentialTransmit
                                           : OstProto::kInterleavedTransmit);
@@ -136,7 +136,7 @@ public:
         done->Run();
     }
 
-    void getStats(::google::protobuf::RpcController *,
+    void getStats(::google::protobuf::RpcController *controller,
                   const ::OstProto::PortIdList *request,
                   ::OstProto::PortStatsList *response,
                   ::google::protobuf::Closure *done) override
@@ -144,6 +144,8 @@ public:
         QMutexLocker lock(&mutex_);
         if (transmitting && txPolls >= 0 && pollsLeft_-- <= 0)
             transmitting = false;
+        if (transmitting && dropWhileTransmitting)
+            static_cast<PbRpcController*>(controller)->TriggerDisconnect();
         for (const auto &id : request->port_id()) {
             OstProto::PortStats *stats = response->add_port_stats();
             stats->mutable_port_id()->set_id(id.id());
@@ -209,6 +211,19 @@ public:
         QMutexLocker lock(&mutex_);
         changes << QStringLiteral("modifyStream");
         modified = *request;
+        modifiedByPort[request->port_id().id()] = *request;
+        ack(response, done);
+    }
+
+    void modifyPort(::google::protobuf::RpcController *,
+                    const ::OstProto::PortConfigList *request,
+                    ::OstProto::Ack *response,
+                    ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        changes << QStringLiteral("modifyPort");
+        for (const auto &port : request->port())
+            modes[port.port_id().id()] = port.transmit_mode();
         ack(response, done);
     }
 
@@ -249,6 +264,7 @@ public:
         changes << QStringLiteral("startTransmit");
         startedPort = request->port_id_size() == 1
             ? int(request->port_id(0).id()) : -1;
+        startedPorts << startedPort;
         transmitting = true;
         pollsLeft_ = txPolls;
         txPkts += 100;
@@ -298,6 +314,8 @@ public:
     bool dropAtBuild{false};
     bool grantsCapabilities{true};
     QMap<quint32, QByteArray> manifests; // by port id
+    bool noSpeed{false};        // the ports do not know their speed
+    bool dropWhileTransmitting{false}; // closes the connection during the TX
 
     // What a test reads: the calls that change the port, in order
     QStringList changes;
@@ -306,6 +324,10 @@ public:
     OstProto::StreamConfigList modified;
     int startedPort{-1};
     int capabilityCalls{0};
+    // By port id, for runs of more than one port
+    QMap<quint32, OstProto::StreamConfigList> modifiedByPort;
+    QMap<quint32, int> modes;   // of modifyPort
+    QList<int> startedPorts;
 
 private:
     static void ack(::OstProto::Ack *response, ::google::protobuf::Closure *done)

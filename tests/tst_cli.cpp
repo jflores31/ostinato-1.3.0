@@ -196,6 +196,51 @@ QList<QByteArray> frames(const QString &path)
     }
 }
 
+// moc does not read raw string literals: what has one stays out of the class
+#ifndef Q_MOC_RUN
+QString rate(double value, const char *unit)
+{
+    return QStringLiteral(R"("rate":{"value":%1,"unit":"%2"})")
+        .arg(value, 0, 'f', 0).arg(QLatin1String(unit));
+}
+
+// A port of a scenario with one stream; 'extra' are members of the entry
+QJsonObject scenarioPort(const QString &agent, const QString &port,
+                         const QString &extra = QString(),
+                         const QString &mode = QStringLiteral("sequential"),
+                         const QString &frameLen = QStringLiteral("64"))
+{
+    const QString text = QStringLiteral(
+        R"({"agent":"%1","port":"%2","transmit_mode":"%3","streams":[{)"
+        R"("stream":{"stream_id":{"id":9},)"
+        R"("core":{"is_enabled":true,"frame_len":%4},)"
+        R"("protocol":[{"protocol_id":{"id":100},"[OstProto.mac]":{}}]})"
+        R"(%5}]})")
+        .arg(agent, port, mode, frameLen,
+             extra.isEmpty() ? QString() : "," + extra);
+    return QJsonDocument::fromJson(text.toUtf8()).object();
+}
+#endif
+
+bool writeScenario(const QString &path, const QJsonArray &ports)
+{
+    return writeFile(path, QJsonDocument(QJsonObject{
+        {"format", "ostinato-scenario"}, {"version", 1}, {"ports", ports}})
+        .toJson());
+}
+
+// "code field" of each issue of the document
+QStringList issuesOf(const Run &run)
+{
+    QStringList list;
+    for (const QJsonValue &value : run.doc.value("issues").toArray()) {
+        const QJsonObject issue = value.toObject();
+        list << issue.value("code").toString() + " "
+                    + issue.value("field").toString();
+    }
+    return list;
+}
+
 } // namespace
 
 class TestCli : public QObject
@@ -813,6 +858,8 @@ private slots:
             << QStringList{"export", "{dir}/in.ostm", "-o",
                            "{dir}/no/x.pcap"}
             << "save_failed";
+        QTest::newRow("scenario")
+            << QStringList{"validate", "{dir}/no.json"} << "open_failed";
         QTest::newRow("streams to run")
             << (run + QStringList{"{dir}/no.ostm"}) << "open_failed";
         QTest::newRow("no streams to run")
@@ -869,6 +916,204 @@ private slots:
                                 port, "--streams", ostm}),
                         "2 port_not_found");
         QVERIFY(drone.changes.isEmpty());
+    }
+
+    void validateReportsIssuesAsJson()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        QTcpServer agent;
+        QVERIFY(agent.listen(QHostAddress::LocalHost, 0));
+        const QString address =
+            QStringLiteral("127.0.0.1:%1").arg(agent.serverPort());
+
+        QVERIFY(writeScenario(file, {scenarioPort(
+            address, "1", rate(0, "pps"))}));
+        const Run bad = runCli({"validate", file});
+        CLI_COMPARE(bad, "2 invalid_scenario");
+        QCOMPARE(issuesOf(bad), QStringList(
+                     "invalid_value ports[0].streams[0].rate.value"));
+        const QJsonObject issue = bad.doc.value("issues").toArray()[0]
+                                      .toObject();
+        QVERIFY(!issue.value("reason").toString().isEmpty());
+        QVERIFY(!issue.value("recommendation").toString().isEmpty());
+
+        QVERIFY(writeScenario(file, {scenarioPort(address, "1"),
+                                     scenarioPort(address, "2")}));
+        const Run good = runCli({"validate", file});
+        CLI_COMPARE(good, "0 ok");
+        QCOMPARE(good.doc.value("ports").toInt(), 2);
+        QCOMPARE(good.doc.value("streams").toInt(), 2);
+        // Where a run would connect, and send the token
+        QCOMPARE(good.doc.value("agents").toArray(), QJsonArray{address});
+        QVERIFY(!agent.hasPendingConnections());
+    }
+
+    void validateOnlineChecksThePort()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone drone;
+        drone.noSpeed = true;
+        EngineCapabilities caps = FakeDrone::capabilities();
+        caps.protocols = {200};
+        drone.manifests[1] = QJsonDocument(caps.toJson()).toJson();
+        QVERIFY(drone.start());
+
+        QVERIFY(writeScenario(file, {scenarioPort(
+            drone.address(), "1",
+            rate(10, "line_percent"))}));
+        const Run bad = runCli({"validate", file, "--online"});
+        CLI_COMPARE(bad, "2 invalid_scenario");
+        QCOMPARE(issuesOf(bad), QStringList({
+            "out_of_range ports[0].streams[0].rate.value",
+            "unsupported_feature "
+            "ports[0].streams[0].stream.protocol[0].protocol_id"}));
+
+        QVERIFY(writeScenario(file, {scenarioPort(drone.address(), "2")}));
+        CLI_COMPARE(runCli({"validate", file, "--online"}), "0 ok");
+        QVERIFY(writeScenario(file, {scenarioPort(drone.address(), "9")}));
+        CLI_COMPARE(runCli({"validate", file, "--online"}),
+                    "2 port_not_found");
+        QVERIFY(drone.changes.isEmpty());
+    }
+
+    void runScenarioAgainstFakeDrone()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        const QString report = dir.filePath("report.json");
+        FakeDrone one, two;
+        QVERIFY(one.start());
+        QVERIFY(two.start());
+        // Port 1 of 'one' is sequential and port 2 interleaved: both change
+        QVERIFY(writeScenario(file, {
+            scenarioPort(one.address(), "1",
+                         rate(1000, "pps"),
+                         "interleaved"),
+            scenarioPort(one.address(), "eth-fake1",
+                         rate(10, "line_percent") + ",\"duration_sec\":0.5",
+                         "sequential", "1518"),
+            scenarioPort(two.address(), "eth-fake0",
+                         rate(512000, "bps_l2") + ",\"duration_sec\":2.5")}));
+
+        const Run run = runCli({"run", "--scenario", file,
+                                "--report", report});
+        CLI_COMPARE(run, "0 ok");
+        const QStringList setup{"addStream", "modifyStream",
+                                "resolveDeviceNeighbors", "build"};
+        QCOMPARE(one.changes,
+                 (QStringList{"modifyPort"} + setup + QStringList{"modifyPort"}
+                  + setup + QStringList{"startTransmit", "startTransmit"}));
+        QCOMPARE(two.changes, setup + QStringList{"startTransmit"});
+        QCOMPARE(one.modes.value(1), int(OstProto::kInterleavedTransmit));
+        QCOMPARE(one.modes.value(2), int(OstProto::kSequentialTransmit));
+        QCOMPARE(one.startedPorts, QList<int>({1, 2}));
+        QCOMPARE(two.startedPorts, QList<int>({1}));
+
+        const auto control = [](FakeDrone &drone, quint32 id) {
+            return drone.modifiedByPort.value(id).stream(0).control();
+        };
+        QCOMPARE(control(one, 1).packets_per_sec(), 1000.0);
+        QVERIFY(qAbs(control(one, 2).packets_per_sec() - 81274.38) < 0.01);
+        QCOMPARE(control(one, 2).num_packets(), 40637u);
+        QCOMPARE(control(two, 1).packets_per_sec(), 1000.0);
+        QCOMPARE(control(two, 1).num_packets(), 2500u);
+
+        const QJsonArray ports = run.doc.value("ports").toArray();
+        QCOMPARE(ports.size(), 3);
+        QCOMPARE(ports[0].toObject().value("agent").toString(), one.address());
+        QCOMPARE(ports[0].toObject().value("transmit_mode").toString(),
+                 "interleaved");
+        QCOMPARE(ports[1].toObject().value("port").toObject()
+                     .value("id").toInt(), 2);
+        // Both counters were read before either port of 'one' started
+        QCOMPARE(ports[0].toObject().value("tx_pkts").toInt(), 200);
+        QCOMPARE(ports[2].toObject().value("agent").toString(), two.address());
+        for (const char *key : {"streams", "tx_bytes", "tx_attempts",
+                                "tx_failures", "tx_seconds", "stream_stats"})
+            QVERIFY2(ports[2].toObject().contains(key), key);
+        QCOMPARE(QJsonDocument::fromJson(readFile(report)).object(), run.doc);
+    }
+
+    void runScenarioChangesNothingIfAPortFails_data()
+    {
+        QTest::addColumn<QString>("problem");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("busy") << "busy" << "4 port_busy";
+        QTest::newRow("has streams") << "streams" << "4 port_has_streams";
+        QTest::newRow("no such port") << "missing" << "2 port_not_found";
+        QTest::newRow("by id and by name")
+            << "twice" << "2 invalid_scenario";
+    }
+
+    void runScenarioChangesNothingIfAPortFails()
+    {
+        QFETCH(QString, problem);
+        QFETCH(QString, expected);
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone one, two;
+        if (problem == "busy") {
+            two.transmitting = true;
+            two.txPolls = -1;
+        } else if (problem == "streams") {
+            two.streamIds = {7};
+        }
+        QVERIFY(one.start());
+        QVERIFY(two.start());
+        QJsonArray ports{scenarioPort(one.address(), "1"),
+                         scenarioPort(two.address(),
+                                      problem == "missing" ? "9" : "1")};
+        if (problem == "twice")
+            ports.append(scenarioPort(two.address(), "eth-fake0"));
+        QVERIFY(writeScenario(file, ports));
+
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, expected.toLatin1());
+        if (problem == "twice")
+            QCOMPARE(issuesOf(run),
+                     QStringList("duplicate_port ports[2].port"));
+        else
+            QCOMPARE(run.doc.value("error").toObject().value("agent")
+                         .toString(), two.address());
+        QVERIFY(one.changes.isEmpty());
+        QVERIFY(two.changes.isEmpty());
+    }
+
+    void runScenarioStopsTheOthers()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone lost, other;
+        lost.txPolls = other.txPolls = -1;
+        lost.dropWhileTransmitting = true;
+        QVERIFY(lost.start());
+        QVERIFY(other.start());
+        QVERIFY(writeScenario(file, {scenarioPort(lost.address(), "1"),
+                                     scenarioPort(other.address(), "1")}));
+
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, "3 connection_lost");
+        QCOMPARE(run.doc.value("error").toObject().value("agent").toString(),
+                 lost.address());
+        QCOMPARE(other.changes.last(), "stopTransmit");
+    }
+
+    void runNeedsOneSource()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        QVERIFY(writeScenario(file, {scenarioPort("127.0.0.1:1", "1")}));
+        CLI_COMPARE(runCli({"run", "--scenario", file, "--streams", ostm}),
+                    "1 usage");
+        CLI_COMPARE(runCli({"run"}), "1 usage");
+        CLI_COMPARE(runCli({"run", "--scenario", file, "--report", file}),
+                    "1 usage");
+        CLI_COMPARE(runCli({"validate", file, "--tls", "--pin", kPin}),
+                    "1 usage");
     }
 
     void helpAndVersion()

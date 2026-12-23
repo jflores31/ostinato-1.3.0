@@ -165,6 +165,13 @@ ost_add_test(tst_enginecapabilities
     INCLUDES ${PROJECT_SOURCE_DIR}/server
     LIBS ostproto ostversion)
 
+# Versioned scenario documents (common/scenario.*)
+ost_add_test(tst_scenario
+    SOURCES linkstubs.cpp
+    LIBS ostproto ostversion)
+target_compile_definitions(tst_scenario PRIVATE
+    OST_SCENARIO_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/scenarios")
+
 # RPC client channel: call timeout, message limit, bounded queue (rpc/pbrpcchannel.cpp)
 ost_add_test(tst_pbrpcchannel
     LIBS pbrpc ostproto Qt6::Network)

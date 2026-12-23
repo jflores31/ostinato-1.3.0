@@ -457,18 +457,18 @@ Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─�
   - `line_percent`: pps = p/100 · velocidad / (8·(L+20)). Sin velocidad conocida, es un error `out_of_range`.
 - **Duración:** `num_packets = round(pps · T)` o `num_bursts = round(bursts/s · T)`. La parada es determinista, porque es un recuento.
 
-- [ ] **Paso 1: tests que fallan** (`tst_scenario`):
+- [x] **Paso 1: tests que fallan** (`tst_scenario`):
   - `roundTripKeepsEverything`;
   - `rejectsUnknownKey`, `rejectsNewerVersion` y `rejectsOversized`;
-  - `rejectsDuplicateStreamId` y `rejectsMissingGotoTarget`;
+  - `rejectsDuplicateStreamId` (sin `rejectsMissingGotoTarget`: `e_nw_goto_id` no tiene campo de destino, vuelve al primer stream);
   - `rateUnits_data`: 1 Gb/s de L1 con 64 bytes da 1 488 095,24 pps, y de L2 da 1 953 125 pps; 10 % de 1000 Mb/s con 1518 bytes da 8 127,44 pps; `line_percent` sin velocidad da `out_of_range`;
   - `durationToCount_data`: 10 000 pps durante 2,5 s dan 25 000 paquetes, y con ráfagas, las ráfagas;
   - `rejectsNegativeOrNaN_data`.
   - **`tst_cli`:** `validateReportsIssuesAsJson` (sale con 2) y `runScenarioAgainstFakeDrone`.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3:** implementar.
-- [ ] **Paso 4:** ctest en las cinco configuraciones.
-- [ ] **Paso 5:** commit `feat: versioned scenario documents with explicit rate units and durations`.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar.
+- [x] **Paso 4:** ctest en las cinco configuraciones.
+- [x] **Paso 5:** commit `feat: versioned scenario documents with explicit rate units and durations`.
 
 ---
 

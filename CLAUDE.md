@@ -96,6 +96,7 @@ client/            Qt GUI (ostinato.exe)
   ostinato.rc      Windows metadata + icon
 common/            protocols, protobuf messages, protocol config widgets (*.ui)
   capture/         C++ side of the Rust capture reader: adapter (rustcapturereader), importer (captureimport), timing rules, stream list comparison
+  scenario.h       versioned JSON scenarios of ostinato-cli (validate, run --scenario): checks, rate units, duration (docs/next/SCENARIO_FORMAT.md)
   macedit.h        MAC address editor (mac.ui, stp.ui, client/devicegroupdialog.ui)
 rpc/               protobuf RPC layer
 server/            drone (drone.exe), drone.rc

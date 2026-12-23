@@ -1124,6 +1124,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
           </item>
           <item>
            <widget class="QRadioButton" name="rbBitsPerSec">
+            <property name="toolTip">
+             <string>L1: frame + FCS + 20 bytes of preamble and inter-frame gap</string>
+            </property>
             <property name="text">
              <string>Bits/Sec</string>
             </property>
@@ -1131,6 +1134,9 @@ QLineEdit:enabled[inputMask = &quot;HH HH HH HH HH HH; &quot;] { background-colo
           </item>
           <item>
            <widget class="QLineEdit" name="leBitsPerSec">
+            <property name="toolTip">
+             <string>L1: frame + FCS + 20 bytes of preamble and inter-frame gap</string>
+            </property>
             <property name="accessibleName">
              <string>Bits/Sec</string>
             </property>
