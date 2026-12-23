@@ -199,7 +199,7 @@ EngineCapabilities legacyCapabilities()
     EngineCapabilities c;
     c.engineId = "pcap";
     c.engineVersion = "1.3.0";
-    c.platforms = {"windows-x86_64"};
+    // No platforms: such a drone does not say where it runs
     c.tx = c.rx = c.statelessStreams = c.programmable = true;
     c.hardwareTimestamps = "none";
     c.rateUnits = {"pps", "bursts_per_sec"};

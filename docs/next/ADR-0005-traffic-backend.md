@@ -62,7 +62,7 @@ The Master Plan forbids this: a function that an engine does not support gives a
    - **The client calls the method only if drone granted the bit.** drone does not check that: the method only reads, and a client that did not negotiate gets the same answer.
    - **`PortGroup` reads the granted bits in the reply of `checkVersion`**, which it already receives, and keeps only those it offered. `PbRpcChannel` does not change.
    - **When:** right after `getPortConfig`. Until the reply comes, a port has the manifest of decision 5.
-5. **A drone that does not grant the bit has the manifest of 1.3.0**, `legacyCapabilities()`: what is in the example, with the protocols of 1.3.0. A granted manifest that is missing or cannot be read gives the same one, with a warning in the log.
+5. **A drone that does not grant the bit has the manifest of 1.3.0**, `legacyCapabilities()`: what is in the example, with the protocols of 1.3.0 and an empty `platforms`, because such a drone does not say where it runs. A granted manifest that is missing or cannot be read gives the same one, with a warning in the log.
 6. **Validation.** `validateStreams(manifest, streams)` returns issues with `code`, `field` (for example `stream[3].core.len_mode`), `reason` and `recommendation`.
    - **`unsupported_feature`:** the manifest does not list the length mode, the modifier, the signature, the protocol or the feature. The client stops before it sends anything. Disabled streams are checked too, because drone would store them without the part it does not know.
    - **`out_of_range`:** a frame length outside the limits, on enabled streams. On a pcap port it stays a warning, as today: the GUI and the CLI already say that drone cuts those frames (`frameCutWarning()`).

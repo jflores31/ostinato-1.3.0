@@ -206,7 +206,7 @@ private slots:
         const EngineCapabilities c = legacyCapabilities();
         QCOMPARE(c.engineId, "pcap");
         QCOMPARE(c.engineVersion, "1.3.0");
-        QCOMPARE(c.platforms, QStringList{"windows-x86_64"});
+        QCOMPARE(c.platforms, QStringList()); // it does not say where it runs
         QVERIFY(c.tx);
         QVERIFY(c.rx);
         QVERIFY(c.statelessStreams);

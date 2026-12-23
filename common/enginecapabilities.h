@@ -37,7 +37,7 @@ constexpr int kMaxValidationIssues = 100;
 
 struct EngineCapabilities {
     QString engineId, engineVersion;
-    QStringList platforms;
+    QStringList platforms;                // empty: unknown (a 1.3.0 drone)
     bool tx = false, rx = false, statelessStreams = false, statefulTcp = false,
          programmable = false;
     QString hardwareTimestamps;           // "none" | "per-nic-capability"
