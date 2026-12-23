@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "scenario.h"
 
+#include "streamrandom.h"
 #include "hexdump.pb.h"
 #include "mac.pb.h"
 #include "protocolmanager.h"
@@ -90,8 +91,33 @@ void addRejectRows()
         R"({"format":"other","version":1,"seed":1})",
         "invalid_value format");
     row("no format", R"({"version":1,"ports":[]})", "missing_field format");
-    row("seed", head + R"("version":1,"seed":7,"ports":[)" + good + "]}",
-        "unknown_key seed");
+    const auto withSeed = [&](const char *seed) {
+        return head + R"("version":1,"seed":)" + seed + R"(,"ports":[)" + good
+            + "]}";
+    };
+    const struct { const char *name, *seed; } badSeeds[] = {
+        {"seed decimal", "1.5"}, {"seed huge", "1e30"},
+        {"seed negative", "-1"}, {"seed bool", "true"},
+        {"seed 2^63 as a number", "9223372036854775808"},
+        {"seed empty text", R"("")"}, {"seed with a space", R"(" 7")"},
+        {"seed with a sign", R"("+7")"}, {"seed in hex", R"("0x10")"},
+        {"seed 2^64", R"("18446744073709551616")"}};
+    for (const auto &bad : badSeeds)
+        row(bad.name, withSeed(bad.seed), "invalid_value seed");
+    const auto withCore = [](const QByteArray &core) {
+        return document(port(entry({}, "{}", core)));
+    };
+    row("bad length list",
+        withCore(R"({"is_enabled":true,"len_mode":"e_fl_list"})"),
+        "invalid_value ports[0].streams[0].stream.core.length_list");
+    row("list modifier without values",
+        document(port(R"({"stream":{"stream_id":{"id":1},)"
+                      R"("core":{"is_enabled":true},)"
+                      R"("protocol":[{"protocol_id":{"id":101},)"
+                      R"("[OstProto.payload]":{},)"
+                      R"("variable_field":[{"mode":"kList"}]}]}})")),
+        "invalid_value "
+        "ports[0].streams[0].stream.protocol[0].variable_field[0].list_values");
     row("key of a port",
         document(port(entry(),
                       R"("agent":"a","port":"1","speed":1)")),
@@ -172,6 +198,12 @@ QByteArray manyKeys()
         + "}";
 }
 
+QByteArray seeded(const QByteArray &seed)
+{
+    return R"({"format":"ostinato-scenario","version":1,"seed":)" + seed
+        + R"(,"ports":[)" + port(entry()) + "]}";
+}
+
 // An IPv6 link-local agent, with its interface
 QByteArray linkLocalAgent()
 {
@@ -231,6 +263,7 @@ private slots:
         QCOMPARE(codes(issues), QString());
         QVERIFY(back);
         QCOMPARE(back->version, 1);
+        QVERIFY(!back->seed);
         QCOMPARE(back->ports.size(), 2);
         for (int p = 0; p < 2; p++) {
             const ScenarioPort &a = scenario.ports.at(p);
@@ -263,10 +296,92 @@ private slots:
             QCOMPARE(codes(issues), QString());
             QVERIFY(scenario);
             for (const ScenarioPort &p : scenario->ports) {
-                scenarioStreams(p, 1000, &issues);
+                const auto streams = scenarioStreams(p, 1000, &issues);
                 QCOMPARE(codes(issues), QString());
+                QCOMPARE(codes(validateStreams(pcapCapabilities(), streams)),
+                         QString());
             }
         }
+    }
+
+    void seedIsRead_data()
+    {
+        QTest::addColumn<QByteArray>("json");
+        QTest::addColumn<quint64>("expected");
+
+        QTest::newRow("0") << QByteArray("0") << quint64(0);
+        QTest::newRow("42") << QByteArray("42") << quint64(42);
+        QTest::newRow("text") << QByteArray("\"42\"") << quint64(42);
+        QTest::newRow("2^63-1") << QByteArray("9223372036854775807")
+                                << quint64(9223372036854775807ull);
+        QTest::newRow("2^64-1") << QByteArray("\"18446744073709551615\"")
+                                << quint64(18446744073709551615ull);
+    }
+
+    void seedIsRead()
+    {
+        QFETCH(QByteArray, json);
+        QFETCH(quint64, expected);
+        QList<ValidationIssue> issues;
+        const auto scenario = scenarioFromJson(seeded(json), &issues);
+        QCOMPARE(codes(issues), QString());
+        QVERIFY(scenario && scenario->seed);
+        QCOMPARE(*scenario->seed, expected);
+        const auto back = scenarioFromJson(scenarioToJson(*scenario), &issues);
+        QCOMPARE(codes(issues), QString());
+        QVERIFY(back && back->seed);
+        QCOMPARE(*back->seed, expected);
+    }
+
+    // By the stream_id of the document; its own seed, also 0, wins
+    void streamsGetTheirSeeds()
+    {
+        ScenarioStream unseeded;
+        unseeded.stream.mutable_stream_id()->set_id(5);
+        ScenarioStream own = unseeded;
+        own.stream.mutable_stream_id()->set_id(9);
+        own.stream.mutable_core()->set_random_seed(0);
+        ScenarioPort port;
+        port.streams = {unseeded, own};
+
+        QList<ValidationIssue> issues;
+        const auto list = scenarioStreams(port, 1000, &issues, 1234);
+        QCOMPARE(quint64(list.stream(0).core().random_seed()),
+                 streamSeed(1234, 5));
+        QVERIFY(list.stream(1).core().has_random_seed());
+        QCOMPARE(quint64(list.stream(1).core().random_seed()), quint64(0));
+        QVERIFY(!scenarioStreams(port, 1000, &issues)
+                     .stream(0).core().has_random_seed());
+    }
+
+    void lengthListAverage()
+    {
+        ScenarioStream stream;
+        OstProto::StreamCore *core = stream.stream.mutable_core();
+        core->set_len_mode(OstProto::StreamCore::e_fl_list);
+        for (const auto &[length, weight] :
+             {std::pair(64, 7), std::pair(570, 4), std::pair(1518, 1)}) {
+            OstProto::LengthEntry *e = core->add_length_list();
+            e->set_length(length);
+            e->set_weight(weight);
+        }
+        stream.rate = ScenarioRate{1e9, ScenarioRate::BpsL2};
+        ScenarioPort port;
+        port.streams.append(stream);
+        const auto pps = [&] {
+            QList<ValidationIssue> issues;
+            return scenarioStreams(port, 1000, &issues)
+                .stream(0).control().packets_per_sec();
+        };
+        QVERIFY2(qAbs(pps() - 353273.67) < 0.01,
+                 qPrintable(QString::number(pps(), 'f', 3)));
+        // A list that cannot be used: 64 bytes, as the frames would be
+        OstProto::StreamCore *bad =
+            port.streams[0].stream.mutable_core();
+        bad->mutable_length_list(0)->set_weight(0);
+        QCOMPARE(pps(), 1953125.0);
+        bad->clear_length_list();
+        QCOMPARE(pps(), 1953125.0);
     }
 
     void rejects_data() { addRejectRows(); }

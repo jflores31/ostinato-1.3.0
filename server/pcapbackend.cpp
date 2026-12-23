@@ -68,7 +68,7 @@ PcapBackend::~PcapBackend()
 // this drone; nothing of it is read from the port
 EngineCapabilities PcapBackend::capabilities() const
 {
-    EngineCapabilities caps = legacyCapabilities();
+    EngineCapabilities caps = pcapCapabilities();
     caps.engineVersion = version;
 #ifdef Q_OS_WIN
     const QString os = "windows";
@@ -101,6 +101,26 @@ BackendResult PcapBackend::prepare()
 
     job_ = JobLifecycle();
     job_.moveTo(JobState::Validating);
+
+    // Something else must not be sent in place of what a client that does not
+    // validate asks for. Also with a list the build RPC already made
+    const EngineCapabilities engine = capabilities();
+    for (int i = 0; i < port_->streamCount(); i++) {
+        const StreamBase *stream = port_->streamAtIndex(i);
+        if (!stream->isEnabled())
+            continue;
+        OstProto::StreamConfigList one;
+        stream->protoDataCopyInto(*one.add_stream());
+        const QList<ValidationIssue> refused = refusedStreams(engine, one);
+        if (refused.isEmpty())
+            continue;
+        const QString text = QStringLiteral("stream %1: %2")
+            .arg(stream->id()).arg(refused.first().reason);
+        port_->setDirty(); // so that no list made of it is ever sent
+        job_.moveTo(JobState::Failed, text);
+        return {false, text, {}};
+    }
+
     job_.moveTo(JobState::Preparing);
 
     BackendResult result;

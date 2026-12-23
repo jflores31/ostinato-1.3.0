@@ -17,6 +17,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "enginecapabilities.h"
 
+#include "streamrandom.h"
+
 #include <QJsonArray>
 #include <QJsonDocument>
 
@@ -219,6 +221,38 @@ EngineCapabilities legacyCapabilities()
     return c;
 }
 
+EngineCapabilities pcapCapabilities()
+{
+    EngineCapabilities c = legacyCapabilities();
+    c.lengthModes.append("list");
+    c.fieldModifiers.append("list");
+    c.features = {"repeat", "seed"}; // as fromJson() reads them: sorted
+    return c;
+}
+
+QString lengthListProblem(const OstProto::StreamCore &core)
+{
+    constexpr int kMaxEntries = 256;
+    constexpr quint64 kMaxTotalWeight = 4096; // the period of the sequence
+
+    const int entries = core.length_list_size();
+    if (entries < 1 || entries > kMaxEntries)
+        return QStringLiteral("the length list has %1 entries, not 1 to %2")
+            .arg(entries).arg(kMaxEntries);
+
+    quint64 total = 0;
+    for (const OstProto::LengthEntry &entry : core.length_list()) {
+        if (entry.weight() == 0)
+            return QStringLiteral("a weight of the length list is 0");
+        total += entry.weight();
+    }
+    if (total > kMaxTotalWeight)
+        return QStringLiteral("the weights of the length list add up to %1, "
+                              "over %2").arg(total).arg(kMaxTotalWeight);
+
+    return QString();
+}
+
 EngineCapabilities portCapabilities(
     const OstProto::PortCapabilitiesList &list, quint32 portId,
     QString *warning)
@@ -253,16 +287,19 @@ EngineCapabilities portCapabilities(
     return legacyCapabilities();
 }
 
-// The texts are ours: nothing of the manifest goes into them but its numbers
-QList<ValidationIssue> validateStreams(
+// The texts are ours: nothing of the manifest goes into them but its numbers.
+// Without 'ranges' the out_of_range issues are not looked for: left out after,
+// they would have taken the place of others among the kMaxValidationIssues
+static QList<ValidationIssue> streamIssues(
     const EngineCapabilities &caps,
-    const OstProto::StreamConfigList &streams)
+    const OstProto::StreamConfigList &streams, bool ranges)
 {
     // In the order of FrameLengthMode and of VariableField::Mode
     static const char *const kLengthModes[] = {"fixed", "increment",
-                                               "decrement", "random", "imix"};
+                                               "decrement", "random", "imix",
+                                               "list"};
     static const char *const kModifiers[] = {"increment", "decrement",
-                                             "random"};
+                                             "random", "list"};
     QList<ValidationIssue> issues;
     const auto add = [&](const char *code, const QString &field,
                          const QString &reason,
@@ -303,6 +340,21 @@ QList<ValidationIssue> validateStreams(
             unsupported(at + "core.len_mode",
                         "the frame length mode " + lengthMode);
 
+        QString listProblem;
+        if (core.len_mode() == OstProto::StreamCore::e_fl_list) {
+            listProblem = lengthListProblem(core);
+            if (!listProblem.isEmpty())
+                add("invalid_value", at + "core.length_list", listProblem,
+                    "give 1 to 256 lengths with weights of 1 or more that "
+                    "add up to 4096 at most");
+        }
+        if (core.has_random_seed() && !caps.features.contains("seed"))
+            unsupported(at + "core.random_seed", "a random seed");
+        if (core.random_algorithm() != kStreamRandomAlgorithm)
+            unsupported(at + "core.random_algorithm",
+                        QStringLiteral("the random algorithm %1")
+                            .arg(core.random_algorithm()));
+
         for (int j = 0; j < stream.protocol_size(); j++) {
             const OstProto::Protocol &protocol = stream.protocol(j);
             const QString in = at + QStringLiteral("protocol[%1].").arg(j);
@@ -315,16 +367,24 @@ QList<ValidationIssue> validateStreams(
                 unsupported(in + "protocol_id", "the stream signature");
 
             for (int k = 0; k < protocol.variable_field_size(); k++) {
-                const QString mode =
-                    kModifiers[protocol.variable_field(k).mode()];
+                const OstProto::VariableField &vf = protocol.variable_field(k);
+                const QString field =
+                    in + QStringLiteral("variable_field[%1].").arg(k);
+                const QString mode = kModifiers[vf.mode()];
                 if (!caps.fieldModifiers.contains(mode))
-                    unsupported(
-                        in + QStringLiteral("variable_field[%1].mode").arg(k),
-                        "the field modifier " + mode);
+                    unsupported(field + "mode", "the field modifier " + mode);
+                if (vf.mode() == OstProto::VariableField::kList
+                        && vf.list_values_size() == 0)
+                    add("invalid_value", field + "list_values",
+                        "the list of values of the modifier is empty",
+                        "give at least one value");
+                if (vf.repeat() > 1 && !caps.features.contains("repeat"))
+                    unsupported(field + "repeat",
+                                "the repetition of a modifier value");
             }
         }
 
-        if (!core.is_enabled())
+        if (!ranges || !core.is_enabled())
             continue;
         switch (core.len_mode()) {
         case OstProto::StreamCore::e_fl_fixed:
@@ -334,10 +394,32 @@ QList<ValidationIssue> validateStreams(
             checkLength(at + "core.len_mode", 64);
             checkLength(at + "core.len_mode", 1518);
             break;
+        case OstProto::StreamCore::e_fl_list:
+            // A list that cannot be used is not gone through
+            for (int j = 0; listProblem.isEmpty()
+                            && j < core.length_list_size(); j++)
+                checkLength(
+                    at + QStringLiteral("core.length_list[%1].length").arg(j),
+                    core.length_list(j).length());
+            break;
         default:
             checkLength(at + "core.frame_len_min", core.frame_len_min());
             checkLength(at + "core.frame_len_max", core.frame_len_max());
         }
     }
     return issues;
+}
+
+QList<ValidationIssue> validateStreams(
+    const EngineCapabilities &caps,
+    const OstProto::StreamConfigList &streams)
+{
+    return streamIssues(caps, streams, true);
+}
+
+QList<ValidationIssue> refusedStreams(
+    const EngineCapabilities &caps,
+    const OstProto::StreamConfigList &streams)
+{
+    return streamIssues(caps, streams, false);
 }

@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // that talk to a drone. No traffic is sent: everything stays on 127.0.0.1.
 
 #include "fakedrone.h"
+#include "streamrandom.h"
 
 #include "capture/rustcapturereader.h"
 #include "crc32c.h"
@@ -222,11 +223,14 @@ QJsonObject scenarioPort(const QString &agent, const QString &port,
 }
 #endif
 
-bool writeScenario(const QString &path, const QJsonArray &ports)
+bool writeScenario(const QString &path, const QJsonArray &ports,
+                   const QJsonValue &seed = QJsonValue::Undefined)
 {
-    return writeFile(path, QJsonDocument(QJsonObject{
-        {"format", "ostinato-scenario"}, {"version", 1}, {"ports", ports}})
-        .toJson());
+    QJsonObject root{
+        {"format", "ostinato-scenario"}, {"version", 1}, {"ports", ports}};
+    if (!seed.isUndefined())
+        root["seed"] = seed;
+    return writeFile(path, QJsonDocument(root).toJson());
 }
 
 // "code field" of each issue of the document
@@ -976,6 +980,73 @@ private slots:
         CLI_COMPARE(runCli({"validate", file, "--online"}),
                     "2 port_not_found");
         QVERIFY(drone.changes.isEmpty());
+    }
+
+    // A drone that does not know the length list: nothing of the port changes,
+    // although its streams would be deleted first
+    void runValidatesBeforeTouchingPort()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        OstProto::StreamConfigList streams;
+        QVERIFY(libraryImport(corpus("pcap-le-usec.pcap"), false, false,
+                              streams));
+        OstProto::StreamCore *core = streams.mutable_stream(0)->mutable_core();
+        core->set_len_mode(OstProto::StreamCore::e_fl_list);
+        core->add_length_list()->set_length(64);
+        OstmFileFormat format;
+        QString error;
+        QVERIFY(format.save(streams, ostm, error));
+        FakeDrone drone;
+        drone.grantsCapabilities = false;
+        drone.streamIds = {7};
+        QVERIFY(drone.start());
+
+        const Run file = runCli({"run", "--drone", drone.address(), "--port",
+                                 "1", "--streams", ostm, "--replace-streams"});
+        CLI_COMPARE(file, "2 invalid_streams");
+        QCOMPARE(issuesOf(file),
+                 QStringList("unsupported_feature stream[0].core.len_mode"));
+        QVERIFY2(file.doc.value("issues").toArray()[0].toObject()
+                     .value("reason").toString().contains("length mode list"),
+                 file.dump().constData());
+        QVERIFY(drone.changes.isEmpty());
+
+        const QString scenario = dir.filePath("s.json");
+        QVERIFY(writeScenario(scenario, {scenarioPort(
+            drone.address(), "1", QString(), "sequential",
+            R"(64,"len_mode":"e_fl_list","length_list":[{"length":64}])")},
+            42));
+        const Run run = runCli({"run", "--scenario", scenario,
+                                "--replace-streams"});
+        CLI_COMPARE(run, "2 invalid_scenario");
+        QCOMPARE(issuesOf(run), QStringList({
+            "unsupported_feature ports[0].streams[0].stream.core.len_mode",
+            "unsupported_feature "
+            "ports[0].streams[0].stream.core.random_seed"}));
+        QVERIFY(drone.changes.isEmpty());
+    }
+
+    // The same stream_id on two ports does not send the same frames
+    void runScenarioSeedsStreams()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone drone;
+        drone.manifests[1] = drone.manifests[2] =
+            QJsonDocument(pcapCapabilities().toJson()).toJson();
+        QVERIFY(drone.start());
+        QVERIFY(writeScenario(file, {scenarioPort(drone.address(), "1"),
+                                     scenarioPort(drone.address(), "2")},
+                              42));
+
+        CLI_COMPARE(runCli({"run", "--scenario", file}), "0 ok");
+        for (int p = 0; p < 2; p++) {
+            const auto sent = drone.modifiedByPort.value(p + 1);
+            QCOMPARE(sent.stream_size(), 1);
+            QCOMPARE(quint64(sent.stream(0).core().random_seed()),
+                     streamSeed(streamSeed(42, p), 9));
+        }
     }
 
     void runScenarioAgainstFakeDrone()

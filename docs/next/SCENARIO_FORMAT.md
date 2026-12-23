@@ -15,6 +15,7 @@ ostinato-cli run --scenario <scenario.json> [--replace-streams] [--timeout secon
 | `format` | root | required | `"ostinato-scenario"` |
 | `version` | root | required | `1` |
 | `ports` | root | required | 1 to 64 ports |
+| `seed` | root | optional | makes what is random repeatable (see [Seed](#seed)): an integer from 0 to 2^63-1, or a decimal text up to 2^64-1 |
 | `agent` | port | required | `host[:port]` of the drone, as `--drone` (port 7878 by default) |
 | `port` | port | required | a text: the id if it is a number, otherwise the exact name |
 | `transmit_mode` | port | optional | `sequential` (default) or `interleaved` |
@@ -33,7 +34,7 @@ ostinato-cli run --scenario <scenario.json> [--replace-streams] [--timeout secon
 
 ## Rate units
 
-L is the average frame length in bytes, FCS included: `frame_len`; `(frame_len_min + frame_len_max) / 2` when the length varies, or `frame_len_min` if it is over the maximum; `(7*64 + 4*594 + 1518) / 12` with IMIX.
+L is the average frame length in bytes, FCS included: `frame_len`; `(frame_len_min + frame_len_max) / 2` when the length varies, or `frame_len_min` if it is over the maximum; `(7*64 + 4*594 + 1518) / 12` with IMIX; with a length list, the average of its lengths by their weights.
 
 | `unit` | Packets per second |
 |---|---|
@@ -54,9 +55,46 @@ The value is finite and over 0, and `line_percent` is 100 at most. `line_percent
 - An interleaved port does not stop at a count: `duration_sec` is refused.
 - With a stream that goes back to the start of the list (`control.next` = `e_nw_goto_id`), the duration is that of each turn.
 
+## Seed, length lists and modifiers
+
+These are fields of the stream (`common/protocol.proto`). They need a drone that announces them; Ostinato 1.3.0 does not have them.
+
+```json
+"core": {"is_enabled": true, "len_mode": "e_fl_list",
+         "length_list": [{"length": 64, "weight": 7}, {"length": 570, "weight": 4}, {"length": 1518}]},
+"protocol": [
+  {"protocol_id": {"id": 401}, "[OstProto.udp]": {},
+   "variable_field": [{"type": "kCounter16", "offset": 2, "mode": "kList",
+                       "list_values": [53, 123, 161], "repeat": 4}]}
+]
+```
+
+### Seed
+
+- With a seed, everything random of a stream (frame length, addresses, fields, payload, `kRandom` modifiers) depends only on the seed and on the number of the frame, so two runs send the same, and the IP, TCP, UDP, ICMP and IGMP checksums are right. Without one, each run differs.
+- A stream has its own seed in `core.random_seed`. A stream without it gets one from the `seed` of the document, the position of its port in the document and its `stream_id`: two ports with the same `stream_id` do not send the same. Its own seed wins.
+
+### Length list
+
+- `core.len_mode` `e_fl_list` with `core.length_list`: 1 to 256 entries of `length` (FCS included) and `weight` (1 if missing), the weights adding up to 4096 at most.
+- The lengths take turns by their weights, spread out (smooth weighted round-robin): the list above gives 64, 570, 64, 64, 570, 64, 1518, ... and starts again after 12 frames.
+
+### Modifiers
+
+- `mode` `kList` takes the values of `list_values` in order, cut by `mask`; `value`, `count` and `step` do not count.
+- `repeat` keeps each value for that many frames, in every mode (1 if missing).
+- Past `count`, or the end of the list, a modifier starts again from the first value, and what it writes is cut by `mask`. A `count` or a `repeat` of 0 counts as 1.
+
+### Limits
+
+- drone repeats a ring of built frames: at least 256 of them on Windows and 16 on Linux and BSD, rounded to a multiple of the frames after which the stream varies. Its length differs, so with random values the sequence on the wire can differ between platforms from frame 16 on; two runs on the same engine give the same.
+- `Math.random` of a user script does not follow the seed.
+- Ostinato 1.3.0 loses these fields without warning when it opens a session or a streams file that has them.
+- A drone without these features (1.3.0) is sent nothing: the whole scenario is refused. With a `seed`, each stream names `core.random_seed`.
+
 ## validate and run
 
-- `validate` without `--online` opens no connection. It cannot check what depends on a drone (the speed, the capabilities of the port). Its result has `agents`, the drones the document names, and `ports` and `streams`, the number of each.
+- `validate` without `--online` opens no connection. It cannot check what depends on a drone (the speed, the capabilities of the port), but it does refuse a length list out of its limits and a `kList` modifier without values. Its result has `agents`, the drones the document names, and `ports` and `streams`, the number of each.
 - `validate --online` connects to each agent, finds each port and checks its speed and capabilities. Nothing is changed.
 - `run --scenario` checks every port of every agent before it changes any: the port exists, is not transmitting, has no streams (or `--replace-streams`), and its speed and capabilities fit. Then it sets each port up and, when all are built, starts them in the order of the document. **The starts are not simultaneous:** they are one RPC call apart.
 - `--timeout` (300 s by default) is one for the whole run. When it passes, the ports still sending are stopped.
@@ -84,7 +122,9 @@ A document with problems gives exit code 2, `error.code` `invalid_scenario` and 
 | `out_of_range` | `line_percent` without speed, a count out of range, a frame length the engine of the port cannot send |
 | `unsupported_feature` | a duration on an interleaved port, or something the engine of the port does not support |
 
-## Example
+## Examples
+
+`tests/data/scenarios/seed-and-lists.json` has a seed, a length list and a modifier with a list of values.
 
 `tests/data/scenarios/two-ports.json`: two drones, one port each.
 

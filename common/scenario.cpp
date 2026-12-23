@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "scenario.h"
 
 #include "packet.h"
+#include "streamrandom.h"
 
 #include <google/protobuf/util/json_util.h>
 
@@ -28,6 +29,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QSet>
 
 #include <cmath>
+#include <limits>
 
 namespace {
 
@@ -226,6 +228,24 @@ ScenarioPort readPort(const QJsonObject &object, const QString &at,
     return port;
 }
 
+// An integer from 0 to 2^63-1, or a decimal text up to 2^64-1
+std::optional<quint64> readSeed(const QJsonValue &value)
+{
+    if (value.isDouble()) {
+        const qint64 number = value.toInteger(-1); // -1 also if not exact
+        if (number >= 0)
+            return quint64(number);
+    } else if (value.isString()) {
+        // toULongLong() alone takes spaces and a sign
+        static const QRegularExpression digits("\\A[0-9]+\\z");
+        bool ok = false;
+        const quint64 number = value.toString().toULongLong(&ok);
+        if (ok && digits.match(value.toString()).hasMatch())
+            return number;
+    }
+    return std::nullopt;
+}
+
 // FCS included. Not StreamBase::frameLenAvg(): it rounds to an integer
 double averageFrameLen(const OstProto::StreamCore &core)
 {
@@ -234,6 +254,16 @@ double averageFrameLen(const OstProto::StreamCore &core)
         return core.frame_len();
     case OstProto::StreamCore::e_fl_imix: // 64, 594 and 1518 as 7:4:1
         return (7 * 64 + 4 * 594 + 1518) / 12.0;
+    case OstProto::StreamCore::e_fl_list: {
+        if (!lengthListProblem(core).isEmpty())
+            return 64; // as StreamBase::frameLen() with such a list
+        double bytes = 0, weights = 0;
+        for (const OstProto::LengthEntry &entry : core.length_list()) {
+            bytes += double(entry.length()) * entry.weight();
+            weights += entry.weight();
+        }
+        return bytes / weights;
+    }
     default:
         if (core.frame_len_min() > core.frame_len_max())
             return core.frame_len_min();
@@ -419,8 +449,15 @@ std::optional<Scenario> scenarioFromJson(const QByteArray &json,
     if (!issues->isEmpty())
         return std::nullopt;
 
-    checkKeys(root, QString(), {"format", "version", "ports"}, issues);
+    checkKeys(root, QString(), {"format", "version", "seed", "ports"}, issues);
     Scenario scenario;
+    if (root.contains("seed")) {
+        scenario.seed = readSeed(root.value("seed"));
+        if (!scenario.seed)
+            add(issues, "invalid_value", "seed", "not a seed",
+                "use an integer from 0 to 2^63-1, or a decimal text up to "
+                "2^64-1");
+    }
     const QJsonArray ports =
         list(root, QString(), "ports", kMaxScenarioPorts, issues);
     for (qsizetype p = 0; p < ports.size(); p++) {
@@ -470,15 +507,22 @@ QByteArray scenarioToJson(const Scenario &scenario)
             {"transmit_mode", QLatin1String(kModes[port.mode])},
             {"streams", streams}});
     }
-    return QJsonDocument(QJsonObject{{"format", QLatin1String(kFormat)},
-                                     {"version", scenario.version},
-                                     {"ports", ports}}).toJson();
+    QJsonObject root{{"format", QLatin1String(kFormat)},
+                     {"version", scenario.version},
+                     {"ports", ports}};
+    if (scenario.seed) // a JSON integer of 2^63 or more would be rounded
+        root["seed"] =
+            *scenario.seed <= quint64(std::numeric_limits<qint64>::max())
+                ? QJsonValue(qint64(*scenario.seed))
+                : QJsonValue(QString::number(*scenario.seed));
+    return QJsonDocument(root).toJson();
 }
 
 QList<ValidationIssue> validateScenario(const Scenario &scenario)
 {
     QList<ValidationIssue> issues;
     QSet<QString> ports;
+    const EngineCapabilities engine = pcapCapabilities();
     for (qsizetype p = 0; p < scenario.ports.size(); p++) {
         const ScenarioPort &port = scenario.ports.at(p);
         const QString at = QStringLiteral("ports[%1].").arg(p);
@@ -506,6 +550,15 @@ QList<ValidationIssue> validateScenario(const Scenario &scenario)
             OstProto::Stream stream = entry.stream;
             applyEntry(entry, port.mode == OstProto::kInterleavedTransmit,
                        std::nullopt, in, &stream, &issues);
+            // What no engine can use. One stream at a time: the others of
+            // refusedStreams() depend on the drone and would fill its limit
+            OstProto::StreamConfigList one;
+            *one.add_stream() = entry.stream;
+            for (const ValidationIssue &issue : refusedStreams(engine, one))
+                if (issue.code == "invalid_value")
+                    add(&issues, "invalid_value",
+                        in + "stream." + issue.field.section('.', 1),
+                        issue.reason, issue.recommendation);
         }
         // is_enabled is false when missing: nobody must think it was sent
         if (!enabled)
@@ -518,12 +571,16 @@ QList<ValidationIssue> validateScenario(const Scenario &scenario)
 
 OstProto::StreamConfigList scenarioStreams(const ScenarioPort &port,
                                            double portSpeedMbps,
-                                           QList<ValidationIssue> *issues)
+                                           QList<ValidationIssue> *issues,
+                                           std::optional<quint64> portSeed)
 {
     OstProto::StreamConfigList streams;
     for (qsizetype i = 0; i < port.streams.size(); i++) {
         OstProto::Stream *stream = streams.add_stream();
         *stream = port.streams.at(i).stream;
+        if (portSeed && !stream->core().has_random_seed())
+            stream->mutable_core()->set_random_seed(
+                streamSeed(*portSeed, stream->stream_id().id()));
         applyEntry(port.streams.at(i),
                    port.mode == OstProto::kInterleavedTransmit, portSpeedMbps,
                    QStringLiteral("streams[%1].").arg(i), stream, issues);

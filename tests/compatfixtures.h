@@ -75,7 +75,24 @@ inline std::vector<std::string> compatFieldsAfterFixtures()
     return {"OstProto.VersionInfo.rpc_features",
             "OstProto.VersionCompatibility.rpc_features",
             "OstProto.PortStats.tx_attempts",
-            "OstProto.PortStats.tx_failures"};
+            "OstProto.PortStats.tx_failures",
+            "OstProto.StreamCore.random_seed",
+            "OstProto.StreamCore.random_algorithm",
+            "OstProto.VariableField.repeat"};
+}
+
+// The same for repeated fields, which are never required
+inline std::vector<std::string> compatRepeatedFieldsAfterFixtures()
+{
+    return {"OstProto.StreamCore.length_list",
+            "OstProto.VariableField.list_values"};
+}
+
+// Enum values added after tests/compat was written: fillMessage() uses the
+// last value before them
+inline std::vector<std::string> compatEnumValuesAfterFixtures()
+{
+    return {"OstProto.StreamCore.e_fl_list", "OstProto.VariableField.kList"};
 }
 
 namespace compatdetail {
@@ -119,7 +136,12 @@ inline void putValue(Message *msg, const FieldDescriptor *f, int depth,
         break;
     case FieldDescriptor::CPPTYPE_ENUM: {
         const auto *e = f->enum_type();
-        const auto *last = e->value(e->value_count() - 1);
+        const std::vector<std::string> after = compatEnumValuesAfterFixtures();
+        int i = e->value_count() - 1;
+        while (std::find(after.begin(), after.end(),
+                         std::string(e->value(i)->full_name())) != after.end())
+            i--;
+        const auto *last = e->value(i);
         add ? r->AddEnum(msg, f, last) : r->SetEnum(msg, f, last);
         break;
     }
@@ -165,7 +187,9 @@ inline void fill(Message *msg, int depth, int maxDepth, bool requiredOnly)
         fields.insert(fields.end(), exts.begin(), exts.end());
     }
 
-    const std::vector<std::string> after = compatFieldsAfterFixtures();
+    std::vector<std::string> after = compatFieldsAfterFixtures();
+    for (const std::string &name : compatRepeatedFieldsAfterFixtures())
+        after.push_back(name);
     for (const FieldDescriptor *f : fields) {
         if (requiredOnly && !f->is_required())
             continue;

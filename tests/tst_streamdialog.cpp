@@ -26,7 +26,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portratecheck.h"
 #include "ratecalc.h"
 #include "statuscolor.h"
+#include "streamchecks.h"
+#include "pythonfileformat.h"
 #include "ui_streamconfigdialog.h"
+
+#include <google/protobuf/text_format.h>
 
 #include <QComboBox>
 #include <QDialog>
@@ -102,6 +106,12 @@ private slots:
     void portRateErrorExamples();
 
     void streamControlTabName();
+
+    void editorUnknownFeatures_data();
+    void editorUnknownFeatures();
+    void editorRefusalNamesStream();
+    void applyRefusalText();
+    void pythonExportRefusesNewFeatures();
 
 private:
     void focusOut(QWidget *w, Qt::FocusReason reason = Qt::TabFocusReason)
@@ -746,6 +756,97 @@ void TestStreamDialog::streamControlTabName()
     const int i = ui.twTopLevel->indexOf(ui.streamControlTab);
     QVERIFY(i >= 0);
     QCOMPARE(ui.twTopLevel->tabText(i), QString("Stream Control"));
+}
+
+void TestStreamDialog::editorUnknownFeatures_data()
+{
+    QTest::addColumn<QString>("text"); // of the stream
+    QTest::addColumn<bool>("unknown");
+
+    const QString payload = "protocol { protocol_id { id: 101 } ";
+    QTest::newRow("plain") << QString("core { frame_len: 64 }") << false;
+    QTest::newRow("seed only") << QString("core { random_seed: 1 }") << false;
+    QTest::newRow("length list")
+        << QString("core { len_mode: e_fl_list }") << true;
+    QTest::newRow("list modifier")
+        << payload + "variable_field { mode: kList list_values: 1 } }" << true;
+    QTest::newRow("repeat 2")
+        << payload + "variable_field { repeat: 2 } }" << true;
+    QTest::newRow("repeat 1")
+        << payload + "variable_field { repeat: 1 } }" << false;
+}
+
+void TestStreamDialog::editorUnknownFeatures()
+{
+    QFETCH(QString, text);
+    QFETCH(bool, unknown);
+    OstProto::Stream stream;
+    stream.mutable_stream_id()->set_id(1);
+    QVERIFY(google::protobuf::TextFormat::MergeFromString(text.toStdString(),
+                                                          &stream));
+    QCOMPARE(streamUsesEditorUnknownFeatures(stream), unknown);
+}
+
+void TestStreamDialog::editorRefusalNamesStream()
+{
+    OstProto::Stream stream;
+    QVERIFY(editorRefusalText(stream, 3).contains("Stream 3 "));
+    // A name of somebody else's file: one line, cut short, kept as text
+    stream.mutable_core()->set_name("<b>a\nb%1" + std::string(200, 'x'));
+    const QString text = editorRefusalText(stream, 3);
+    QVERIFY2(text.contains("Stream \"<b>a b%1xxx"), qPrintable(text));
+    QVERIFY(!text.contains(QString(50, 'x')));
+    QVERIFY(text.contains("scenario"));
+}
+
+void TestStreamDialog::applyRefusalText()
+{
+    OstProto::StreamConfigList streams;
+    for (int i = 0; i < 12; i++) {
+        OstProto::Stream *stream = streams.add_stream();
+        stream->mutable_stream_id()->set_id(i);
+        stream->mutable_core()->set_random_seed(1);
+        if (i != 1)
+            stream->mutable_core()->set_name("s" + std::to_string(i));
+    }
+    const QString text = refusedApplyText(
+        streams, refusedStreams(legacyCapabilities(), streams));
+    QVERIFY2(text.contains("Stream \"s0\": the engine of the port does not "
+                           "support a random seed"), qPrintable(text));
+    QVERIFY(text.contains("Stream 2: "));
+    QVERIFY(text.contains("Stream \"s9\""));
+    QVERIFY(!text.contains("s10"));
+    QVERIFY(text.endsWith("and 2 more"));
+}
+
+void TestStreamDialog::pythonExportRefusesNewFeatures()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath("streams.py");
+    const auto read = [&] {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    QFile old(path);
+    QVERIFY(old.open(QIODevice::WriteOnly));
+    old.write("old");
+    old.close();
+
+    OstProto::StreamConfigList streams;
+    streams.mutable_port_id()->set_id(0);
+    OstProto::Stream *stream = streams.add_stream();
+    stream->mutable_stream_id()->set_id(1);
+    stream->mutable_core()->set_random_seed(7);
+    PythonFileFormat format;
+    QString error;
+    QVERIFY(!format.save(streams, path, error));
+    QVERIFY2(error.contains("core.random_seed of stream 1"),
+             qPrintable(error));
+    QCOMPARE(read(), "old");
+
+    stream->mutable_core()->clear_random_seed();
+    QVERIFY(format.save(streams, path, error));
+    QVERIFY(read().contains("stream_cfg"));
 }
 
 int main(int argc, char *argv[])

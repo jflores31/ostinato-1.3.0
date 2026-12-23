@@ -19,6 +19,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "pythonfileformat.h"
 
+#include "enginecapabilities.h"
+
 #include <google/protobuf/descriptor.h>
 
 #include <QFile>
@@ -55,6 +57,19 @@ bool PythonFileFormat::open(const QString /*fileName*/,
 bool PythonFileFormat::save(const OstProto::StreamConfigList streams,
         const QString fileName, QString &error)
 {
+    // Before the file is truncated: python-ostinato 1.3.0 has none of the
+    // fields of the newer features
+    const QList<ValidationIssue> refused =
+        refusedStreams(legacyCapabilities(), streams);
+    if (!refused.isEmpty()) {
+        const QString field = refused.first().field; // "stream[i].x"
+        error = tr("Not exported: the Python API of Ostinato 1.3.0 has no "
+                   "equivalent for %1 of stream %2")
+            .arg(field.section('.', 1))
+            .arg(field.section('[', 1).section(']', 0, 0).toInt() + 1);
+        return false;
+    }
+
     QFile file(fileName);
     QTextStream out(&file);
     QSet<QString> imports;

@@ -26,6 +26,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "rpcframe.h"
 #include "rpctoken.h"
 #include "scenario.h"
+#include "streamrandom.h"
 #include "version.h"
 
 #include <QCommandLineParser>
@@ -736,7 +737,9 @@ CliExit writeReport(QSaveFile &report, CliExit exit, QJsonObject &doc)
     return exit;
 }
 
-CliExit invalidScenario(QJsonObject &doc, const QList<ValidationIssue> &issues)
+// A document the ports cannot send, with what is wrong with it
+CliExit invalidDocument(QJsonObject &doc, const QList<ValidationIssue> &issues,
+                        const char *code, const QString &message)
 {
     QJsonArray list;
     for (const ValidationIssue &issue : issues)
@@ -745,8 +748,13 @@ CliExit invalidScenario(QJsonObject &doc, const QList<ValidationIssue> &issues)
                                 {"reason", issue.reason},
                                 {"recommendation", issue.recommendation}});
     doc["issues"] = list;
-    return fail(doc, CliExit::Input, "invalid_scenario",
-                "the scenario cannot be run: see issues");
+    return fail(doc, CliExit::Input, code, message);
+}
+
+CliExit invalidScenario(QJsonObject &doc, const QList<ValidationIssue> &issues)
+{
+    return invalidDocument(doc, issues, "invalid_scenario",
+                           "the scenario cannot be run: see issues");
 }
 
 CliExit readScenario(const QString &path, Scenario *scenario, QJsonObject &doc)
@@ -767,30 +775,61 @@ CliExit readScenario(const QString &path, Scenario *scenario, QJsonObject &doc)
 // The agents of a scenario, one connection each
 using Agents = std::map<QString, DroneClient>;
 
+// What the engine of the port can do: that of 1.3.0 if drone does not say
+CliExit portEngine(Target &t, EngineCapabilities *engine, QJsonObject &doc)
+{
+    *engine = legacyCapabilities();
+    if (!t.client->grantedFeature(kRpcFeatureCapabilities))
+        return CliExit::Ok;
+    OstProto::PortCapabilitiesList capabilities;
+    QString error;
+    if (!t.client->call(&OstProto::OstService::Stub::getCapabilities,
+                        portIdList(t), &capabilities, &error))
+        return droneFailure(*t.client, doc, error);
+    const quint32 portId = t.port.port_id().id();
+    QString warning;
+    *engine = portCapabilities(capabilities, portId, &warning);
+    if (!warning.isEmpty())
+        addWarning(doc, (t.agent.isEmpty() ? QString() : t.agent + ' ')
+                            + QStringLiteral("port %1: %2")
+                                  .arg(portId).arg(warning));
+    return CliExit::Ok;
+}
+
+// A stream with what the engine does not have is not sent at all. Lengths out
+// of range are not looked at: they are sent cut, with a warning
+CliExit checkFeatures(Target &t, QJsonObject &doc)
+{
+    EngineCapabilities engine;
+    const CliExit exit = portEngine(t, &engine, doc);
+    if (exit != CliExit::Ok)
+        return exit;
+    const QList<ValidationIssue> issues = refusedStreams(engine, t.streams);
+    if (issues.isEmpty())
+        return CliExit::Ok;
+    return invalidDocument(doc, issues, "invalid_streams",
+                           "the port cannot send the streams: see issues");
+}
+
 // The speed and the capabilities of the port against its part of the scenario:
 // the streams to send go to t.streams, what does not fit to *issues
 CliExit checkFit(Target &t, const ScenarioPort &wanted, qsizetype index,
-                 QList<ValidationIssue> *issues, QJsonObject &doc)
+                 std::optional<quint64> seed, QList<ValidationIssue> *issues,
+                 QJsonObject &doc)
 {
-    const quint32 portId = t.port.port_id().id();
-    EngineCapabilities engine = legacyCapabilities();
-    if (t.client->grantedFeature(kRpcFeatureCapabilities)) {
-        OstProto::PortCapabilitiesList capabilities;
-        QString error;
-        if (!t.client->call(&OstProto::OstService::Stub::getCapabilities,
-                            portIdList(t), &capabilities, &error))
-            return droneFailure(*t.client, doc, error);
-        QString warning;
-        engine = portCapabilities(capabilities, portId, &warning);
-        if (!warning.isEmpty())
-            addWarning(doc, QStringLiteral("%1 port %2: %3")
-                                .arg(t.agent).arg(portId).arg(warning));
-    }
+    EngineCapabilities engine;
+    const CliExit exit = portEngine(t, &engine, doc);
+    if (exit != CliExit::Ok)
+        return exit;
 
     const QString at = QStringLiteral("ports[%1].").arg(index);
     QList<ValidationIssue> found;
     t.mode = wanted.mode;
-    t.streams = scenarioStreams(wanted, t.port.speed(), &found);
+    // The same stream_id on two ports must not send the same frames
+    std::optional<quint64> portSeed;
+    if (seed)
+        portSeed = streamSeed(*seed, quint32(index));
+    t.streams = scenarioStreams(wanted, t.port.speed(), &found, portSeed);
     for (ValidationIssue &issue : found)
         issue.field.prepend(at);
     OstProto::Port asked = t.port;
@@ -879,7 +918,7 @@ CliExit checkScenario(const QCommandLineParser &parser,
         if (exit == CliExit::Ok && forRun)
             exit = checkIdle(t, parser.isSet("replace-streams"), doc);
         if (exit == CliExit::Ok)
-            exit = checkFit(t, wanted, p, &issues, doc);
+            exit = checkFit(t, wanted, p, scenario.seed, &issues, doc);
         if (exit != CliExit::Ok)
             return named(t, exit, doc);
 
@@ -1004,10 +1043,12 @@ CliExit runStreams(DroneClient &client, const QCommandLineParser &parser,
     t.wanted = parser.value("port");
     t.streams = streams;
 
-    // Nothing is changed until both checks have passed
+    // Nothing is changed until all the checks have passed
     CliExit exit = findPort(t, doc);
     if (exit == CliExit::Ok)
         exit = checkIdle(t, parser.isSet("replace-streams"), doc);
+    if (exit == CliExit::Ok)
+        exit = checkFeatures(t, doc);
     if (exit == CliExit::Ok)
         exit = setUp(t, doc);
     QList<QJsonObject> results;

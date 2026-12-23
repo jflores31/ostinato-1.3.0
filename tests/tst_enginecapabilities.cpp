@@ -409,6 +409,128 @@ private slots:
         QVERIFY(!issues.at(0).recommendation.isEmpty());
     }
 
+    void legacyAgentRejectsNewFeatures_data()
+    {
+        QTest::addColumn<QString>("stream");
+        QTest::addColumn<QString>("field");
+
+        const QString on = "core { is_enabled: true ";
+        const QString vf = on + "} protocol { protocol_id { id: 100 } "
+                                "variable_field { ";
+        QTest::newRow("length list")
+            << on + "len_mode: e_fl_list length_list { length: 64 } }"
+            << "stream[0].core.len_mode";
+        QTest::newRow("value list")
+            << vf + "mode: kList list_values: 1 } }"
+            << "stream[0].protocol[0].variable_field[0].mode";
+        QTest::newRow("repeat")
+            << vf + "repeat: 2 } }"
+            << "stream[0].protocol[0].variable_field[0].repeat";
+        QTest::newRow("seed 0")
+            << on + "random_seed: 0 }" << "stream[0].core.random_seed";
+    }
+
+    void legacyAgentRejectsNewFeatures()
+    {
+        QFETCH(QString, stream);
+        QFETCH(QString, field);
+        OstProto::StreamConfigList list;
+        list.mutable_port_id()->set_id(0);
+        addStream(list, stream);
+
+        const EngineCapabilities legacy = legacyCapabilities();
+        const QList<ValidationIssue> issues = validateStreams(legacy, list);
+        QCOMPARE(issues.size(), 1);
+        QCOMPARE(issues.at(0).code, "unsupported_feature");
+        QCOMPARE(issues.at(0).field, field);
+        QCOMPARE(refusedStreams(legacy, list).size(), 1);
+        QCOMPARE(validateStreams(pcapCapabilities(), list).size(), 0);
+    }
+
+    void unknownAlgorithmIsRefused()
+    {
+        OstProto::StreamConfigList list;
+        list.mutable_port_id()->set_id(0);
+        addStream(list, "core { random_seed: 1 random_algorithm: 2 }");
+
+        const QList<ValidationIssue> issues =
+            refusedStreams(pcapCapabilities(), list);
+
+        QCOMPARE(issues.size(), 1);
+        QCOMPARE(issues.at(0).code, "unsupported_feature");
+        QCOMPARE(issues.at(0).field, "stream[0].core.random_algorithm");
+    }
+
+    void badNewFeaturesAreInvalid()
+    {
+        OstProto::StreamConfigList list;
+        list.mutable_port_id()->set_id(0);
+        addStream(list, "core { len_mode: e_fl_list }");
+        addStream(list, "protocol { protocol_id { id: 100 } "
+                        "variable_field { mode: kList } }");
+
+        const QList<ValidationIssue> issues =
+            refusedStreams(pcapCapabilities(), list);
+
+        QCOMPARE(issues.size(), 2);
+        QCOMPARE(issues.at(0).code, "invalid_value");
+        QCOMPARE(issues.at(0).field, "stream[0].core.length_list");
+        QCOMPARE(issues.at(1).code, "invalid_value");
+        QCOMPARE(issues.at(1).field,
+                 "stream[1].protocol[0].variable_field[0].list_values");
+    }
+
+    void listLengthsOutOfRange()
+    {
+        OstProto::StreamConfigList list;
+        list.mutable_port_id()->set_id(0);
+        addStream(list, "core { is_enabled: true len_mode: e_fl_list "
+                        "length_list { length: 4 } length_list { length: 64 } "
+                        "length_list { length: 20000 } }");
+
+        const QList<ValidationIssue> issues =
+            validateStreams(pcapCapabilities(), list);
+
+        QCOMPARE(issues.size(), 2);
+        QCOMPARE(issues.at(0).code, "out_of_range");
+        QCOMPARE(issues.at(0).field, "stream[0].core.length_list[0].length");
+        QCOMPARE(issues.at(1).field, "stream[0].core.length_list[2].length");
+        QCOMPARE(refusedStreams(pcapCapabilities(), list).size(), 0);
+    }
+
+    // Lengths out of range do not count, nor do they hide what comes after
+    // the first kMaxValidationIssues of them
+    void refusedStreamsLeavesLengthsOut()
+    {
+        OstProto::StreamConfigList list;
+        list.mutable_port_id()->set_id(0);
+        for (int i = 0; i < kMaxValidationIssues + 1; i++)
+            addStream(list, "core { is_enabled: true frame_len: 20000 }");
+        addStream(list, "core { is_enabled: true random_seed: 1 }");
+
+        const QList<ValidationIssue> issues =
+            refusedStreams(legacyCapabilities(), list);
+
+        QCOMPARE(issues.size(), 1);
+        QCOMPARE(issues.at(0).field,
+                 QString("stream[%1].core.random_seed")
+                     .arg(kMaxValidationIssues + 1));
+    }
+
+    void pcapManifestHasTheNewNames()
+    {
+        const EngineCapabilities pcap = pcapCapabilities();
+        QVERIFY(pcap.lengthModes.contains("list"));
+        QVERIFY(pcap.fieldModifiers.contains("list"));
+        QCOMPARE(pcap.features, QStringList({"repeat", "seed"}));
+        QVERIFY(!legacyCapabilities().lengthModes.contains("list"));
+
+        QString error;
+        const auto read = EngineCapabilities::fromJson(pcap.toJson(), &error);
+        QVERIFY2(read, qPrintable(error));
+        QVERIFY(*read == pcap);
+    }
+
     void issuesAreBounded()
     {
         OstProto::StreamConfigList list;

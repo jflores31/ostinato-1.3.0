@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "rpctlsstore.h"
 #include "rpctokenstore.h"
 #include "settings.h"
+#include "streamchecks.h"
 
 #include "rpctls.h"
 
@@ -771,6 +772,28 @@ void PortGroup::when_configApply(int portIndex)
         // Close the "applying" message of the ports window
         qWarning("%s: not connected, nothing applied", __FUNCTION__);
         emit applyFinished();
+        return;
+    }
+
+    // Before anything is sent: with one stream the port cannot send, none of
+    // the changes goes, and all stay pending
+    OstProto::StreamConfigList allStreams; // not only the modified ones
+    mPorts[portIndex]->getModifiedStreamsSinceLastSync(allStreams);
+    const QList<ValidationIssue> refused =
+        refusedStreams(mPorts[portIndex]->capabilities(), allStreams);
+    if (!refused.isEmpty()) {
+        const QString reasons = refusedApplyText(allStreams, refused);
+        logError(id(), mPorts[portIndex]->id(), tr("Nothing applied: %1")
+                 .arg(QString(reasons).replace('\n', "; ")));
+        emit applyFinished();
+        // Last: the connection may drop, and mPorts empty, while it is open
+        QMessageBox box(QMessageBox::Warning, tr("Apply"),
+                tr("Nothing was applied: the port cannot send these "
+                   "streams. Delete them, or use a newer drone.\n\n%1")
+                    .arg(reasons),
+                QMessageBox::Ok, mainWindow);
+        box.setTextFormat(Qt::PlainText); // the names come from files
+        box.exec();
         return;
     }
 

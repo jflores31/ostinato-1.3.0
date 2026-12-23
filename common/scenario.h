@@ -55,6 +55,8 @@ struct ScenarioPort {
 
 struct Scenario {
     int version = 1;
+    // Kept apart from the streams, so that the document is written as read
+    std::optional<quint64> seed;
     QList<ScenarioPort> ports;
 };
 
@@ -71,9 +73,11 @@ QByteArray scenarioToJson(const Scenario &);
 // The checks that need no drone
 QList<ValidationIssue> validateScenario(const Scenario &);
 // The streams of the port with 'rate' and 'duration_sec' applied; what cannot
-// be applied goes to *issues, with 'field' relative to the port
-OstProto::StreamConfigList scenarioStreams(const ScenarioPort &,
-                                           double portSpeedMbps,
-                                           QList<ValidationIssue> *issues);
+// be applied goes to *issues, with 'field' relative to the port. With a seed of
+// the port, the streams without one of their own get theirs from it
+OstProto::StreamConfigList scenarioStreams(
+    const ScenarioPort &, double portSpeedMbps,
+    QList<ValidationIssue> *issues,
+    std::optional<quint64> portSeed = std::nullopt);
 
 #endif

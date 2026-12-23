@@ -67,9 +67,21 @@ EngineCapabilities portCapabilities(const OstProto::PortCapabilitiesList &,
 
 struct ValidationIssue { QString code, field, reason, recommendation; };
 
+// The manifest of 1.3.0 with what this PCAP engine adds to it
+EngineCapabilities pcapCapabilities();
+
+// Why the length list of a stream cannot be used; empty if it can
+QString lengthListProblem(const OstProto::StreamCore &);
+
 // What the engine cannot do with these streams, at most kMaxValidationIssues.
-// code: "unsupported_feature" (any stream) | "out_of_range" (enabled streams)
+// code: "unsupported_feature" or "invalid_value" (any stream) | "out_of_range"
+// (enabled streams)
 QList<ValidationIssue> validateStreams(const EngineCapabilities &,
                                        const OstProto::StreamConfigList &);
+
+// validateStreams() without the out_of_range issues: what must not be sent.
+// Lengths out of range are sent cut, with a warning, as in 1.3.0
+QList<ValidationIssue> refusedStreams(const EngineCapabilities &,
+                                      const OstProto::StreamConfigList &);
 
 #endif

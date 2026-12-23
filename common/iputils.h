@@ -23,7 +23,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "uint128.h"
 
 #include <QHostAddress>
-#include <QRandomGenerator>
 
 namespace ipUtils {
 enum AddrMode {
@@ -33,8 +32,11 @@ enum AddrMode {
     kRandom = 3
 };
 
-quint32 inline ipAddress(quint32 baseIp, int prefix, AddrMode mode, int count, 
-                    int index)
+// 'random(word)' gives the random bits, called in kRandom only: word 0 (and
+// word 1 for the low half of an IPv6 address)
+template <typename Random>
+quint32 inline ipAddress(quint32 baseIp, int prefix, AddrMode mode, int count,
+                    int index, Random random)
 {
     int u;
     quint32 mask = ((1<<prefix) - 1) << (32 - prefix);
@@ -61,7 +63,7 @@ quint32 inline ipAddress(quint32 baseIp, int prefix, AddrMode mode, int count,
         break;
     case kRandom:
         subnet = baseIp & mask;
-        host = (QRandomGenerator::global()->generate() & ~mask);
+        host = (quint32(random(0)) & ~mask);
         ip = subnet | host;
         break;
     default:
@@ -72,8 +74,10 @@ quint32 inline ipAddress(quint32 baseIp, int prefix, AddrMode mode, int count,
     return ip;
 }
 
-void inline ipAddress(quint64 baseIpHi, quint64 baseIpLo, int prefix, 
-        AddrMode mode, int count, int index, quint64 &ipHi, quint64 &ipLo)
+template <typename Random>
+void inline ipAddress(quint64 baseIpHi, quint64 baseIpLo, int prefix,
+        AddrMode mode, int count, int index, quint64 &ipHi, quint64 &ipLo,
+        Random random)
 {
     int u, p, q;
     quint64 maskHi = 0, maskLo = 0;
@@ -112,8 +116,8 @@ void inline ipAddress(quint64 baseIpHi, quint64 baseIpLo, int prefix,
                 hostLo = ((baseIpLo & ~maskLo) - u) & ~maskLo;
             } 
             else if (mode==kRandom) {
-                hostHi = QRandomGenerator::global()->generate() & ~maskHi;
-                hostLo = QRandomGenerator::global()->generate() & ~maskLo;
+                hostHi = random(0) & ~maskHi;
+                hostLo = random(1) & ~maskLo;
             }
             ipHi = prefixHi | hostHi;
             ipLo = prefixLo | hostLo;

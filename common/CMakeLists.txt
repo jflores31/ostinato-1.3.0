@@ -52,6 +52,7 @@ add_library(ostproto STATIC
     protocollist.h
     protocollistiterator.h
     streambase.h
+    streamrandom.h
     mac.h
     vlan.h
     svlan.h

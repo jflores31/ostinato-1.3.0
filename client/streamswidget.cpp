@@ -24,6 +24,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "deletebox.h"
 #include "findreplace.h"
 #include "portgrouplist.h"
+#include "streamchecks.h"
 #include "streamconfigdialog.h"
 #include "streamfileformat.h"
 #include "streamlistdelegate.h"
@@ -125,6 +126,26 @@ StreamsWidget::~StreamsWidget()
     delete delegate;
 }
 
+// True after saying why: the dialog would lose what it does not know
+static bool refusedByEditor(QWidget *parent, const Port &port,
+                            const QModelIndexList &indexes)
+{
+    for (const QModelIndex &index : indexes) {
+        OstProto::Stream stream;
+        port.streamByIndex(index.row())->protoDataCopyInto(stream);
+        if (!streamUsesEditorUnknownFeatures(stream))
+            continue;
+        QMessageBox box(QMessageBox::Information,
+                        StreamsWidget::tr("Edit Stream"),
+                        editorRefusalText(stream, index.row() + 1),
+                        QMessageBox::Ok, parent);
+        box.setTextFormat(Qt::PlainText); // the name comes from a file
+        box.exec();
+        return true;
+    }
+    return false;
+}
+
 void StreamsWidget::on_tvStreamList_activated(const QModelIndex & index)
 {
     if (!index.isValid())
@@ -138,6 +159,8 @@ void StreamsWidget::on_tvStreamList_activated(const QModelIndex & index)
     Q_ASSERT(plm->isPort(currentPortIndex_));
 
     Port &curPort = plm->port(currentPortIndex_);
+    if (refusedByEditor(this, curPort, {index}))
+        return;
 
     QList<Stream*> streams;
     streams.append(curPort.mutableStreamByIndex(index.row(), false));
@@ -258,6 +281,8 @@ void StreamsWidget::on_actionEdit_Stream_triggered()
     Q_ASSERT(plm->isPort(currentPortIndex_));
 
     Port &curPort = plm->port(currentPortIndex_);
+    if (refusedByEditor(this, curPort, streamModel->selectedRows()))
+        return;
 
     QList<Stream*> streams;
     foreach(QModelIndex index, streamModel->selectedRows())

@@ -505,7 +505,7 @@ Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─�
 - **Lista de longitudes:** un round-robin ponderado suave (el de nginx), con un periodo igual a la suma de los pesos. Ese periodo entra en el recuento de variaciones del stream.
 - **`repeat = N`:** cada valor se repite N paquetes. El desbordamiento da la vuelta dentro de `count`, como hoy (la política queda documentada).
 
-- [ ] **Paso 1: tests que fallan:**
+- [x] **Paso 1: tests que fallan:** (el brief cambia las sales y el código de salida de `run`: 2, no 4)
   - **`tst_generation`:**
     - `sameSeedSameFrames`: dos `StreamBase` del mismo stream con semilla, objetos distintos, dan los mismos bytes en 1000 tramas con longitud, campo y payload aleatorios;
     - `differentSeedDifferentFrames`;
@@ -519,10 +519,10 @@ Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─�
   - **`tst_cli`:** `runValidatesBeforeTouchingPort`: contra un `FakeDrone` sin el bit de capacidades, un escenario con lista de longitudes sale con 4, nombra la función, y `FakeDrone` no recibe ningún `deleteStream`, `addStream` ni `modifyStream`.
   - **`tst_compatfixtures`:** pasa sin regenerar.
   - **`tst_streamrandom`:** sigue igual.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3:** implementar.
-- [ ] **Paso 4:** ctest en las cinco configuraciones; `tst_txbench` dentro del margen.
-- [ ] **Paso 5:** commit `feat: seeded repeatable generation, weighted length lists and list or repeat field modifiers`.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar.
+- [x] **Paso 4:** ctest en las cinco configuraciones; `tst_txbench` dentro del margen.
+- [x] **Paso 5:** commit `feat: seeded repeatable generation, weighted length lists and list or repeat field modifiers`.
 
 ---
 

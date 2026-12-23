@@ -86,6 +86,44 @@ void addUnresolvedStream(BenchPort &port)
     port.setDirty();
 }
 
+// A stream with that core is not sent: prepare() fails naming 'reason', with
+// a list already built too, and nothing is started
+void expectRefused(const OstProto::StreamCore &core, const QString &reason)
+{
+    OstProto::Stream proto;
+    *proto.mutable_core() = core;
+    BenchPort port;
+    auto *stream = new StreamBase(port.id());
+    stream->protoDataCopyFrom(proto);
+    stream->setId(7);
+    port.addStream(stream);
+    port.setDirty();
+    PcapBackend backend(&port);
+
+    for (int i = 0; i < 2; i++) {
+        const BackendResult result = backend.prepare();
+        QVERIFY(!result.ok);
+        QVERIFY2(result.error.startsWith("stream 7: "),
+                 qPrintable(result.error));
+        QVERIFY2(result.error.contains(reason), qPrintable(result.error));
+        QCOMPARE(backend.state(), JobState::Failed);
+        QCOMPARE(port.appendedPackets(), quint64(0));
+        QVERIFY(port.isDirty());
+        QVERIFY(!backend.start().ok);
+    }
+
+    // What the build RPC does, without asking the backend
+    port.updatePacketList();
+    QVERIFY(!backend.prepare().ok);
+    QVERIFY(!backend.start().ok);
+    QCOMPARE(port.startCalls(), 0);
+
+    // A disabled stream is not sent: it does not count
+    stream->setEnabled(false);
+    port.setDirty();
+    QVERIFY(backend.prepare().ok);
+}
+
 } // namespace
 
 class TestPcapBackend : public QObject
@@ -214,6 +252,25 @@ private slots:
         QCOMPARE(port.startCalls(), 1);
     }
 
+    void prepareRefusesABadLengthList()
+    {
+        OstProto::StreamCore core;
+        core.set_is_enabled(true);
+        core.set_len_mode(OstProto::StreamCore::e_fl_list);
+        core.add_length_list()->set_length(64);
+        core.mutable_length_list(0)->set_weight(0);
+        expectRefused(core, "weight");
+    }
+
+    void prepareRefusesAnUnknownAlgorithm()
+    {
+        OstProto::StreamCore core;
+        core.set_is_enabled(true);
+        core.set_random_seed(1);
+        core.set_random_algorithm(2);
+        expectRefused(core, "algorithm");
+    }
+
     void unresolvedMacIsAWarning()
     {
         BenchPort port;
@@ -327,6 +384,10 @@ private slots:
         QCOMPARE(caps.engineVersion, QString(version));
         QCOMPARE(caps.minFrameBytes, 5);
         QCOMPARE(caps.maxFrameBytes, 16388);
+        QCOMPARE(caps.lengthModes, pcapCapabilities().lengthModes);
+        QCOMPARE(caps.fieldModifiers, pcapCapabilities().fieldModifiers);
+        QCOMPARE(caps.features, pcapCapabilities().features);
+        QVERIFY(caps.lengthModes.contains("list"));
     }
 
     void validateReportsFrameAboveMax()

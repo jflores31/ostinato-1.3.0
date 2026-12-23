@@ -159,6 +159,12 @@ ost_add_test(tst_netinput
     INCLUDES ${PROJECT_SOURCE_DIR}/server ${PROJECT_SOURCE_DIR}/common
              ${PROJECT_SOURCE_DIR}/rpc)
 
+# Streams with a seed, a weighted length list and modifiers with a list or a
+# repetition (common/streamrandom.h, streambase.cpp, abstractprotocol.cpp)
+ost_add_test(tst_generation
+    SOURCES linkstubs.cpp
+    LIBS ostproto ostversion)
+
 # Capability manifest of an engine, validation of streams against it and life
 # cycle of a job (common/enginecapabilities.*, server/trafficbackend.h)
 ost_add_test(tst_enginecapabilities
