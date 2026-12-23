@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "abstractport.h"
 #include "packetsequence.h"
 #include "statstuple.h"
+#include "txpacket.h"
 
 #include <QMutex>
 #include <QThread>
@@ -127,6 +128,10 @@ private:
     // XXX: Ttag related; updated during Tx
     int ttagMarkerIndex_;
     quint64 nextTtagPkt_{0};
+
+    // Sequence numbers of the list: built with it, updated during Tx
+    SequenceCounters sequence_;
+    friend class TestPcapBackend; // reads the list and its counters
 
     // XXX: Updated during Tx, only by the Tx thread. stats_->pkts counts
     // only the packets sent; txPktsAttempted_ counts every packet passed

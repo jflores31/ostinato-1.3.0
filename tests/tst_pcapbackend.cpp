@@ -34,6 +34,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #ifdef Q_OS_LINUX
 #include "pcaptransmitter.h"
+#include "pcaptxthread.h"
 #endif
 
 #include <QTest>
@@ -487,6 +488,61 @@ private slots:
             tx.start();
             QTRY_VERIFY(!tx.isRunning());
             QCOMPARE(stats.txAttempts, quint64(4));
+        }
+        pcap_close(dead);
+    }
+
+    // A list with sequence numbers: the failed sends are counted, no number
+    // is used up and the list is left as it was built
+    void realThreadWithSequenceKeepsItsList()
+    {
+        pcap_t *dead = pcap_open_dead(DLT_EN10MB, 65535);
+        QVERIFY(dead);
+        StatsTuple stats{};
+        {
+            PcapTxThread tx("ost-no-such-device");
+            tx.setHandle(dead);
+            tx.setStats(&stats, nullptr);
+            // 64 bytes: payload and the trailer of a stream with sequence
+            // numbers (common/sign.h)
+            uchar packet[64] = {};
+            const uchar trailer[] = {0x00, 0, 0, 0, 0, 0x86, 0x00, 0x24,
+                0x00, 0x00, 0x07, 0x61, 0x00, 0x22, 0x1d, 0x10, 0xc0, 0xda};
+            memcpy(packet + sizeof(packet) - sizeof(trailer), trailer,
+                   sizeof(trailer));
+            tx.loopNextPacketSet(100, 1, 0, 0);
+            for (int i = 0; i < 100; i++)
+                QVERIFY(tx.appendToPacketList(0, i * 1000, packet,
+                                              sizeof(packet)));
+            tx.setPacketListLoopMode(false, 0, 0);
+            tx.setPacketListTtagMarkers({}, 0);
+            QVERIFY(!tx.sequence_.isEmpty());
+
+            const pcap_send_queue *queue =
+                tx.packetSequenceList_.at(0)->sendQueue_;
+            const QByteArray built(queue->buffer, int(queue->len));
+            tx.start();
+            QTRY_VERIFY(!tx.isRunning());
+            tx.wait();
+
+            QCOMPARE(quint64(stats.attempts), quint64(100));
+            QCOMPARE(quint64(stats.failures), quint64(100));
+            QCOMPARE(quint64(stats.pkts), quint64(0));
+            QCOMPARE(QByteArray(queue->buffer, int(queue->len)), built);
+
+            // The copy in the list, sent once more: it is numbered, and no
+            // failed send has used up a number
+            uchar *first = reinterpret_cast<uchar*>(queue->buffer)
+                + sizeof(pcap_pkthdr);
+            quint32 seq = 99;
+            quint8 job = 0;
+            uint guid = 0;
+            sendTxPacket([&](const uchar *p, int l) {
+                SignProtocol::packetSequence(p, l, &guid, &seq, &job);
+                return 0;
+            }, first, int(sizeof(packet)), false, 0, &tx.sequence_);
+            QCOMPARE(guid, 7u);
+            QCOMPARE(seq, quint32(0));
         }
         pcap_close(dead);
     }

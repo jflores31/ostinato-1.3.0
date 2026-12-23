@@ -123,6 +123,7 @@ void PcapTxThread::clearPacketList()
         delete packetSequenceList_.takeFirst();
 
     packetListMemory_.clear();
+    sequence_.clear();
 
     currentPacketSequence_ = NULL;
     repeatSequenceStart_ = -1;
@@ -211,6 +212,13 @@ bool PcapTxThread::appendToPacketList(long sec, long nsec,
     if (currentPacketSequence_->appendPacket(&pktHdr, (u_char*) packet) < 0)
     {
         op = false;
+    }
+    else
+    {
+        // The copy in the queue, after its header, is the one that is sent
+        sequence_.add(reinterpret_cast<uchar*>(
+                    currentPacketSequence_->lastPacket_) + sizeof(pktHdr),
+                length);
     }
 
     packetCount_++;
@@ -389,10 +397,11 @@ _restart:
                 TimeStamp ovrStart, ovrEnd;
 
                 // Use Windows-only pcap_sendqueue_transmit() if duration < 1s
-                // and no stream timing is configured and the link type of
-                // the device takes send queues (not Npcap's loopback adapter)
+                // and no stream timing is configured, no packet is numbered
+                // and the link type of the device takes send queues (not
+                // Npcap's loopback adapter)
                 if (sendQueueUsable_ && seq->usecDuration_ <= long(1e6)
-                        && firstTtagPkt_ < 0) {
+                        && firstTtagPkt_ < 0 && sequence_.isEmpty()) {
                     getTimeStamp(&ovrStart);
                     // Returns the number of bytes of the send queue buffer
                     // actually sent; less than queue->len means an error
@@ -535,6 +544,7 @@ void PcapTxThread::start()
     // thread that has not ended, and state_ would stay kNotStarted for ever
     wait();
     stop_ = false; // still set after a stop() in the gap of the last packet
+    sequence_.startJob(); // the TX thread uses the counters
     state_ = kNotStarted;
     QThread::start();
 
@@ -572,6 +582,7 @@ int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
     TimeStamp ovrStart, ovrEnd;
     struct timeval ts;
     pcap_send_queue *queue = seq->sendQueue_;
+    SequenceCounters *sequence = sequence_.isEmpty() ? nullptr : &sequence_;
     struct pcap_pkthdr *hdr = (struct pcap_pkthdr*) queue->buffer;
     char *end = queue->buffer + queue->len;
 
@@ -646,10 +657,11 @@ int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
 
         Q_ASSERT(pktLen > 0);
 
-        // Writes the T-Tag (if any), sends and always restores the packet
+        // Writes the T-Tag and the sequence number (if any), sends and always
+        // restores the packet
         bool sent = sendTxPacket([p](const uchar *data, int len) {
                         return pcap_sendpacket(p, data, len);
-                    }, pkt, pktLen, ttagPkt, ttagId);
+                    }, pkt, pktLen, ttagPkt, ttagId, sequence);
         txPktsAttempted_++;
         stats_->attempts++;
 

@@ -18,14 +18,19 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _TX_PACKET_H
 #define _TX_PACKET_H
 
-// Helpers of the TX loop (PcapTxThread): send one packet with its T-Tag, warn
-// about send failures at a limited rate and count the packets of a partly sent
-// send queue. Only inline functions and templates, no pcap, so that they can
-// be unit tested without a network adapter.
+// Helpers of the TX loop (PcapTxThread): send one packet with its T-Tag and
+// sequence number, warn about send failures at a limited rate and count the
+// packets of a partly sent send queue. Only inline functions and templates, no
+// pcap, so that they can be unit tested without a network adapter.
 
+#include "packet.h"
 #include "sign.h"
 #include "streamstats.h"
 
+#include <QHash>
+#include <QList>
+#include <QRandomGenerator>
+#include <QtEndian>
 #include <QtGlobal>
 
 #include <algorithm>
@@ -39,12 +44,187 @@ constexpr int kTtagTypeLenOffset = 5; // TypeLen byte: 0x22 placeholder, 0x23 ac
 constexpr int kTtagValueOffset = 6;   // TtagId byte
 constexpr int kMinTtagPktLen = 6;     // shortest packet that can hold a T-Tag
 
-// Writes the T-Tag (if 'ttag') into the packet, calls send(pkt, pktLen) and
-// puts back the original bytes of the packet, whatever send did. Returns true
-// only if send returned 0 (as pcap_sendpacket does on success). A packet too
-// short for a T-Tag is neither touched nor sent.
+// The sequence TLV of a stream with sequence_numbers, before the Tx port one
+// (see common/sign.h):
+//   | End | job | sequence | 0x86 | Tx port | GUID | T-Tag | magic(4)
+//   len-18  len-17   -16      len-13          len-10
+constexpr int kSequenceTrailerSize = 18;   // the whole trailer
+constexpr int kSequenceValueOffset = 17;   // job (1 byte) and sequence (3)
+constexpr int kSequenceTypeLenOffset = 13; // 0x86 in the list, 0x85 as sent
+constexpr int kSequenceGuidOffset = 10;    // the 3 bytes of the GUID
+
+// The sequence counters of a packet list, one per GUID: streams that share a
+// GUID share its sequence, because the receiver tells them apart by nothing
+// else. While a packet is in the list its slot for the sequence holds the
+// index of its entry here
+class SequenceCounters
+{
+public:
+    // A new list
+    void clear()
+    {
+        entries_.clear();
+        counters_.clear();
+        entryOfKey_.clear();
+        counterOfGuid_.clear();
+    }
+
+    // 'pkt' is in the list: its slot gets its index. Other packets are left
+    // alone
+    void add(uchar *pkt, int pktLen)
+    {
+        if (!isMarked(pkt, pktLen))
+            return;
+
+        const uchar *g = pkt + pktLen - kSequenceGuidOffset;
+        const quint32 guid = quint32(g[0]) << 16 | quint32(g[1]) << 8 | g[2];
+        quint8 protocol = 0;
+        int cksum = Packet::l4ChecksumOffset(pkt, pktLen, &protocol);
+        // Only a checksum that ends before the signature
+        if (cksum + 2 > pktLen - kSequenceTrailerSize)
+            cksum = 0;
+        const bool udp = cksum && protocol == Packet::kIpProtoUdp;
+
+        const quint64 key = quint64(guid) << 32 | quint64(cksum) << 1
+            | quint64(udp);
+        auto entry = entryOfKey_.constFind(key);
+        if (entry == entryOfKey_.constEnd()) {
+            auto counter = counterOfGuid_.constFind(guid);
+            if (counter == counterOfGuid_.constEnd()) {
+                counter = counterOfGuid_.insert(guid,
+                                                quint32(counters_.size()));
+                counters_.append(0);
+            }
+            entries_.append({*counter, quint16(cksum), udp});
+            entry = entryOfKey_.insert(key, quint32(entries_.size() - 1));
+        }
+        const quint32 index = *entry;
+        std::memcpy(pkt + pktLen - kSequenceValueOffset, &index,
+                    sizeof(index));
+    }
+
+    // No packet to number
+    bool isEmpty() const { return entries_.isEmpty(); }
+
+    // A new transmission: from 0, with the next job
+    void startJob()
+    {
+        job_++;
+        counters_.fill(0);
+    }
+
+    // Sends the packet, numbered and with its checksum corrected if add() took
+    // it, and puts its bytes back. The number is used up only if the send is
+    // done: a local failure is not a gap on the wire
+    template <class SendFn>
+    bool sendNumbered(SendFn &&send, uchar *pkt, int pktLen)
+    {
+        if (!isMarked(pkt, pktLen))
+            return send(pkt, pktLen) == 0;
+
+        uchar *value = pkt + pktLen - kSequenceValueOffset;
+        quint32 index;
+        std::memcpy(&index, value, sizeof(index));
+        if (index >= quint32(entries_.size()))
+            return send(pkt, pktLen) == 0;
+        const Entry &entry = entries_.at(index);
+
+        // Put back the original bytes when leaving, also if send throws
+        struct Restore
+        {
+            uchar *value;
+            uchar *cksum; // null: none
+            uchar origValue[5]; // with the TypeLen byte
+            uchar origCksum[2];
+            ~Restore()
+            {
+                std::memcpy(value, origValue, sizeof(origValue));
+                if (cksum)
+                    std::memcpy(cksum, origCksum, sizeof(origCksum));
+            }
+        } restore = { value, entry.cksum ? pkt + entry.cksum : nullptr,
+                      {}, {} };
+        std::memcpy(restore.origValue, value, sizeof(restore.origValue));
+        if (restore.cksum)
+            std::memcpy(restore.origCksum, restore.cksum,
+                        sizeof(restore.origCksum));
+
+        quint32 &counter = counters_[entry.counter];
+        qToBigEndian(quint32(job_) << 24 | (counter & 0xFFFFFF), value);
+        pkt[pktLen - kSequenceTypeLenOffset] = SignProtocol::kTypeLenSequence;
+        if (entry.cksum)
+            fixChecksum(pkt, pktLen, entry);
+
+        const bool sent = send(pkt, pktLen) == 0;
+        if (sent)
+            counter++;
+        return sent;
+    }
+
+private:
+    struct Entry
+    {
+        quint32 counter; // in counters_
+        quint16 cksum;   // offset of the L4 checksum, 0: none to correct
+        bool udp;
+    };
+
+    // The trailer StreamBase writes for a stream with sequence numbers
+    static bool isMarked(const uchar *pkt, int pktLen)
+    {
+        return pktLen >= kSequenceTrailerSize
+            && pkt[pktLen - kSequenceTrailerSize] == SignProtocol::kTypeLenEnd
+            && pkt[pktLen - kSequenceTypeLenOffset]
+                    == SignProtocol::kTypeLenSequencePlaceholder
+            && pkt[pktLen - kSequenceGuidOffset + 3]
+                    == SignProtocol::kTypeLenGuid
+            && qFromBigEndian<quint32>(pkt + pktLen - 4)
+                    == SignProtocol::magic();
+    }
+
+    // RFC 1624: HC' = ~(~HC + ~m + m'), over the bytes of the trailer that may
+    // differ from those StreamBase summed: the 0x86 mark, a slot of zeros and
+    // an empty T-Tag
+    static void fixChecksum(uchar *pkt, int pktLen, const Entry &entry)
+    {
+        const quint16 old = qFromBigEndian<quint16>(pkt + entry.cksum);
+        if (entry.udp && old == 0) // no checksum
+            return;
+
+        quint32 sum = quint16(~old);
+        // A byte is the high or the low half of a word of the sum by its
+        // distance to the checksum, which starts one
+        const auto change = [&](int fromEnd, int was) {
+            const int at = pktLen - fromEnd;
+            const int shift = (at - entry.cksum) & 1 ? 0 : 8;
+            sum += quint16(~(was << shift)) + (quint32(pkt[at]) << shift);
+        };
+        for (int i = kSequenceValueOffset; i > kSequenceTypeLenOffset; i--)
+            change(i, 0);
+        change(kSequenceTypeLenOffset,
+               SignProtocol::kTypeLenSequencePlaceholder);
+        change(kTtagValueOffset, 0);
+        change(kTtagTypeLenOffset, SignProtocol::kTypeLenTtagPlaceholder);
+        while (sum >> 16)
+            sum = (sum & 0xFFFF) + (sum >> 16);
+
+        quint16 cksum = quint16(~sum);
+        if (entry.udp && cksum == 0) // 0 would say there is none
+            cksum = 0xFFFF;
+        qToBigEndian(cksum, pkt + entry.cksum);
+    }
+
+    QList<Entry> entries_;
+    QList<quint32> counters_; // packets sent, one per GUID
+    QHash<quint64, quint32> entryOfKey_; // GUID, checksum offset and UDP
+    QHash<quint32, quint32> counterOfGuid_;
+    // Random at first: a restarted drone does not repeat its last job
+    quint8 job_ = quint8(QRandomGenerator::global()->generate());
+};
+
+// The T-Tag part of sendTxPacket()
 template <class SendFn>
-bool sendTxPacket(SendFn &&send, uchar *pkt, int pktLen, bool ttag,
+bool sendTtagPacket(SendFn &&send, uchar *pkt, int pktLen, bool ttag,
         quint8 ttagId)
 {
     if (!ttag)
@@ -76,6 +256,25 @@ bool sendTxPacket(SendFn &&send, uchar *pkt, int pktLen, bool ttag,
     pkt[pktLen - kTtagValueOffset] = ttagId;
 
     return send(pkt, pktLen) == 0;
+}
+
+// Writes the T-Tag (if 'ttag') into the packet, calls send(pkt, pktLen) and
+// puts back the original bytes of the packet, whatever send did. Returns true
+// only if send returned 0 (as pcap_sendpacket does on success). A packet too
+// short for a T-Tag is neither touched nor sent. With 'sequence', a packet of
+// its list is also numbered for the send (SequenceCounters).
+template <class SendFn>
+bool sendTxPacket(SendFn &&send, uchar *pkt, int pktLen, bool ttag,
+        quint8 ttagId, SequenceCounters *sequence = nullptr)
+{
+    if (!sequence)
+        return sendTtagPacket(send, pkt, pktLen, ttag, ttagId);
+
+    // Numbered inside the send, so that the T-Tag is already in and the
+    // checksum covers both
+    return sendTtagPacket([&](uchar *p, int l) {
+        return sequence->sendNumbered(send, p, l) ? 0 : -1;
+    }, pkt, pktLen, ttag, ttagId);
 }
 
 // A failure warning is logged for the 1st failure and then once every

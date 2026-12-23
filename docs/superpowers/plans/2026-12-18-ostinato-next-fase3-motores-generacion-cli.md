@@ -581,7 +581,7 @@ ScheduleReport interleavedScheduleReport(const QList<InterleavedStream> &, quint
   bool sendTxPacket(SendFn &&send, uchar *pkt, int pktLen, bool ttag, quint8 ttagId, const SeqStamp *stamp);
   ```
 
-- [ ] **Paso 1: tests que fallan:**
+- [x] **Paso 1: tests que fallan:**
   - **`tst_sign`:** `sequenceRoundTrip`, `sequenceShortPackets_data`, `sequenceForgedLen`, `sequenceAbsentIsFalse` y `oldParserSkipsNewTlvs` (`packetGuid` y `packetTtagId` siguen dando lo mismo).
   - **`tst_txpacket`:**
     - `stampWritesSeqAndJobAndRestores`;
@@ -590,11 +590,11 @@ ScheduleReport interleavedScheduleReport(const QList<InterleavedStream> &, quint
     - `shortPacketNotStamped`: se envía igual, sin sellar, y se restaura;
     - `ordinalOutOfRangeNotStamped`.
   - **`tst_txbench`:** filas con sello; sin reservas.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3:** implementar.
-- [ ] **Paso 4:** ctest en las cinco configuraciones; `tst_txbench` dentro del margen para las filas sin sello.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar.
+- [x] **Paso 4:** ctest en las cinco configuraciones; `tst_txbench` dentro del margen para las filas sin sello. **El margen no se cumple** (de +10 a +19 %, menos de 1 ns por paquete; aceptado, ver el brief).
 - [ ] **Paso 5 (Opus, con tu aprobación):** captura del loopback durante 1000 paquetes con secuencia; la secuencia va de 0 a 999 y la ejecución es la misma en todos.
-- [ ] **Paso 6:** commit `feat: per-stream sequence numbers and job ids in the packet signature`.
+- [x] **Paso 6:** commit `feat: per-stream sequence numbers and job ids in the packet signature`.
 
 ---
 

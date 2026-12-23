@@ -123,34 +123,59 @@ void TestTxBench::sendTxPacket_data()
 {
     QTest::addColumn<int>("len");
     QTest::addColumn<bool>("ttag");
+    QTest::addColumn<bool>("numbered");
 
-    QTest::newRow("64 bytes") << 64 << false;
-    QTest::newRow("64 bytes, T-Tag") << 64 << true;
-    QTest::newRow("1518 bytes") << 1518 << false;
-    QTest::newRow("1518 bytes, T-Tag") << 1518 << true;
+    QTest::newRow("64 bytes") << 64 << false << false;
+    QTest::newRow("64 bytes, T-Tag") << 64 << true << false;
+    QTest::newRow("1518 bytes") << 1518 << false << false;
+    QTest::newRow("1518 bytes, T-Tag") << 1518 << true << false;
+    QTest::newRow("64 bytes, sequence") << 64 << false << true;
+    QTest::newRow("1518 bytes, sequence") << 1518 << false << true;
 }
 
 void TestTxBench::sendTxPacket()
 {
     QFETCH(int, len);
     QFETCH(bool, ttag);
+    QFETCH(bool, numbered);
 
     // No byte is zero, the last one is never touched by the T-Tag
     QByteArray pkt(len, 0);
     for (int i = 0; i < len; i++)
         pkt[i] = char(i % 251 + 1);
-    const QByteArray original = pkt;
     uchar *data = reinterpret_cast<uchar*>(pkt.data());
+    SequenceCounters counters;
+    if (numbered) {
+        // IPv4 (not a fragment) and UDP, so that the checksum is corrected,
+        // and the trailer of a stream with sequence numbers
+        const quint32 magic = SignProtocol::magic();
+        const uchar trailer[] = {0x00, 0, 0, 0, 0, 0x86, 0x00, 0x24,
+            0x00, 0x00, 0x01, 0x61, 0x00, 0x22, uchar(magic >> 24),
+            uchar(magic >> 16), uchar(magic >> 8), uchar(magic)};
+        memcpy(data + len - sizeof(trailer), trailer, sizeof(trailer));
+        data[12] = 0x08;
+        data[13] = 0x00;
+        data[14] = 0x45;
+        data[20] = data[21] = 0;
+        data[23] = 17;
+        counters.add(data, len);
+        QVERIFY(!counters.isEmpty());
+    }
+    SequenceCounters *sequence = numbered ? &counters : nullptr;
+    const QByteArray original = pkt;
 
     // One call, one send; the packet is the same afterwards
     int sends = 0;
-    const bool ok = ::sendTxPacket([&](const uchar *, int) {
+    QByteArray seen;
+    const bool ok = ::sendTxPacket([&](const uchar *p, int l) {
         sends++;
+        seen = QByteArray(reinterpret_cast<const char*>(p), l);
         return 0;
-    }, data, len, ttag, 0x5c);
+    }, data, len, ttag, 0x5c, sequence);
     QVERIFY(ok);
     QCOMPARE(sends, 1);
     QCOMPARE(pkt, original);
+    QCOMPARE(seen != original, ttag || numbered);
 
     quint64 sink = 0;
     bool lastOk = false;
@@ -158,7 +183,7 @@ void TestTxBench::sendTxPacket()
         lastOk = ::sendTxPacket([&](const uchar *p, int l) {
             sink += p[l - 1];
             return 0;
-        }, data, len, ttag, 0x5c);
+        }, data, len, ttag, 0x5c, sequence);
     }
     QVERIFY(lastOk);
     QVERIFY(sink != 0);

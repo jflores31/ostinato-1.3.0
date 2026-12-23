@@ -93,6 +93,28 @@ These are fields of the stream (`common/protocol.proto`). They need a drone that
 - Ostinato 1.3.0 loses these fields without warning when it opens a session or a streams file that has them.
 - A drone without these features (1.3.0) is sent nothing: the whole scenario is refused. With a `seed`, each stream names `core.random_seed`.
 
+## Sequence numbers
+
+`sequence_numbers` in the signature of a stream numbers every packet drone sends of it, so that a receiver can count loss, duplicates and reordering (drone does not count them yet). The GUI has no control for it: a stream that has it keeps it.
+
+```json
+{"protocol_id": {"id": 105}, "[OstProto.sign]": {"stream_guid": 1, "sequence_numbers": true}}
+```
+
+- The signature takes 5 more bytes (18 in all): a job (8 bits, another one for each transmit) and a sequence number (24 bits, from 0; it wraps every 16 777 216 packets). Streams with the same `stream_guid` share one sequence.
+- A number is used up only when the packet is sent: a local send failure leaves no gap.
+- The signature has to be the last thing of the frame: a Payload protocol before it fills the rest (without one, a frame longer than the headers and the signature is padded after it). A frame too short is cut at its end, without a warning. Either way it then has no signature at all. Shortest `frame_len` (FCS included) of a stream with a Payload protocol:
+
+| Signature | Bytes | IPv4/UDP | with VLAN | IPv4/TCP | IPv6/UDP |
+|---|---|---|---|---|---|
+| without sequence numbers | 13 | 64 | 64 | 72 | 80 |
+| with them | 18 | **65** | 69 | 77 | 85 |
+
+- One byte less works only with no Payload protocol, where the headers and the signature are the whole frame (64, 68, 76 and 84 with sequence numbers): a payload with no room still writes 1 byte.
+- A list with numbered packets is sent packet by packet, on Windows too (without the send queue of Npcap): it is slower at high rates.
+- drone corrects the TCP, UDP, ICMP, IGMP and ICMPv6 checksum as it writes the number. It does not correct the inner checksum of a tunnel (IP over IP, GRE), one behind AH or ESP, in an 802.3 (LLC/SNAP) frame, or of a datagram whose signature is in a fragment other than the first. A checksum typed by hand moves by the same difference: a wrong one stays wrong. If an IP or UDP length typed by hand leaves the signature out of the datagram, a right checksum goes out wrong.
+- A drone without the feature (1.3.0) is sent nothing: the whole scenario is refused. One that receives these frames counts their GUID as always.
+
 ## validate and run
 
 - `validate` without `--online` opens no connection. It cannot check what depends on a drone (the speed, the capabilities of the port), but it does refuse a length list out of its limits and a `kList` modifier without values. Its result has `agents`, the drones the document names, and `ports` and `streams`, the number of each.

@@ -306,6 +306,8 @@ private slots:
                        .arg(protocol);
         addStream(list, all);
         addStream(list, "core { is_enabled: true frame_len: 46 }");
+        addStream(list, "protocol { protocol_id { id: 105 } "
+                        "[OstProto.sign] { sequence_numbers: false } }");
 
         QCOMPARE(validateStreams(caps, list).size(), 0);
     }
@@ -428,6 +430,11 @@ private slots:
             << "stream[0].protocol[0].variable_field[0].repeat";
         QTest::newRow("seed 0")
             << on + "random_seed: 0 }" << "stream[0].core.random_seed";
+        QTest::newRow("sequence numbers")
+            << on + "} protocol { protocol_id { id: 100 } } "
+                    "protocol { protocol_id { id: 105 } [OstProto.sign] { "
+                    "sequence_numbers: true } }"
+            << "stream[0].protocol[1].sequence_numbers";
     }
 
     void legacyAgentRejectsNewFeatures()
@@ -523,6 +530,8 @@ private slots:
         QVERIFY(pcap.lengthModes.contains("list"));
         QVERIFY(pcap.fieldModifiers.contains("list"));
         QCOMPARE(pcap.features, QStringList({"repeat", "seed"}));
+        QCOMPARE(pcap.signatures,
+                 QStringList({"guid", "ttag", "sequence"}));
         QVERIFY(!legacyCapabilities().lengthModes.contains("list"));
 
         QString error;

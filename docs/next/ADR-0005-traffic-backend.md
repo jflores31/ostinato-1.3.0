@@ -41,7 +41,7 @@ The Master Plan forbids this: a function that an engine does not support gives a
      "transmit_modes": ["sequential", "interleaved"],
      "length_modes": ["fixed", "increment", "decrement", "random", "imix", "list"],
      "field_modifiers": ["increment", "decrement", "random", "list"],
-     "signatures": ["guid", "ttag"],
+     "signatures": ["guid", "ttag", "sequence"],
      "protocols": [100, 101, 102],
      "limits": {"min_frame_bytes": 5, "max_frame_bytes": 16388, "max_ports": null},
      "timestamp": {"source": "software", "resolution_ns": 1000, "accuracy_known": false}
@@ -53,7 +53,7 @@ The Master Plan forbids this: a function that an engine does not support gives a
    - **Frame lengths include the FCS**, as `frame_len` does. The pcap port builds up to 16384 bytes without the FCS, so it sends 16388 whole **[observed]** `common/streambase.cpp:626-634`, `client/framecutwarning.h`. The minimum is 5, one byte plus the FCS: a shorter frame is not sent. It is **not** 64: drone sends shorter frames today, and the streams of an imported capture have them.
    - **`rate_units` are the units the engine takes in a stream.** Bits per second and line percentage are converted to pps by the scenario (OST-404a) before they reach drone.
    - **`protocols` are the numbers of `Protocol.k`** that drone builds. ENG-001 asks for the protocol support, and it is what catches the skipped protocol above.
-   - **New features** (OST-404b, OST-405) are new members of `features` that are `true`. OST-404b added `seed` (a random seed) and `repeat` (a modifier value kept for several frames), and `list` to `length_modes` and to `field_modifiers`; the manifest of a 1.3.0 drone has none of them. A stream with something its engine lacks is not sent (`refusedStreams()`): the GUI, the CLI and drone check it.
+   - **New features** (OST-404b, OST-405) are new members of `features` that are `true`. OST-404b added `seed` (a random seed) and `repeat` (a modifier value kept for several frames), and `list` to `length_modes` and to `field_modifiers`; the manifest of a 1.3.0 drone has none of them. OST-405 added `sequence` to `signatures`, which a stream with `sequence_numbers` needs. A stream with something its engine lacks is not sent (`refusedStreams()`): the GUI, the CLI and drone check it.
    - **Speed and MTU are not in it.** `Port.speed` and `Port.mtu` already travel in `getPortConfig` and change with the link; a copy could contradict them.
    - **No version number of its own.** A reader ignores the keys it does not know. A change that breaks readers takes a new bit of `rpc_features`.
 4. **Transport: a new method, `getCapabilities`, announced in `rpc_features`.**

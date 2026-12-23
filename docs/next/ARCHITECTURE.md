@@ -87,6 +87,16 @@ All are `QThread` subclasses **[observed]**:
 
 External processes used by the import are listed in [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
+## Packet signature
+
+A stream with the Sign protocol ends each frame with a trailer of TLVs before the FCS, read from the end (`common/sign.h`): value first, then one byte with its length (3 bits) and type (5 bits). A reader skips the types it does not know, 1.3.0 included.
+
+```
+End (1) | [job, sequence (4) | 0x85 (1)] | Tx port (2) | GUID (4) | T-Tag (2) | magic (4)
+```
+
+13 bytes, 18 with `sequence_numbers` (OST-405). The T-Tag and the sequence are written by drone as it sends (`server/txpacket.h`), and the bytes of the packet list are put back afterwards. `StreamBase` builds the sequence TLV as a placeholder, `0x86` with 4 zero bytes; drone turns it into `0x85` with the job (8 bits, another one for each transmit) and the sequence number (24 bits, one counter per GUID, advanced only when the send is done), and corrects the L4 checksum (RFC 1624). A list with numbered packets is sent packet by packet, also on Windows.
+
 ## Invariants of the GUI (from CLAUDE.md)
 
 - `statsDock` is created at `client/mainwindow.cpp:129-135` and found again by `client/portstatswindow.cpp:349-358` (`findChild` and `tabifyDockWidget`). **[observed]**

@@ -155,6 +155,8 @@ Plugins sit next to the executables (no `qt.conf`). Npcap must be installed on t
 
 **Stream generation** (`common/streamrandom.h`): with `core.random_seed` every random value is `streamRandom(seed, salt, frame index)`, the same on every platform; a stream with a feature its engine does not announce (`refusedStreams()`: seed, length list, `kList`, `repeat`) is never sent (GUI Apply, `ostinato-cli`, drone's `prepare()`), and the stream dialog does not open one with a list or a repetition, which it would lose (`client/streamchecks.h`).
 
+**Sequence numbers** (`server/txpacket.h`, `SequenceCounters`): a stream with `sequence_numbers` in its signature is built with a `0x86` placeholder; drone writes job and sequence number (one counter per GUID) and corrects the L4 checksum at each send, then puts the list's bytes back; such a list goes packet by packet on Windows too.
+
 **User scripts**: QuickJS-NG in `common/userscript.cpp`; one runtime and one context per thread; each entry gets 1 s, 64 MiB and 256 KiB of stack, and a nested entry shares the deadline of the outer one; a stop by a limit while sending disables the script until its program changes; no `quickjs-libc` (no file, network or process access).
 
 **Critical invariant**: `statsDock` with objectName `"statsDock"` MUST remain a QDockWidget in BottomDockWidgetArea — `portstatswindow.cpp` calls `mainWindow->findChild<QDockWidget*>("statsDock")` and `tabifyDockWidget(statsDock, dock)` to attach per-stream-stats docks.

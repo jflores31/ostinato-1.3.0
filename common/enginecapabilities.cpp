@@ -17,6 +17,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "enginecapabilities.h"
 
+#include "sign.pb.h"
 #include "streamrandom.h"
 
 #include <QJsonArray>
@@ -227,6 +228,7 @@ EngineCapabilities pcapCapabilities()
     c.lengthModes.append("list");
     c.fieldModifiers.append("list");
     c.features = {"repeat", "seed"}; // as fromJson() reads them: sorted
+    c.signatures.append("sequence");
     return c;
 }
 
@@ -362,9 +364,13 @@ static QList<ValidationIssue> streamIssues(
             if (!caps.protocols.contains(int(id)))
                 unsupported(in + "protocol_id",
                             QStringLiteral("protocol %1").arg(id));
-            else if (id == OstProto::Protocol::kSignFieldNumber
-                     && !caps.signatures.contains("guid"))
-                unsupported(in + "protocol_id", "the stream signature");
+            else if (id == OstProto::Protocol::kSignFieldNumber) {
+                if (!caps.signatures.contains("guid"))
+                    unsupported(in + "protocol_id", "the stream signature");
+                if (protocol.GetExtension(OstProto::sign).sequence_numbers()
+                        && !caps.signatures.contains("sequence"))
+                    unsupported(in + "sequence_numbers", "sequence numbers");
+            }
 
             for (int k = 0; k < protocol.variable_field_size(); k++) {
                 const OstProto::VariableField &vf = protocol.variable_field(k);

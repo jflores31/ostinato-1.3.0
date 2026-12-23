@@ -24,8 +24,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "fieldfeedback.h"
 #include "framelenfeedback.h"
 #include "portratecheck.h"
+#include "protocollistiterator.h"
+#include "protocolmanager.h"
 #include "ratecalc.h"
+#include "sign.pb.h"
+#include "signconfig.h"
 #include "statuscolor.h"
+#include "streambase.h"
 #include "streamchecks.h"
 #include "pythonfileformat.h"
 #include "ui_streamconfigdialog.h"
@@ -42,6 +47,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QTabWidget>
 #include <QTextDocumentFragment>
 #include <QtTest>
+
+extern ProtocolManager *OstProtocolManager;
 
 // Referenced by client/port.cpp, which VariableFieldsWidget (through Stream)
 // links in
@@ -110,6 +117,7 @@ private slots:
     void editorUnknownFeatures_data();
     void editorUnknownFeatures();
     void editorRefusalNamesStream();
+    void editorKeepsSequenceNumbers();
     void applyRefusalText();
     void pythonExportRefusesNewFeatures();
 
@@ -797,6 +805,38 @@ void TestStreamDialog::editorRefusalNamesStream()
     QVERIFY2(text.contains("Stream \"<b>a b%1xxx"), qPrintable(text));
     QVERIFY(!text.contains(QString(50, 'x')));
     QVERIFY(text.contains("scenario"));
+}
+
+// The dialog has no control for the sequence numbers: it opens the stream, and
+// storing the page of the signature keeps them
+void TestStreamDialog::editorKeepsSequenceNumbers()
+{
+    if (!OstProtocolManager)
+        OstProtocolManager = new ProtocolManager();
+    OstProto::Stream proto;
+    QVERIFY(google::protobuf::TextFormat::MergeFromString(
+        "stream_id { id: 1 } protocol { protocol_id { id: 100 } } "
+        "protocol { protocol_id { id: 105 } [OstProto.sign] { "
+        "stream_guid: 5 sequence_numbers: true } }", &proto));
+    QVERIFY(!streamUsesEditorUnknownFeatures(proto));
+    StreamBase stream;
+    stream.protoDataCopyFrom(proto);
+
+    std::unique_ptr<ProtocolListIterator> iter(
+        stream.createProtocolListIterator());
+    iter->next();
+    AbstractProtocol *sign = iter->next();
+    SignConfigForm form;
+    form.loadWidget(sign);
+    form.storeWidget(sign);
+
+    OstProto::Stream stored;
+    stream.protoDataCopyInto(stored);
+    QCOMPARE(stored.protocol_size(), 2);
+    const OstProto::Sign &data =
+        stored.protocol(1).GetExtension(OstProto::sign);
+    QCOMPARE(data.stream_guid(), 5u);
+    QVERIFY(data.sequence_numbers());
 }
 
 void TestStreamDialog::applyRefusalText()

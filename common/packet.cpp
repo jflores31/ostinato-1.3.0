@@ -21,7 +21,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 using namespace Packet;
 
-quint16 Packet::l4ChecksumOffset(const uchar *pktData, int pktLen)
+quint16 Packet::l4ChecksumOffset(const uchar *pktData, int pktLen,
+                                 quint8 *protocol)
 {
     Parser parser(pktData, pktLen);
     quint16 offset = kEthTypeOffset;
@@ -74,6 +75,11 @@ quint16 Packet::l4ChecksumOffset(const uchar *pktData, int pktLen)
         ipProto = parser.field8(offset + kIp4ProtocolOffset);
         if (!parser.ok()) return 0;
 
+        // Only the first fragment has the L4 header
+        if (parser.field16(offset + kIp4FragmentOffset)
+                & kIp4FragmentOffsetMask)
+            return 0;
+
         quint8 ipHdrLen = parser.field8(offset) & 0x0F;
         if (!parser.ok()) return 0;
         offset += 4*ipHdrLen;
@@ -86,6 +92,11 @@ quint16 Packet::l4ChecksumOffset(const uchar *pktData, int pktLen)
 
         // Skip IPv6 extension headers, if any
         while (kIp6ExtensionHeaders.contains(ipProto)) {
+            if (ipProto == kIpProtoIp6Fragment
+                    && (parser.field16(offset + kIp6FragmentOffset)
+                        & kIp6FragmentOffsetMask))
+                return 0;
+
             ipProto = parser.field8(offset + kIp6ExtNextHeaderOffset);
             if (!parser.ok()) return 0;
 
@@ -100,18 +111,26 @@ quint16 Packet::l4ChecksumOffset(const uchar *pktData, int pktLen)
 
     // XXX: offset now points to IP payload
 
-    if (ipProto == kIpProtoTcp) {
-        parser.field16(offset + kTcpChecksumOffset);
-        if (!parser.ok()) return 0;
-
-        return offset + kTcpChecksumOffset;
-    } else if (ipProto == kIpProtoUdp) {
-        parser.field16(offset + kUdpChecksumOffset);
-        if (!parser.ok()) return 0;
-
-        return offset + kUdpChecksumOffset;
+    switch (ipProto) {
+    case kIpProtoTcp:
+        offset += kTcpChecksumOffset;
+        break;
+    case kIpProtoUdp:
+        offset += kUdpChecksumOffset;
+        break;
+    case kIpProtoIcmp:
+    case kIpProtoIgmp:
+    case kIpProtoIcmp6:
+        offset += kIcmpChecksumOffset;
+        break;
+    default:
+        return 0; // No L4
     }
 
-    // No L4
-    return 0;
+    parser.field16(offset);
+    if (!parser.ok()) return 0;
+
+    if (protocol)
+        *protocol = ipProto;
+    return offset;
 }

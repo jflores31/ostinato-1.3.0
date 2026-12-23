@@ -78,7 +78,8 @@ inline std::vector<std::string> compatFieldsAfterFixtures()
             "OstProto.PortStats.tx_failures",
             "OstProto.StreamCore.random_seed",
             "OstProto.StreamCore.random_algorithm",
-            "OstProto.VariableField.repeat"};
+            "OstProto.VariableField.repeat",
+            "OstProto.Sign.sequence_numbers"};
 }
 
 // The same for repeated fields, which are never required

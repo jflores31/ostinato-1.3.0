@@ -24,6 +24,8 @@ package OstProto;
 // Sign Protocol
 message Sign {
     optional uint32 stream_guid = 1;
+    // Number every packet sent, to count loss, duplicates and reordering
+    optional bool sequence_numbers = 2;
 }
 
 extend Protocol {
