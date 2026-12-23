@@ -180,9 +180,20 @@ Lee los resultados en el log. Si `tst_userscript` es el único que falla en WSL,
 
 ### Prueba en vivo (Opus, con permiso del usuario justo antes)
 Solo en el loopback de Npcap, con un drone aparte en `127.0.0.1`:
-- [ ] 1000 paquetes con la GUI por UI Automation: "Send Failures" es 0 y "Sent Frames" sube lo mismo que `tx_attempts` en la CLI
-- [ ] La GUI pide `getCapabilities` al conectar (lo que quedó pendiente de OST-402)
-- [ ] drone cerrado con Ctrl+C durante un TX: termina sin abortar
+- [x] 1000 paquetes con la GUI por UI Automation: "Send Failures" es 0 y "Sent Frames" sube lo mismo que `tx_attempts` en la CLI
+- [x] La GUI pide `getCapabilities` al conectar (lo que quedó pendiente de OST-402)
+- [x] drone cerrado con Ctrl+C durante un TX: termina sin abortar
+
+**Hecha el 2026-12-23** («Sí, haz la prueba en vivo»), en Windows, con msvc-release instalado en `out/ost403-live` (este commit más la lista de plataformas vacía de los drones sin manifiesto). drone solo tenía el puerto del loopback, comprobado con `ostinato-cli ports` antes de cada envío.
+
+| Qué | Resultado |
+|---|---|
+| CLI, 1000 tramas de 60 bytes cada 5 ms | `tx_attempts` 1000, `tx_failures` 0, `tx_pkts` 1000, `tx_bytes` 60000, 5,034 s |
+| GUI, los mismos 1000 streams con Start por UIA | "Sent Frames" de 1000 a 2000, "Sent Bytes" de 60 000 a 120 000, "Send Failures" 0 antes y después |
+| Conexión de la GUI | su log tiene la petición `getCapabilities` del puerto 0 y la respuesta con el manifiesto `pcap` |
+| Ctrl+C durante un TX de 15 s, tres veces | el TX se corta a los 1,1-1,5 s; drone termina en 0,2-1,0 s, escribe `done.` y no sale ningún aviso de `QThread`. La CLI da `connection_lost` |
+
+El código de salida de drone con Ctrl+C es -1 (4294967295), el `exit(-1)` de `cleanup()` que ya tenía 1.3.0: no es un fallo.
 
 ## Riesgos y rollback
 - **El TX no arranca o no para.** Lo cubren los tests del backend y de `MyService`, y la prueba en vivo.
@@ -193,4 +204,4 @@ Solo en el loopback de Npcap, con un drone aparte en `127.0.0.1`:
 
 ## Aprobaciones
 - Revisión de Opus: hecha, PASS (`docs/ai/REVIEW_CHECKLIST.md`, `qt-cpp-review` y `ecc:security-review`). Añadió `stop_ = false` en `PcapTxThread::start()`: un Stop durante la espera del último paquete, cuando el hilo ya no lo mira, cortaba el siguiente envío en un paquete. Venía de 1.3.0.
-- Aprobación del usuario: sí, 2026-12-23 («Sí, apruébalo»), para implementarlo en local. No incluye la prueba en vivo, push, PR ni merge.
+- Aprobación del usuario: sí, 2026-12-23 («Sí, apruébalo»), para implementarlo en local. No incluye la prueba en vivo, push, PR ni merge. La prueba en vivo la aprobó aparte, el mismo día («Sí, haz la prueba en vivo»).

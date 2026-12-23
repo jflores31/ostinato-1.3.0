@@ -416,7 +416,7 @@ Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─�
 - [x] **Paso 2:** ver que fallan.
 - [x] **Paso 3:** implementar. `MyService` sigue respondiendo igual a un cliente 1.3.0: los campos nuevos son `optional`.
 - [x] **Paso 4:** ctest en las cinco configuraciones; `tst_txbench -median 7` dentro del margen de OST-400.
-- [ ] **Paso 5 (Opus, con tu aprobación):** en el loopback, 1000 paquetes con la GUI por UIA. La fila "Tx Failures" da 0, y "Frames Sent" es igual a los intentos que da la CLI.
+- [x] **Paso 5 (Opus, con tu aprobación):** en el loopback, 1000 paquetes con la GUI por UIA. La fila "Send Failures" da 0, y "Sent Frames" sube lo mismo que los intentos que da la CLI (1000).
 - [x] **Paso 6:** commit `feat: PCAP traffic backend with attempted, sent and failed TX counters`.
 
 ---
