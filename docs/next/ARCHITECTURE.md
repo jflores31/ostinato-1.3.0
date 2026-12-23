@@ -54,6 +54,7 @@ flowchart LR
 2. **Transport.** The channel connects with `connectToHost` (`rpc/pbrpcchannel.cpp:77`); the server listens at `rpc/rpcserver.cpp:45` and handles each connection in `rpc/rpcconn.cpp`.
 2b. **Frame (RPC v2, OST-303a).** A frame is a header and a body. v1 (1.3.0 and python-ostinato) has 8 bytes: type u16, method u16, length u32. v2 adds a call id u32 (12 bytes, `rpc/rpcframe.h`). The client offers `rpc_features` in `checkVersion`; drone answers the bits it supports; both switch to v2 right after that reply (`checkVersion` always travels alone, in v1) and go back to v1 on disconnection. In v2 the channel keeps up to 8 calls in flight and matches each reply by its id; in v1, one. The `done` of every call runs exactly once and deferred (a queued invocation), a call without a reply fails with `PbRpcController::ConnectionLost()`, and the deadline is absolute: only the first call in flight has one, from the moment it becomes first. drone reads exact bodies, serves every complete request in its buffer and stops reading while it holds more than 1 MiB of unsent replies (decisions in [ADR-0004](ADR-0004-rpc-v2.md)). **[observed]** `rpc/pbrpcchannel.cpp`, `rpc/rpcconn.cpp`.
 3. **Service.** `server/myservice.cpp` implements the calls: `startTransmit` (:419), `startCapture` (:516), `stopCapture` (:552), `getCaptureBuffer` (:587), `getStreamStats` (:706), `checkVersion` (:777). Port locks are taken at `server/myservice.cpp:56-66`.
+3b. **Capabilities (OST-402).** If drone granted `rpc_features` bit 1 in `checkVersion`, the client calls `getCapabilities`, which answers one JSON manifest per port (`common/enginecapabilities.*`); without it, or with a manifest it cannot read, a port has the manifest of 1.3.0. `server/trafficbackend.h` holds the contract of a traffic engine and the life cycle of its jobs, which `server/myservice.cpp` does not use yet (OST-403) ([ADR-0005](ADR-0005-traffic-backend.md)). **[observed]** `server/myservice.cpp`, `client/portgroup.cpp`, `cli/clicommands.cpp`.
 4. **Ports.** `server/portmanager.cpp:49-103` creates the ports; `server/abstractport.cpp` builds the packet list (`updatePacketList` :226, sequential :243, interleaved :480, `loopNextPacketSet` :344 and :367, `appendToPacketList` :375).
 5. **Transmit.** `server/pcaptransmitter.cpp` starts `PcapTxThread` (`server/pcaptxthread.cpp`: `run` :258, `sendQueueTransmit` :492, `stop` :468).
 6. **Receive and statistics.** `server/pcaprxstats.cpp:50-143` opens the interface (`pcap_open_live`) and reads with `pcap_next_ex`; latency and jitter are in `server/streamtiming.cpp`; T-Tag stats in `server/pcaptxttagstats.h`.
@@ -99,6 +100,7 @@ Linux presets `linux-release`, `linux-clang-release` and `linux-asan` are in `CM
 
 - [ADR-0001-base.md](ADR-0001-base.md): this repository is the base of the product.
 - [ADR-0002-stack.md](ADR-0002-stack.md): the technology stack.
+- [ADR-0005-traffic-backend.md](ADR-0005-traffic-backend.md): the traffic backend contract and the engine capability manifest.
 
 ## Tasks already applied
 

@@ -362,9 +362,9 @@ Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─�
 
   `Completed`, `Failed` y `Cancelled` son finales. `stop()` de un backend acaba en `Completed`, con los contadores; `Cancelled` es un trabajo que se mata sin ellos (`ExternalJob::cancel()`, OST-407a). Un trabajo nuevo empieza con otro `JobLifecycle`, en `Draft`.
 
-- [ ] **Paso 1:** escribir el ADR-0005, con las decisiones, las alternativas, las consecuencias y los tests de OST-402 y OST-403.
-- [ ] **Paso 2 (tú):** aprobar el ADR, con o sin cambios.
-- [ ] **Paso 3: tests que fallan:**
+- [x] **Paso 1:** escribir el ADR-0005, con las decisiones, las alternativas, las consecuencias y los tests de OST-402 y OST-403.
+- [x] **Paso 2 (tú):** aprobar el ADR, con o sin cambios.
+- [x] **Paso 3: tests que fallan:**
   - **`tst_enginecapabilities`:**
     - `jsonRoundTrip`;
     - `fromJsonRejectsMissingOrWrongTypes`;
@@ -377,10 +377,10 @@ Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─�
   - **`tst_rpcserver`:** `capabilitiesGrantedOnlyWhenOffered`; un cliente v1 no ve el método ni el bit.
   - **`tst_compatfixtures`:** pasa sin tocar los fixtures viejos; los nuevos están en `git status` como archivos nuevos.
   - **`tst_cli`:** `portsIncludesManifest` con `FakeDrone`, y `portsOnLegacyDroneUsesLegacyManifest`.
-- [ ] **Paso 4:** ver que fallan.
-- [ ] **Paso 5:** implementar. drone construye el manifiesto `pcap` de cada puerto con `pcapCapabilities(const OstProto::Port &)` (velocidad, MTU, `kMaxPktSize`, sello de tiempo `software`), que OST-403 traslada a `PcapBackend`.
-- [ ] **Paso 6:** ctest en las cinco configuraciones.
-- [ ] **Paso 7:** commit `feat: traffic backend contract and engine capability manifest (ADR-0005)`.
+- [x] **Paso 4:** ver que fallan.
+- [x] **Paso 5:** implementar. drone construye el manifiesto `pcap` de cada puerto con `pcapCapabilities(const OstProto::Port &)` (velocidad, MTU, `kMaxPktSize`, sello de tiempo `software`), que OST-403 traslada a `PcapBackend`.
+- [x] **Paso 6:** ctest en las cinco configuraciones.
+- [x] **Paso 7:** commit `feat: traffic backend contract and engine capability manifest (ADR-0005)`.
 
 ---
 

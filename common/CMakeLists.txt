@@ -82,8 +82,10 @@ add_library(ostproto STATIC
     sample.h
     sign.h
     userscript.h
+    enginecapabilities.h
     abstractprotocol.cpp
     crc32c.cpp
+    enginecapabilities.cpp
     protocolmanager.cpp
     protocollist.cpp
     protocollistiterator.cpp

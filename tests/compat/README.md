@@ -6,7 +6,7 @@ Binary files that pin the formats a user's data and the RPC depend on (finding F
 |---|---|
 | `session.ossn` | a session: 2 port groups x 2 ports, 2 streams and 1 device group each |
 | `streams.ostm` | a streams file: one stream per value of `OstProto::Protocol::k` |
-| `rpc/<method>.req`, `rpc/<method>.resp` | the frame of the request and of the response of each of the 28 methods of `OstService` (name of the method in `protocol.proto`) |
+| `rpc/<method>.req`, `rpc/<method>.resp` | the frame of the request and of the response of each of the 29 methods of `OstService` (name of the method in `protocol.proto`) |
 | `rpc/notify.frame` | a `Notification` (`portConfigChanged`) |
 | `rpc/error.frame` | an error frame, with the text `compat error` |
 
@@ -19,6 +19,7 @@ The fixtures are the frames of 1.3.0. A field added to a message after them (all
 ## Where they come from
 
 - Written by the code of the base, with protobuf 3.21.12 (`OST_COMPAT_WRITE_FIXTURES=1`, below), on Windows. A Linux build writes the same bytes.
+- `rpc/getCapabilities.req` and `.resp` came later, with the method (OST-402, protobuf 36.2); the other files did not change.
 - The schema is the one of 1.3.0 (`0b45670`) plus two `optional` fields: `VersionInfo.auth_token` and `VersionCompatibility.auth_failed` (OST-018).
 - The files carry the format version 0.2.4, the generator `Ostinato` 1.3.0 `custom@` (set by the test) and the CRC32C of the native file format. No dates, no host data.
 

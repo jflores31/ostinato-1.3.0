@@ -159,6 +159,12 @@ ost_add_test(tst_netinput
     INCLUDES ${PROJECT_SOURCE_DIR}/server ${PROJECT_SOURCE_DIR}/common
              ${PROJECT_SOURCE_DIR}/rpc)
 
+# Capability manifest of an engine, validation of streams against it and life
+# cycle of a job (common/enginecapabilities.*, server/trafficbackend.h)
+ost_add_test(tst_enginecapabilities
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostproto ostversion)
+
 # RPC client channel: call timeout, message limit, bounded queue (rpc/pbrpcchannel.cpp)
 ost_add_test(tst_pbrpcchannel
     LIBS pbrpc ostproto Qt6::Network)
@@ -442,7 +448,7 @@ ost_add_test(tst_txbench
     ARGS -iterations 1
     LABELS benchmark)
 
-# getPortConfig() and modifyPort() of drone with port ids out of range
+# getPortConfig(), getCapabilities() and modifyPort() of drone with port ids out of range
 # (server/myservice.cpp, which defines the hooks of linkstubs.cpp). The test has
 # its own PortManager; ostpcap is for the <pcap.h> of portmanager.h.
 ost_add_test(tst_myservice

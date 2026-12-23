@@ -31,7 +31,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "../common/abstractprotocol.h"
 #endif
 
+#include "../common/enginecapabilities.h"
 #include "../common/framevalueattrib.h"
+#include "../common/protocolmanager.h"
 #include "../common/streambase.h"
 #include "../rpc/pbrpccontroller.h"
 #include "device.h"
@@ -39,11 +41,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portmanager.h"
 #include "versioncheck.h"
 
+#include <QJsonDocument>
+#include <QSet>
 #include <QStringList>
+#include <QSysInfo>
 #include <QThread>
 
 
 extern Drone *drone;
+extern ProtocolManager *OstProtocolManager;
 #include "version.h"
 
 MyService::MyService()
@@ -113,6 +119,53 @@ void MyService::getPortConfig(::google::protobuf::RpcController* /*controller*/,
             portLock[id]->unlock();
         }
         // XXX: no way to inform RPC caller of an invalid port!
+    }
+
+    done->Run();
+}
+
+void MyService::getCapabilities(::google::protobuf::RpcController* /*controller*/,
+    const ::OstProto::PortIdList* request,
+    ::OstProto::PortCapabilitiesList* response,
+    ::google::protobuf::Closure* done)
+{
+    qDebug("In %s", Q_FUNC_INFO);
+
+    // Every port has the pcap engine, and nothing here is read from a port: no
+    // lock is needed
+    EngineCapabilities caps = legacyCapabilities();
+    caps.engineVersion = version;
+#ifdef Q_OS_WIN
+    const QString os = "windows";
+#else
+    const QString os = QSysInfo::kernelType();
+#endif
+    caps.platforms = {os + '-' + QSysInfo::buildCpuArchitecture()};
+    caps.protocols.clear();
+    const auto *protocols = OstProto::Protocol_k_descriptor();
+    for (int i = 0; i < protocols->value_count(); i++) {
+        const int number = protocols->value(i)->number();
+        if (OstProtocolManager->isRegisteredProtocol(number))
+            caps.protocols.append(number);
+    }
+    const std::string manifest = QJsonDocument(caps.toJson())
+        .toJson(QJsonDocument::Compact).toStdString();
+
+    // Each port once: an id repeated all over a 64 MiB request would ask for
+    // several GB of manifests
+    QSet<int> answered;
+    for (int i = 0; i < request->port_id_size(); i++)
+    {
+        int id;
+
+        id = request->port_id(i).id();
+        if ((id >= 0) && (id < portInfo.size()) && !answered.contains(id))
+        {
+            answered.insert(id);
+            auto *port = response->add_port_capabilities();
+            port->mutable_port_id()->set_id(id);
+            port->set_manifest_json(manifest);
+        }
     }
 
     done->Run();

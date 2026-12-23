@@ -76,7 +76,8 @@ bool DroneClient::connectTo(const DroneAddress &address, const DroneAuth &auth,
     OstProto::VersionInfo info;
     info.set_client_name("ostinato-cli");
     info.set_version(version);
-    info.set_rpc_features(kRpcFeatureCallId); // v1 if drone does not take it
+    // v1 and no getCapabilities() if drone does not take them
+    info.set_rpc_features(kRpcFeatureCallId | kRpcFeatureCapabilities);
     if (!auth.token.isEmpty())
         info.set_auth_token(auth.token.toStdString());
     OstProto::VersionCompatibility compat;
@@ -92,6 +93,6 @@ bool DroneClient::connectTo(const DroneAddress &address, const DroneAuth &auth,
         *error = QString::fromStdString(compat.notes());
         return false;
     }
-    features_ = compat.rpc_features();
+    features_ = compat.rpc_features() & info.rpc_features();
     return true;
 }

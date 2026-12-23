@@ -290,7 +290,7 @@ void TestCompatFixtures::emulationExtensionsAreLinked()
 
 void TestCompatFixtures::everyServiceMethodHasFixture()
 {
-    QCOMPARE(service()->method_count(), 28);
+    QCOMPARE(service()->method_count(), 29);
 
     QStringList expected = rpcFixtures().keys();
     QStringList found;

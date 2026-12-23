@@ -55,6 +55,10 @@ public:
         const ::OstProto::PortIdList* request,
         ::OstProto::PortConfigList* response,
         ::google::protobuf::Closure* done);
+    virtual void getCapabilities(::google::protobuf::RpcController* controller,
+        const ::OstProto::PortIdList* request,
+        ::OstProto::PortCapabilitiesList* response,
+        ::google::protobuf::Closure* done);
     virtual void modifyPort(::google::protobuf::RpcController* /*controller*/,
         const ::OstProto::PortConfigList* request,
         ::OstProto::Ack* response,

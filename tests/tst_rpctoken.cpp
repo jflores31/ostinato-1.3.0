@@ -362,14 +362,20 @@ private slots:
         const QByteArray T("0123456789abcdef");
         const QByteArray other("fedcba9876543210");
 
-        QTest::newRow("all the bits: the supported one")
+        QTest::newRow("all the bits: the supported ones")
             << QByteArray() << QByteArray() << "1.3.0" << true
-            << quint32(0xFFFF) << VersionCheck::Accepted << true << quint32(1);
+            << quint32(0xFFFF) << VersionCheck::Accepted << true << quint32(3);
         QTest::newRow("bit 0")
             << QByteArray() << QByteArray() << "1.3.0" << true << quint32(1)
             << VersionCheck::Accepted << true << quint32(1);
+        QTest::newRow("bit 1: capabilities")
+            << QByteArray() << QByteArray() << "1.3.0" << true << quint32(2)
+            << VersionCheck::Accepted << true << quint32(2);
+        QTest::newRow("bits 0 and 1")
+            << QByteArray() << QByteArray() << "1.3.0" << true << quint32(3)
+            << VersionCheck::Accepted << true << quint32(3);
         QTest::newRow("only reserved bits")
-            << QByteArray() << QByteArray() << "1.3.0" << true << quint32(0xFE)
+            << QByteArray() << QByteArray() << "1.3.0" << true << quint32(0xFC)
             << VersionCheck::Accepted << true << quint32(0);
         QTest::newRow("offers 0")
             << QByteArray() << QByteArray() << "1.3.0" << true << quint32(0)

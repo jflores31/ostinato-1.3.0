@@ -18,10 +18,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "clicommands.h"
 
 #include "droneclient.h"
+#include "enginecapabilities.h"
 #include "framecutwarning.h"
 #include "ostmfileformat.h"
 #include "ostprotolib.h"
 #include "pcapfileformat.h"
+#include "rpcframe.h"
 #include "rpctoken.h"
 #include "version.h"
 
@@ -316,6 +318,12 @@ CliExit portsCommand(const QCommandLineParser &parser, QJsonObject &doc)
     if (!client.call(&OstProto::OstService::Stub::getStats, ids, &stats,
                      &error))
         return droneFailure(client, doc, error);
+    const bool manifests = client.grantedFeature(kRpcFeatureCapabilities);
+    OstProto::PortCapabilitiesList capabilities;
+    if (manifests
+            && !client.call(&OstProto::OstService::Stub::getCapabilities, ids,
+                            &capabilities, &error))
+        return droneFailure(client, doc, error);
 
     QJsonArray list;
     for (const OstProto::Port &port : ports.port()) {
@@ -328,6 +336,13 @@ CliExit portsCommand(const QCommandLineParser &parser, QJsonObject &doc)
             else if (s.state().link_state() == OstProto::LinkStateDown)
                 link = "down";
         }
+        QString warning;
+        const EngineCapabilities engine = manifests
+            ? portCapabilities(capabilities, port.port_id().id(), &warning)
+            : legacyCapabilities();
+        if (!warning.isEmpty())
+            addWarning(doc, QStringLiteral("port %1: %2")
+                                .arg(port.port_id().id()).arg(warning));
         list.append(QJsonObject{
             {"id", qint64(port.port_id().id())},
             {"name", QString::fromStdString(port.name())},
@@ -335,7 +350,8 @@ CliExit portsCommand(const QCommandLineParser &parser, QJsonObject &doc)
             {"speed_mbps", port.speed()},
             {"mtu", qint64(port.mtu())},
             {"transmit_mode", transmitMode(port)},
-            {"link", link}});
+            {"link", link},
+            {"capabilities", engine.toJson()}});
     }
     doc["ports"] = list;
     return CliExit::Ok;

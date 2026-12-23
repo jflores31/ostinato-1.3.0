@@ -255,8 +255,9 @@ void PortGroup::on_rpcChannel_connected()
     qDebug("requesting version check ...");
     verInfo->set_client_name("ostinato");
     verInfo->set_version(version);
-    // The v2 frame (call ids): used if drone accepts it in its reply
-    verInfo->set_rpc_features(kRpcFeatureCallId);
+    // The v2 frame (call ids) and getCapabilities(): used if drone accepts
+    // them in its reply
+    verInfo->set_rpc_features(kRpcFeatureCallId | kRpcFeatureCapabilities);
     // Asked at each connection: the token may have changed since the last one
     const QByteArray authToken =
         rpcTokenMemory().token(serverName(), serverPort(), appSettings);
@@ -337,6 +338,8 @@ void PortGroup::processVersionCompatibility(PbRpcController *controller)
     }
 
     compat = kCompatible;
+    capabilitiesGranted_ =
+        verCompat->rpc_features() & kRpcFeatureCapabilities;
 
     {
         OstProto::Void *void_ = new OstProto::Void;
@@ -618,11 +621,46 @@ void PortGroup::processPortIdList(PbRpcController *controller)
         serviceStub->getPortConfig(controller2, portIdList2, portConfigList,
                 NewCallback(this, &PortGroup::processPortConfigList, controller2));
 
+        // Sent before the calls processPortConfigList() makes; the ports keep
+        // legacyCapabilities() until the reply
+        if (capabilitiesGranted_) {
+            auto *ids = new OstProto::PortIdList(*portIdList);
+            auto *list = new OstProto::PortCapabilitiesList;
+            auto *capabilities = new PbRpcController(ids, list);
+            serviceStub->getCapabilities(capabilities, ids, list,
+                    NewCallback(this, &PortGroup::processCapabilities,
+                                capabilities));
+        }
+
         goto _exit;
     }
 
 _error_exit:
 _exit:
+    delete controller;
+}
+
+void PortGroup::processCapabilities(PbRpcController *controller)
+{
+    if (droppedWithConnection(controller))
+        return;
+
+    if (controller->Failed()) {
+        logWarn(id(), QString("getCapabilities RPC failed: %1")
+                            .arg(controller->ErrorString()));
+    } else {
+        const auto *list = static_cast<OstProto::PortCapabilitiesList*>(
+                controller->response());
+        // By our ports: an id of the reply is never used as an index
+        for (Port *port : std::as_const(mPorts)) {
+            QString warning;
+            port->setCapabilities(
+                    portCapabilities(*list, port->id(), &warning));
+            if (!warning.isEmpty())
+                logWarn(id(), port->id(), warning);
+        }
+    }
+
     delete controller;
 }
 

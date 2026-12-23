@@ -25,8 +25,9 @@ message VersionInfo {
     required string version = 1;
     optional string client_name = 2;
     optional string auth_token = 3;
-    // RPC features the client offers (bit 0: the v2 frame, with call ids; see
-    // rpc/rpcframe.h). Absent from 1.3.0 and python-ostinato clients.
+    // RPC features the client offers (bit 0: the v2 frame, with call ids;
+    // bit 1: getCapabilities; see rpc/rpcframe.h). Absent from 1.3.0 and
+    // python-ostinato clients.
     optional uint32 rpc_features = 4;
 }
 
@@ -327,6 +328,17 @@ message BuildConfig {
     required PortId port_id = 1;
 }
 
+message PortCapabilities {
+    required PortId port_id = 1;
+    // JSON document (common/enginecapabilities.h, ADR-0005)
+    optional string manifest_json = 2;
+}
+
+message PortCapabilitiesList {
+    repeated PortCapabilities port_capabilities = 1;
+    // 2: agent_json (OST-408)
+}
+
 /*
  * Protocol Emulation
  */
@@ -416,6 +428,9 @@ service OstService {
     rpc clearStreamStats(StreamGuidList) returns (Ack);
 
     rpc build(BuildConfig) returns (Ack);
+
+    // Capability manifest of each port (ADR-0005); kRpcFeatureCapabilities
+    rpc getCapabilities(PortIdList) returns (PortCapabilitiesList);
 
     // XXX: Add new RPCs at the end only to preserve backward compatibility
 }

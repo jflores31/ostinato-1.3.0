@@ -22,6 +22,7 @@ Each row names the document and the Plan Maestro section 16.2 row it answers.
 | [ADR-0002-stack.md](ADR-0002-stack.md) | decision: the technology stack | ADR |
 | [ADR-0003-rpc-token.md](ADR-0003-rpc-token.md) | decision: an optional shared token on the drone RPC (OST-018) | ADR |
 | [ADR-0004-rpc-v2.md](ADR-0004-rpc-v2.md) | decision: RPC v2, with call ids, deadlines, `done` once and optional TLS on the same port (OST-301) | ADR |
+| [ADR-0005-traffic-backend.md](ADR-0005-traffic-backend.md) | decision: the `TrafficBackend` contract and the capability manifest of each port, with `getCapabilities` behind `rpc_features` bit 1 (OST-402) | ADR |
 | [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) | status of the 17 findings and the 12 upstream corrections | findings |
 
 Documents planned for later phases: PERFORMANCE_BASELINE.

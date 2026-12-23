@@ -21,10 +21,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // A drone for the tests of ostinato-cli: an RpcServer on 127.0.0.1 with two
 // ports that sends no traffic, only counts and records what it is asked
 
+#include "enginecapabilities.h"
 #include "rpcserver.h"
 #include "rpcservertest.h"
 
+#include <QJsonDocument>
 #include <QList>
+#include <QMap>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QStringList>
@@ -61,6 +64,46 @@ public:
     QString address() const
     {
         return QStringLiteral("127.0.0.1:%1").arg(server_.serverPort());
+    }
+
+    // What the drone says of its ports, unless the test sets another manifest
+    static EngineCapabilities capabilities()
+    {
+        EngineCapabilities caps = legacyCapabilities();
+        caps.engineId = QStringLiteral("fake");
+        return caps;
+    }
+
+    // Without grantsCapabilities the bit is not granted, as on a drone without
+    // getCapabilities()
+    void checkVersion(::google::protobuf::RpcController *controller,
+                      const ::OstProto::VersionInfo *request,
+                      ::OstProto::VersionCompatibility *response,
+                      ::google::protobuf::Closure *done) override
+    {
+        OstProto::VersionInfo offered = *request;
+        if (!grantsCapabilities)
+            offered.set_rpc_features(offered.rpc_features()
+                                     & ~kRpcFeatureCapabilities);
+        VersionCheckService::checkVersion(controller, &offered, response, done);
+    }
+
+    void getCapabilities(::google::protobuf::RpcController *,
+                         const ::OstProto::PortIdList *request,
+                         ::OstProto::PortCapabilitiesList *response,
+                         ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        capabilityCalls++;
+        const QByteArray usual = QJsonDocument(capabilities().toJson())
+                                     .toJson(QJsonDocument::Compact);
+        for (const auto &id : request->port_id()) {
+            auto *port = response->add_port_capabilities();
+            port->mutable_port_id()->set_id(id.id());
+            port->set_manifest_json(
+                manifests.value(id.id(), usual).toStdString());
+        }
+        done->Run();
     }
 
     void getPortIdList(::google::protobuf::RpcController *,
@@ -244,6 +287,8 @@ public:
     QString buildError;
     bool refuseAdd{false};
     bool dropAtBuild{false};
+    bool grantsCapabilities{true};
+    QMap<quint32, QByteArray> manifests; // by port id
 
     // What a test reads: the calls that change the port, in order
     QStringList changes;
@@ -251,6 +296,7 @@ public:
     QList<quint32> addedIds;
     OstProto::StreamConfigList modified;
     int startedPort{-1};
+    int capabilityCalls{0};
 
 private:
     static void ack(::OstProto::Ack *response, ::google::protobuf::Closure *done)

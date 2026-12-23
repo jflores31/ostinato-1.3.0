@@ -66,6 +66,7 @@ private:
     PbRpcChannel    *rpcChannel;
     PbRpcController *statsController;
     bool            isGetStatsPending_;
+    bool            capabilitiesGranted_ = false; // by drone, in checkVersion
     QSet<quint32>   viewCapturePending_; // ids of the ports with a View Capture
     QElapsedTimer   applyTimer_;
 
@@ -141,6 +142,7 @@ public:
     void processVersionCompatibility(PbRpcController *controller);
     void processPortIdList(PbRpcController *controller);
     void processPortConfigList(PbRpcController *controller);
+    void processCapabilities(PbRpcController *controller);
 
     void processAddStreamAck(PbRpcController *controller);
     void processDeleteStreamAck(PbRpcController *controller);

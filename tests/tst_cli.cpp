@@ -350,6 +350,58 @@ private slots:
         QVERIFY(drone.changes.isEmpty());
     }
 
+    void portsIncludesManifest()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        const Run run = runCli({"ports", "--drone", drone.address()});
+        CLI_COMPARE(run, "0 ok");
+
+        const QJsonArray ports = run.doc.value("ports").toArray();
+        QCOMPARE(ports.size(), 2);
+        for (const QJsonValue &port : ports)
+            QCOMPARE(port.toObject().value("capabilities").toObject(),
+                     FakeDrone::capabilities().toJson());
+        QVERIFY2(!run.doc.contains("warnings"), run.dump().constData());
+        QCOMPARE(drone.capabilityCalls, 1);
+    }
+
+    // It is not asked what it does not have
+    void portsOnLegacyDroneUsesLegacyManifest()
+    {
+        FakeDrone drone;
+        drone.grantsCapabilities = false;
+        QVERIFY(drone.start());
+        const Run run = runCli({"ports", "--drone", drone.address()});
+        CLI_COMPARE(run, "0 ok");
+
+        const QJsonArray ports = run.doc.value("ports").toArray();
+        QCOMPARE(ports.size(), 2);
+        for (const QJsonValue &port : ports)
+            QCOMPARE(port.toObject().value("capabilities").toObject(),
+                     legacyCapabilities().toJson());
+        QVERIFY2(!run.doc.contains("warnings"), run.dump().constData());
+        QCOMPARE(drone.capabilityCalls, 0);
+    }
+
+    void portsWarnsAboutBadManifest()
+    {
+        FakeDrone drone;
+        drone.manifests.insert(2, "{broken");
+        QVERIFY(drone.start());
+        const Run run = runCli({"ports", "--drone", drone.address()});
+        CLI_COMPARE(run, "0 ok");
+
+        const QJsonArray ports = run.doc.value("ports").toArray();
+        QCOMPARE(ports.at(0).toObject().value("capabilities").toObject(),
+                 FakeDrone::capabilities().toJson());
+        QCOMPARE(ports.at(1).toObject().value("capabilities").toObject(),
+                 legacyCapabilities().toJson());
+        const QString warnings = run.doc.value("warnings").toString();
+        QVERIFY2(warnings.startsWith("port 2: "), run.dump().constData());
+        QVERIFY2(!warnings.contains("port 1"), run.dump().constData());
+    }
+
     // It may be ::1 first, where this drone does not listen
     void hostName()
     {
