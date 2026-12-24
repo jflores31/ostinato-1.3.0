@@ -53,6 +53,27 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 extern Drone *drone;
 #include "version.h"
 
+namespace {
+
+// The ids of a request, each one once and in the order they first come: an id
+// repeated all over a 64 MiB request would ask for several GB of replies
+template <typename Ids>
+QList<int> uniqueIds(const Ids &ids)
+{
+    QList<int> unique;
+    QSet<int> seen;
+    for (const auto &item : ids) {
+        const int id = int(item.id());
+        if (seen.contains(id))
+            continue;
+        seen.insert(id);
+        unique.append(id);
+    }
+    return unique;
+}
+
+} // namespace
+
 MyService::MyService()
 {
     PortManager *portManager = PortManager::instance();
@@ -112,11 +133,8 @@ void MyService::getPortConfig(::google::protobuf::RpcController* /*controller*/,
 {
     qDebug("In %s", Q_FUNC_INFO);
 
-    for (int i = 0; i < request->port_id_size(); i++)
+    for (int id : uniqueIds(request->port_id()))
     {
-        int id;
-
-        id = request->port_id(i).id();
         if ((id >= 0) && (id < portInfo.size()))
         {
             OstProto::Port    *p;
@@ -139,17 +157,10 @@ void MyService::getCapabilities(::google::protobuf::RpcController* /*controller*
 {
     qDebug("In %s", Q_FUNC_INFO);
 
-    // Each port once: an id repeated all over a 64 MiB request would ask for
-    // several GB of manifests
-    QSet<int> answered;
-    for (int i = 0; i < request->port_id_size(); i++)
+    for (int id : uniqueIds(request->port_id()))
     {
-        int id;
-
-        id = request->port_id(i).id();
-        if ((id >= 0) && (id < portInfo.size()) && !answered.contains(id))
+        if ((id >= 0) && (id < portInfo.size()))
         {
-            answered.insert(id);
             portLock[id]->lockForRead();
             const EngineCapabilities caps =
                 PortManager::instance()->backend(id)->capabilities();
@@ -480,9 +491,9 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
     // Hence clear stream stats before Tx.
     // XXX: clear stream stats on ALL ports in user provided list before
     // starting Tx on any of them
-    for (int i = 0; i < request->port_id_size(); i++)
+    const QList<int> portIds = uniqueIds(request->port_id());
+    for (int portId : portIds)
     {
-        int portId = request->port_id(i).id();
         if ((portId < 0) || (portId >= portInfo.size())) {
             error = true;
             notes += QString("Port %1 start transmit: invalid port\n")
@@ -498,10 +509,8 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
     }
 
     QList<int> starting;    // by this call, their engine not up yet
-    for (int i = 0; i < request->port_id_size(); i++)
+    for (int portId : portIds)
     {
-        int portId = request->port_id(i).id();
-
         if ((portId < 0) || (portId >= portInfo.size())) {
             continue;
         }
@@ -770,23 +779,17 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
 {
     //qDebug("In %s", Q_FUNC_INFO);
 
-    QSet<int> answered;     // each port once, as in getCapabilities()
-    for (int i = 0; i < request->port_id_size(); i++)
+    for (int portId : uniqueIds(request->port_id()))
     {
-        int     portId;
         AbstractPort::PortStats stats;
         OstProto::PortStats     *s;
         OstProto::PortState     *st;
 
-        portId = request->port_id(i).id();
         if ((portId < 0) || (portId >= portInfo.size()))
             continue; // XXX: no way to inform RPC caller of invalid port
-        if (answered.contains(portId))
-            continue;
-        answered.insert(portId);
 
         s = response->add_port_stats();
-        s->mutable_port_id()->set_id(request->port_id(i).id());
+        s->mutable_port_id()->set_id(portId);
 
         st = s->mutable_state(); 
         portLock[portId]->lockForRead();
@@ -882,19 +885,16 @@ void MyService::getStreamStats(
 {
     qDebug("In %s", Q_FUNC_INFO);
 
-    for (int i = 0; i < request->port_id_list().port_id_size(); i++)
+    const QList<int> guids = uniqueIds(request->stream_guid());
+    for (int portId : uniqueIds(request->port_id_list().port_id()))
     {
-        int portId;
-
-        portId = request->port_id_list().port_id(i).id();
         if ((portId < 0) || (portId >= portInfo.size()))
             continue; // XXX: no way to inform RPC caller of invalid port
 
         portLock[portId]->lockForRead();
-        if (request->stream_guid_size())
-            for (int j = 0; j < request->stream_guid_size(); j++)
-                portInfo[portId]->streamStats(request->stream_guid(j).id(),
-                                              response);
+        if (!guids.isEmpty())
+            for (int guid : guids)
+                portInfo[portId]->streamStats(uint(guid), response);
         else
             portInfo[portId]->streamStatsAll(response);
         portLock[portId]->unlock();

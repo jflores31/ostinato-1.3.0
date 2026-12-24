@@ -34,6 +34,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QSysInfo>
 #include <QTest>
 
+#include <algorithm>
+
 extern ProtocolManager *OstProtocolManager;
 
 // Only the MAC address hooks of myservice.cpp use Drone. UBSan checks the type
@@ -240,14 +242,20 @@ void addStream(MyService &service, uint port,
                          google::protobuf::NewCallback(&nothing));
 }
 
-OstProto::Ack startTransmit(MyService &service, uint port)
+OstProto::Ack startTransmit(MyService &service, const QList<uint> &ports)
 {
     OstProto::PortIdList request;
-    request.add_port_id()->set_id(port);
+    for (uint port : ports)
+        request.add_port_id()->set_id(port);
     OstProto::Ack ack;
     service.startTransmit(nullptr, &request, &ack,
                           google::protobuf::NewCallback(&nothing));
     return ack;
+}
+
+OstProto::Ack startTransmit(MyService &service, uint port)
+{
+    return startTransmit(service, QList<uint>{port});
 }
 
 OstProto::PortStats portStats(MyService &service, uint port)
@@ -337,6 +345,72 @@ private slots:
         QCOMPARE(response.port_stats_size(), 2);
         QCOMPARE(response.port_stats(0).port_id().id(), 1u);
         QCOMPARE(response.port_stats(1).port_id().id(), 0u);
+    }
+
+    void getPortConfigAnswersEachPortOnce()
+    {
+        MyService service;
+
+        const OstProto::PortConfigList config =
+            portConfig(service, {1, 0, 1, 1, 0});
+
+        QCOMPARE(config.port_size(), 2);
+        QCOMPARE(config.port(0).port_id().id(), 1u);
+        QCOMPARE(config.port(1).port_id().id(), 0u);
+    }
+
+    void getStreamStatsAnswersEachPortAndGuidOnce_data()
+    {
+        QTest::addColumn<QList<uint>>("guids");
+        QTest::addColumn<QStringList>("expected"); // port:guid
+        QTest::newRow("all") << QList<uint>{}
+            << QStringList{"1:7", "0:1", "0:2"};
+        QTest::newRow("by guid") << QList<uint>{2, 7, 1, 2, 2, 7}
+            << QStringList{"1:7", "0:2", "0:1"};
+    }
+    void getStreamStatsAnswersEachPortAndGuidOnce()
+    {
+        QFETCH(QList<uint>, guids);
+        QFETCH(QStringList, expected);
+        MyService service;
+        receive(0, 1, {}, 1);
+        receive(0, 2, {}, 1);
+        receive(1, 7, {}, 1);
+        OstProto::StreamGuidList request;
+        for (uint port : {1u, 0u, 1u, 1u, 0u})
+            request.mutable_port_id_list()->add_port_id()->set_id(port);
+        for (uint guid : guids)
+            request.add_stream_guid()->set_id(guid);
+
+        OstProto::StreamStatsList response;
+        service.getStreamStats(nullptr, &request, &response,
+                               google::protobuf::NewCallback(&nothing));
+
+        QStringList answered;
+        for (const OstProto::StreamStats &stats : response.stream_stats())
+            answered << QString("%1:%2").arg(stats.port_id().id())
+                                        .arg(stats.stream_guid().id());
+        if (guids.isEmpty()) {  // streamStatsAll(): in no order within a port
+            std::sort(answered.begin(), answered.end());
+            std::sort(expected.begin(), expected.end());
+        }
+        QCOMPARE(answered, expected);
+    }
+
+    // A port that ends at once would send again for each repetition
+    void startTransmitStartsEachPortOnce()
+    {
+        MyService service;
+        addStream(service, 0);
+        addStream(service, 1);
+
+        const OstProto::Ack ack = startTransmit(service, {1, 9, 0, 1, 9, 1, 0});
+
+        QCOMPARE(benchPort(0)->startCalls(), 1);
+        QCOMPARE(benchPort(1)->startCalls(), 1);
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(ack.notes(),
+                 std::string("Port 9 start transmit: invalid port\n"));
     }
 
     void getPortConfigSkipsInvalidPorts_data() { addInvalidIdRows(); }
