@@ -81,7 +81,7 @@ AllowNonIp=false
 
 - drone reads each frame just before it puts it in the list to send, with its variable fields and its scripts already applied.
 - **What it looks at** is the destination of the outer IPv4 or IPv6 header, after 0 to 4 VLAN tags, and in ARP the address that is asked for. Multicast and broadcast have to be in the list too.
-- A frame that is cut, or that says one thing and holds another, does not go out, not even with `AllowNonIp`.
+- A frame that is cut, or that says one thing and holds another, does not go out, not even with `AllowNonIp`. Nor does a very short one that ends like a signature of Ostinato over its own IP or ARP header: drone writes there as it sends, and the address could change.
 - **What it does not look at:** what is inside a tunnel (VXLAN, GRE), an IPv6 routing header, and the MAC address. The list says to which address, not to which machine.
 - With `AllowNonIp=true`, MPLS, PPPoE and a VLAN tag inside LLC/SNAP go out without being read, and they can carry IP.
 - A port that is not Ethernet (a tunnel interface) and an external engine (TRex, MoonGen) do not start with a list of destinations: drone cannot read their frames.
@@ -89,6 +89,7 @@ AllowNonIp=false
 ### The duration
 
 - drone looks once a second, so a port stops up to a second late, plus what its engine takes. The time an external engine takes to start does not count.
+- **Resolve Neighbors** on a port that has reached its limit is left half done, and the answer says so. drone does not wait for it to stop the port.
 - `getStats` says why (`stopped after 600 s, the limit of Safety/MaxDuration`), and `ostinato-cli run` ends with the error `transmit_stopped`.
 - A client can start again: it limits what was forgotten, not the total. With a lease, only its owner can.
 

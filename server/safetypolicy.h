@@ -49,9 +49,11 @@ struct SafetyPolicy {
 
 enum class TargetCheck { Allowed, Refused, NotIp, Truncated };
 
-// Whether the Ethernet frame may be sent. *target is the address when Refused,
-// "EtherType 0x88cc" or "LLC" when NotIp, and empty otherwise
+// Whether the Ethernet frame may be sent. 'rewritten' is the first byte that
+// sending it may change (firstByteRewritten(), server/txpacket.h): what is
+// read here has to go out as it is, else Truncated. *target is the address when
+// Refused, "EtherType 0x88cc" or "LLC" when NotIp, and empty otherwise
 TargetCheck checkTarget(const SafetyPolicy &policy, const uchar *frame,
-                        int length, QString *target);
+                        int length, int rewritten, QString *target);
 
 #endif

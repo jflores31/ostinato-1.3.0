@@ -249,14 +249,6 @@ public:
         return sent;
     }
 
-private:
-    struct Entry
-    {
-        quint32 counter; // in counters_
-        quint16 cksum;   // offset of the L4 checksum, 0: none to correct
-        bool udp;
-    };
-
     // The trailer StreamBase writes for a stream with sequence numbers
     static bool isMarked(const uchar *pkt, int pktLen)
     {
@@ -269,6 +261,14 @@ private:
             && qFromBigEndian<quint32>(pkt + pktLen - 4)
                     == SignProtocol::magic();
     }
+
+private:
+    struct Entry
+    {
+        quint32 counter; // in counters_
+        quint16 cksum;   // offset of the L4 checksum, 0: none to correct
+        bool udp;
+    };
 
     // RFC 1624: HC' = ~(~HC + ~m + m'), over the bytes of the trailer that may
     // differ from those StreamBase summed: the 0x86 mark, a slot of zeros and
@@ -309,6 +309,19 @@ private:
     // Random at first: a restarted drone does not repeat its last job
     quint8 job_ = quint8(QRandomGenerator::global()->generate());
 };
+
+// The first byte of a frame that sending it may rewrite, pktLen if none (the L4
+// checksum also corrected is behind the IP header). Whoever adds another write
+// to a frame as it is sent has to update this: checkTarget() relies on it
+inline int firstByteRewritten(const uchar *pkt, int pktLen)
+{
+    if (SequenceCounters::isMarked(pkt, pktLen))
+        return pktLen - kSequenceValueOffset;
+    uint guid;
+    if (SignProtocol::packetGuid(pkt, pktLen, &guid)) // gets a T-Tag
+        return pktLen - kTtagValueOffset;
+    return pktLen;
+}
 
 // The T-Tag part of sendTxPacket()
 template <class SendFn>

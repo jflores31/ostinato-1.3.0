@@ -309,7 +309,8 @@ QString AbstractPort::targetProblem(const uchar *frame, int length,
     QString target;
     const QString stream = QString::number(streamId);
 
-    switch (checkTarget(safety_, frame, length, &target)) {
+    switch (checkTarget(safety_, frame, length,
+                        firstByteRewritten(frame, length), &target)) {
     case TargetCheck::Allowed:
         return QString();
     case TargetCheck::Refused:
@@ -1108,7 +1109,7 @@ void AbstractPort::clearDeviceNeighbors()
     isSendQueueDirty_ = true;
 }
 
-void AbstractPort::resolveDeviceNeighbors()
+bool AbstractPort::resolveDeviceNeighbors()
 {
     // For a user triggered 'Resolve Neighbors', the behaviour we want is
     //   IP not in cache - send ARP/NDP request
@@ -1142,6 +1143,12 @@ void AbstractPort::resolveDeviceNeighbors()
         int frameCount = stream->frameVariableCount();
 
         for (int j = 0; j < frameCount; j++) {
+            // Each frame may take a script long, and drone may be waiting for
+            // the port
+            if (stopWanted_) {
+                isSendQueueDirty_ = true;
+                return false;
+            }
             // we need the packet contents only uptil the L3 header
             int pktLen = stream->frameValue(pktBuf_, kMaxL3PktSize, j);
             if (pktLen) {
@@ -1151,6 +1158,7 @@ void AbstractPort::resolveDeviceNeighbors()
         }
     }
     isSendQueueDirty_ = true;
+    return true;
 }
 
 quint64 AbstractPort::deviceMacAddress(int streamId, int frameIndex)

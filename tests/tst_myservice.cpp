@@ -33,6 +33,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "protocolmanager.h"
 #include "rpcserver.h"
 #include "streamtiming.h"
+#include "userscript.pb.h"
 #include "version.h"
 
 #include <QElapsedTimer>
@@ -81,12 +82,20 @@ struct NamedPort : BenchPort
 
 // The engine of the port is still starting, for as long as the test says so
 std::atomic<bool> engineStarting{false};
+// The engine of this port ends its transmit as soon as it is asked to stop
+std::atomic<int> stopsWhenAsked{-1};
 
 // PcapBackend, which is never "starting", as an external engine can be
 class SlowBackend : public TrafficBackend
 {
 public:
-    explicit SlowBackend(AbstractPort *port) : pcap_(port) {}
+    explicit SlowBackend(AbstractPort *port)
+        : port_(static_cast<BenchPort*>(port)), pcap_(port) {}
+    void requestStop() override
+    {
+        if (stopsWhenAsked == port_->id())
+            port_->finishTransmit();
+    }
     EngineCapabilities capabilities() const override
     {
         return pcap_.capabilities();
@@ -101,6 +110,7 @@ public:
     bool isStarting() const override { return engineStarting; }
 
 private:
+    BenchPort *port_;
     PcapBackend pcap_;
 };
 
@@ -636,6 +646,40 @@ struct Gate
     QSemaphore entered, go;
     std::atomic<bool> used{false};
 };
+
+OstProto::BuildConfig buildOf(uint port)
+{
+    OstProto::BuildConfig request;
+    request.mutable_port_id()->set_id(port);
+    return request;
+}
+
+// The port gets a stream of one packet whose script takes 50 ms for each of its
+// 200 frames: what resolving its neighbors goes through
+void addSlowStream(MyService &service, uint port)
+{
+    addStream(service, port);
+    OstProto::StreamConfigList streams;
+    streams.mutable_port_id()->set_id(port);
+    OstProto::Stream *stream = streams.add_stream();
+    stream->mutable_stream_id()->set_id(1);
+    stream->mutable_core()->set_is_enabled(true);
+    stream->mutable_control()->set_num_packets(1);
+    OstProto::Protocol *protocol = stream->add_protocol();
+    protocol->mutable_protocol_id()->set_id(
+        OstProto::Protocol::kUserScriptFieldNumber);
+    protocol->MutableExtension(OstProto::userScript)->set_program(
+        "protocol.protocolFrameVariableCount = 200;\n"
+        "protocol.protocolFrameSize = function() { return 4; }\n"
+        "protocol.protocolFrameValue = function(i) {\n"
+        "    var start = Date.now();\n"
+        "    while (Date.now() - start < 50);\n"
+        "    return [0, 0, 0, 0];\n"
+        "}\n");
+    OstProto::Ack ack;
+    service.modifyStream(nullptr, &streams, &ack,
+                         google::protobuf::NewCallback(&nothing));
+}
 
 // A v1 client of a server: the frames as they are on the wire
 struct WireClient
@@ -2327,6 +2371,219 @@ private slots:
 
         QVERIFY(!portStats(service, 0).has_tx_error());
         QCOMPARE(bench->stopCalls(), 0);
+    }
+
+    void startingEngineShorterThanTheLimitIsNotCounted()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(5));
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        const auto restore = qScopeGuard([]() { engineStarting = false; });
+
+        engineStarting = true;
+        testNow = 3000;
+        service.everySecond();
+        engineStarting = false;
+        testNow = 7999;
+        service.everySecond();
+        QVERIFY(benchPort(0)->isTransmitOn());
+        testNow = 8000;
+        service.everySecond();
+        QVERIFY(!benchPort(0)->isTransmitOn());
+    }
+
+    // A build holds its port for as long as its scripts take: the other ports
+    // are still cut, without waiting for it
+    void buildDoesNotDelayTheCut()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(5));
+        for (int id = 0; id < 2; id++) {
+            benchPort(id)->keepTransmitting(true);
+            addStream(service, uint(id));
+            QCOMPARE(startTransmit(service, uint(id)).status(),
+                     OstProto::Ack::kRpcSuccess);
+        }
+        benchPort(0)->finishTransmit();     // on its own, before its term
+        benchPort(0)->setDirty();
+        testNow = 5000;
+
+        Gate gate(benchPort(0));    // the build stays in it
+        const OstProto::BuildConfig request = buildOf(0);
+        OstProto::Ack built;
+        std::unique_ptr<QThread> builder(QThread::create([&]() {
+            service.build(nullptr, &request, &built,
+                          google::protobuf::NewCallback(&nothing));
+        }));
+        std::unique_ptr<QThread> tick(QThread::create(
+            [&]() { service.everySecond(); }));
+        const auto join = qScopeGuard([&]() {
+            gate.go.release();
+            builder->wait();
+            tick->wait();
+        });
+        builder->start();
+        QVERIFY(gate.entered.tryAcquire(1, 5000));
+        tick->start();
+        QVERIFY2(tick->wait(2000), "everySecond() waits for the build");
+        QVERIFY(!benchPort(1)->isTransmitOn());
+        QVERIFY(benchPort(0)->stopWanted());    // drone could not look yet
+
+        gate.go.release();
+        QVERIFY(builder->wait(5000));
+        service.everySecond();
+        QVERIFY(!benchPort(0)->stopWanted());
+        QCOMPARE(benchPort(0)->stopCalls(), 0);
+    }
+
+    // Resolving neighbors is allowed while the port transmits, and can go
+    // through its frames for long: it gives way to the cut
+    void resolveGivesWayToTheCut()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(5));
+        benchPort(0)->keepTransmitting(true);
+        addSlowStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        const OstProto::PortIdList request = ids({0});
+        OstProto::Ack ack;
+        std::unique_ptr<QThread> resolver(QThread::create([&]() {
+            service.resolveDeviceNeighbors(nullptr, &request, &ack,
+                google::protobuf::NewCallback(&nothing));
+        }));
+        const auto join = qScopeGuard([&]() { resolver->wait(); });
+        resolver->start();
+        QThread::msleep(1000);      // of the 10 s of its frames
+
+        testNow = 5000;
+        QElapsedTimer timer;
+        timer.start();
+        while (benchPort(0)->isTransmitOn() && timer.elapsed() < 15000) {
+            service.everySecond();
+            QThread::msleep(100);
+        }
+        QVERIFY2(timer.elapsed() < 4000, qPrintable(
+            QString("cut after %1 ms").arg(timer.elapsed())));
+        QVERIFY(!benchPort(0)->isTransmitOn());
+        QVERIFY(resolver->wait(5000));
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(ack.notes(), std::string("Port 0: neighbors not resolved: "
+                                          "the port is being stopped\n"));
+        QVERIFY(!benchPort(0)->stopWanted());
+    }
+
+    void expiryDoesNotDelayTheCut_data()
+    {
+        QTest::addColumn<QList<uint>>("leased");
+        QTest::newRow("lease of the built port") << QList<uint>{1};
+        QTest::newRow("lease of both ports") << QList<uint>{0, 1};
+    }
+
+    void expiryDoesNotDelayTheCut()
+    {
+        QFETCH(QList<uint>, leased);
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(5));
+        Caller a(1), b(2), c(3);
+        addStream(service, 0);
+        addStream(service, 1);
+        const OstProto::LeaseReply lease = acquire(service, a, leased);
+        QVERIFY(lease.has_lease_id());
+        benchPort(0)->keepTransmitting(true);
+        QCOMPARE(ackOf(service, a, "startTransmit", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+        ackOf(service, a, "startCapture", ids({1}));
+        QVERIFY(benchPort(1)->isCaptureOn());
+
+        Gate gate(benchPort(1));    // the build stays in it
+        std::unique_ptr<QThread> builder(QThread::create(
+            [&]() { ackOf(service, a, "build", buildOf(1)); }));
+        std::unique_ptr<QThread> tick(QThread::create(
+            [&]() { service.everySecond(); }));
+        const auto join = qScopeGuard([&]() {
+            gate.go.release();
+            builder->wait();
+            tick->wait();
+        });
+        builder->start();
+        QVERIFY(gate.entered.tryAcquire(1, 5000));
+        // The lease moves to a connection with no call running, so it expires
+        QVERIFY(renew(service, b, lease.lease_id()).has_lease_id());
+        testNow = 30000;    // a renewal with no term asked gets 30 s
+        tick->start();
+        QVERIFY2(tick->wait(2000), "everySecond() waits for the build");
+
+        QVERIFY(!benchPort(0)->isTransmitOn());
+        QVERIFY(acquire(service, c, {0}).has_lease_id());
+        service.everySecond();      // tried again, and still not waited for
+        QVERIFY(acquire(service, c, {1}).notes().find("being stopped")
+                != std::string::npos);
+        QVERIFY(benchPort(1)->isCaptureOn());
+
+        gate.go.release();
+        QVERIFY(builder->wait(5000));
+        service.everySecond();
+        QVERIFY(!benchPort(1)->isCaptureOn());
+        QVERIFY(!benchPort(1)->stopWanted());
+        QVERIFY(acquire(service, c, {1}).has_lease_id());
+    }
+
+    // Asked to stop, and stopped by the time its lock is free again: it was
+    // still cut
+    void cutRetriedStillTellsWhy()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(5));
+        for (int id = 0; id < 2; id++) {
+            benchPort(id)->keepTransmitting(true);
+            addStream(service, uint(id));
+            QCOMPARE(startTransmit(service, uint(id)).status(),
+                     OstProto::Ack::kRpcSuccess);
+        }
+        stopsWhenAsked = 1;
+        const auto restore = qScopeGuard([]() { stopsWhenAsked = -1; });
+        testNow = 5000;
+
+        Gate stopping(benchPort(0));    // its stop stays in it
+        Gate building(benchPort(1));    // and then a build of the other one
+        const OstProto::BuildConfig request = buildOf(1);
+        OstProto::Ack built;
+        std::unique_ptr<QThread> tick(QThread::create(
+            [&]() { service.everySecond(); }));
+        std::unique_ptr<QThread> builder(QThread::create([&]() {
+            service.build(nullptr, &request, &built,
+                          google::protobuf::NewCallback(&nothing));
+        }));
+        const auto join = qScopeGuard([&]() {
+            stopping.go.release();
+            building.go.release();
+            tick->wait();
+            builder->wait();
+        });
+        tick->start();
+        QVERIFY(stopping.entered.tryAcquire(1, 5000));
+        benchPort(1)->setDirty();
+        builder->start();
+        QVERIFY(building.entered.tryAcquire(1, 5000));
+        stopping.go.release();
+        QVERIFY2(tick->wait(2000), "everySecond() waits for the build");
+        building.go.release();
+        QVERIFY(builder->wait(5000));
+        service.everySecond();
+
+        QCOMPARE(portStats(service, 1).tx_error(), std::string(
+            "stopped after 5 s, the limit of Safety/MaxDuration"));
+        QVERIFY(!benchPort(1)->stopWanted());
     }
 };
 

@@ -158,3 +158,27 @@ TargetCheck checkTarget(const SafetyPolicy &, const uchar *frame, int length, QS
 ## Aprobaciones
 - Revisión de Opus: aprobada
 - Aprobación del usuario: «Apruebo el plan», 2026-12-24 (riesgo alto; incluye que drone no arranque con un `drone.ini` que Qt no lee bien)
+
+## Corrección tras la revisión del commit `647071a` (2026-12-24)
+
+La sesión principal revisó el commit y avisó de dos formas de saltarse los límites. Opus las ha comprobado leyendo el código, y ha encontrado una más (C2, segundo punto). Entran en lo aprobado: los límites tienen que cumplirse.
+
+### C1. drone cambia el destino después de mirarlo
+- **Qué pasa:** al enviar, `SequenceCounters::sendNumbered()` escribe 5 bytes desde `len-17`, y `sendTtagPacket()` 2 desde `len-6`, si la cola de la trama parece una firma, venga de donde venga (`server/txpacket.h`). `checkTarget()` corre antes. En una trama de 47 bytes (Ethernet + IPv4 de 20 bytes, destino en 30..33) con `0x00` en 29, `0x86` en 34, `0x61` en 40 y la firma al final, los 4 bytes reescritos **son** el destino. Con 44 a 46 se reescribe en parte, y con la marca de tiempo (T-Tag) y 36 a 39 bytes, también.
+- **Arreglo:** una función al lado del código que escribe, en `server/txpacket.h`: el primer byte de la trama que un envío puede cambiar (`len-17` con la marca de secuencia; si no, `len-6` si `SignProtocol::packetGuid()` la reconoce; si no, `len`). `checkTarget()` lo recibe como parámetro (`rewritten`), para que `safetypolicy.cpp` siga sin depender de protobuf, y da `Truncated` si cae antes del final de lo que ha leído: la cabecera IP entera con sus opciones, el ARP, o el tipo si no es IP, con `AllowNonIp` o sin él.
+- **No se rechaza** una trama con la firma justo detrás de la cabecera, ni un ARP de 42 bytes sin firma.
+- **Tests** (`tst_safetypolicy`): `signatureOverTheHeaderIsRefused_data` (47 bytes, 44 a 46, T-Tag, con VLAN, IPv6, ARP, opciones de IP, con y sin `AllowNonIp`; y los controles) y `sentFrameKeepsItsDestination`: para cada cabecera y cada longitud desde la cabecera hasta 80 bytes, con esa cola, si `checkTarget()` la deja pasar, los bytes que recibe la función de envío tras `add()`, `startJob()` y `sendTxPacket()` con T-Tag llevan el mismo destino.
+
+### C2. El corte por duración espera a otros
+- **Una construcción larga retrasa el corte de todos.** `everySecond()` corre en el hilo principal y coge el cerrojo de escritura de cada puerto antes de mirar su plazo. `build()` y `prepare()` lo tienen mientras construyen, que con un script puede ser mucho tiempo: ningún puerto se corta, ninguna reserva caduca y drone no acepta conexiones.
+- **«Resolver vecinos» retrasa el corte de su propio puerto.** `resolveDeviceNeighbors()` se admite en un puerto que envía, y tiene su cerrojo mientras construye todas las tramas. Con un script lento, `Safety/MaxDuration` no corta.
+- **Arreglo:**
+  1. `txDeadline_` se lee sin el cerrojo del puerto (atómico). `everySecond()` solo mira los puertos con plazo, y nunca espera un cerrojo más de unos 20 ms: el puerto que no lo da se reintenta al segundo siguiente. Vale también dentro de `stopPorts()` cuando la llama `everySecond()`, y para las reservas que caducan: el puerto que no da el cerrojo se queda en `stopping_` y se reintenta al segundo siguiente; la línea de esa reserva en stderr sale cuando todos sus puertos están parados. `takeAway` corre en el hilo de su conexión y sigue esperando.
+  2. `AbstractPort` tiene un aviso atómico, «drone quiere parar este puerto». Lo pone `everySecond()` antes de pedir el cerrojo de un puerto que ha pasado su plazo y sigue enviando, y se quita al pararlo o al ver que ya acabó. `resolveDeviceNeighbors()` lo mira antes de cada trama, también de la primera (si no, muchas llamadas de una sola trama lenta retendrían el cerrojo igual), y si está puesto lo deja ahí. La respuesta de la llamada dice que quedó a medias.
+  3. Lo que ya valía sigue valiendo: el arranque de un motor externo no cuenta, un envío nuevo tiene su propio plazo y no lo corta el anterior, y `tx_error` dice por qué.
+- **Tests** (`tst_myservice`): `buildDoesNotDelayTheCut` (el puerto 0 dentro de su construcción con `Gate`, y el 1 pasado de plazo: `everySecond()` vuelve y el 1 está parado), `resolveGivesWayToTheCut` (un puerto que envía con un script lento y muchas tramas, y una llamada de resolver en otro hilo: se corta en unos segundos y la respuesta lo dice), `expiryDoesNotDelayTheCut` (una conexión construye el puerto 2 dentro de `Gate`, otra renueva su reserva y calla: al caducar, el puerto 1, pasado de plazo, se corta; y el 2 queda libre cuando acaba la construcción).
+
+### C3. El aviso de la GUI
+- Si drone sale con código 1, la ventana solo habla del puerto 7878. Ahora también puede ser `drone.ini`. `client/mainwindow.cpp`, `reportLocalServerError()`: el texto nombra las dos causas. Sin test: es un texto.
+
+**Alcance:** `server/{txpacket.h,safetypolicy.cpp,abstractport.h,abstractport.cpp,myservice.h,myservice.cpp}`, `client/mainwindow.cpp`, `tests/{tst_safetypolicy,tst_myservice}.cpp` y, si hace falta, `tests/{benchport.h,CMakeLists.txt}`. **Commit:** `fix: limits that a frame or a long call could get round`

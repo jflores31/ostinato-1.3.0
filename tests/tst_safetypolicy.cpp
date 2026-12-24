@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // The limits of drone.ini (server/safetypolicy.*): settings, destinations and
 // rates, without ports or pcap.
 #include "safetypolicy.h"
+#include "txpacket.h"
 
 #include <QHostAddress>
 #include <QSettings>
@@ -129,13 +130,44 @@ SafetyPolicy targetPolicy(bool allowNonIp = false)
     return policy;
 }
 
+// Every destination: only what drone cannot vouch for is refused
+SafetyPolicy anyDestination(bool allowNonIp)
+{
+    SafetyPolicy policy;
+    policy.targets = {QHostAddress::parseSubnet("0.0.0.0/0"),
+                      QHostAddress::parseSubnet("::/0")};
+    policy.allowNonIp = allowNonIp;
+    return policy;
+}
+
+// 'header' padded to 'length' bytes, with the marks of a signature over its
+// tail: what makes drone rewrite bytes of the frame as it sends it. The other
+// bytes stay, so that the destination is still the allowed one
+QByteArray marked(const QByteArray &header, int length, bool sequence)
+{
+    QByteArray frame = header.leftJustified(length, '\0');
+    const auto put = [&frame](int fromEnd, quint8 value) {
+        frame[frame.size() - fromEnd] = char(value);
+    };
+    put(11, sequence ? 0x24 /* Tx port */ : SignProtocol::kTypeLenEnd);
+    if (sequence) {
+        put(18, SignProtocol::kTypeLenEnd);
+        put(13, SignProtocol::kTypeLenSequencePlaceholder);
+    }
+    put(7, SignProtocol::kTypeLenGuid);
+    put(5, SignProtocol::kTypeLenTtagPlaceholder);
+    qToBigEndian(SignProtocol::magic(), frame.data() + frame.size() - 4);
+    return frame;
+}
+
 // In a buffer of the exact size, so that ASan sees a read past the end
 TargetCheck check(const SafetyPolicy &policy, const QByteArray &frame,
                   QString *target)
 {
     const std::unique_ptr<uchar[]> buffer(new uchar[frame.size()]);
     std::memcpy(buffer.get(), frame.constData(), size_t(frame.size()));
-    return checkTarget(policy, buffer.get(), int(frame.size()), target);
+    return checkTarget(policy, buffer.get(), int(frame.size()),
+        firstByteRewritten(buffer.get(), int(frame.size())), target);
 }
 
 } // namespace
@@ -157,6 +189,10 @@ private slots:
     void cutHeaderIsNeverAllowed();
     void rateOverLimitRefused_data();
     void rateOverLimitRefused();
+    void signatureOverTheHeaderIsRefused_data();
+    void signatureOverTheHeaderIsRefused();
+    void sentFrameKeepsItsDestination_data();
+    void sentFrameKeepsItsDestination();
 };
 
 void TestSafetyPolicy::settings_data()
@@ -475,6 +511,133 @@ void TestSafetyPolicy::rateOverLimitRefused()
     policy.maxPacketsPerSec = maxPackets;
 
     QCOMPARE(policy.rateProblem(packets, wireBytes, seconds), problem);
+}
+
+void TestSafetyPolicy::signatureOverTheHeaderIsRefused_data()
+{
+    QTest::addColumn<QByteArray>("frame");
+    QTest::addColumn<bool>("nonIp");
+    QTest::addColumn<bool>("refused");
+
+    const auto row = [](const char *name, const QByteArray &header, int length,
+                        bool sequence, bool refused, bool nonIp = false) {
+        QTest::addRow("%s %s %d", name, sequence ? "sequence" : "ttag", length)
+            << marked(header, length, sequence) << nonIp << refused;
+    };
+    const QByteArray v4 = eth(0x0800, ip4("10.1.2.3"));                 // 34
+    const QByteArray vlan = eth(0x0800, ip4("10.1.2.3"), {0x8100});     // 38
+    const QByteArray options = eth(0x0800, ip4("10.1.2.3", 8));         // 46
+    const QByteArray v6 = eth(0x86dd, ip6("2001:db8::1"));              // 54
+    const QByteArray who = eth(0x0806, arp("10.1.2.3"));                // 42
+    const QByteArray other = eth(0x88cc, QByteArray());                 // 14
+    const QByteArray bridge = llc(QByteArray::fromHex("424203"));       // 17
+
+    // The first byte rewritten is 17 (sequence) or 6 (T-Tag) from the end
+    for (int length : {44, 45, 46, 47, 50})
+        row("ip4", v4, length, true, true);
+    row("ip4", v4, 51, true, false);
+    row("ip4", v4, 52, true, false);
+    for (int length : {36, 37, 38, 39})
+        row("ip4", v4, length, false, true);
+    row("ip4", v4, 40, false, false);
+    row("ip4", v4, 47, false, false);
+    row("vlan", vlan, 54, true, true);
+    row("vlan", vlan, 55, true, false);
+    row("vlan", vlan, 43, false, true);
+    row("vlan", vlan, 44, false, false);
+    row("options", options, 62, true, true);
+    row("options", options, 63, true, false);
+    row("options", options, 51, false, true);
+    row("options", options, 52, false, false);
+    row("ip6", v6, 70, true, true);
+    row("ip6", v6, 71, true, false);
+    row("ip6", v6, 59, false, true);
+    row("ip6", v6, 60, false, false);
+    row("arp", who, 58, true, true);
+    row("arp", who, 59, true, false);
+    row("arp", who, 47, false, true);
+    row("arp", who, 48, false, false);
+    row("notIp", other, 29, true, true, true);
+    row("notIp", other, 49, true, false, true);
+    row("notIp", other, 19, false, true, true);
+    row("notIp", other, 40, false, false, true);
+    row("llc", bridge, 33, true, true, true);
+    row("llc", bridge, 34, true, false, true);
+
+    QTest::newRow("arp with no signature") << who << false << false;
+}
+
+void TestSafetyPolicy::signatureOverTheHeaderIsRefused()
+{
+    QFETCH(QByteArray, frame);
+    QFETCH(bool, nonIp);
+    QFETCH(bool, refused);
+
+    for (bool allowNonIp : {false, true}) {
+        const TargetCheck expected = refused ? TargetCheck::Truncated
+            : nonIp && !allowNonIp ? TargetCheck::NotIp : TargetCheck::Allowed;
+        QString target;
+        QCOMPARE(int(check(anyDestination(allowNonIp), frame, &target)),
+                 int(expected));
+    }
+}
+
+void TestSafetyPolicy::sentFrameKeepsItsDestination_data()
+{
+    QTest::addColumn<QByteArray>("header"); // all that checkTarget() reads
+
+    QByteArray udp = ip4("10.1.2.3");
+    udp[9] = 17;    // its checksum is corrected on send too
+    QTest::newRow("ip4") << eth(0x0800, udp);
+    QTest::newRow("ip4WithOptions") << eth(0x0800, ip4("10.1.2.3", 8));
+    QTest::newRow("vlanIp4") << eth(0x0800, udp, {0x8100});
+    QTest::newRow("ip6") << eth(0x86dd, ip6("2001:db8::1"));
+    QTest::newRow("arp") << eth(0x0806, arp("10.1.2.3"));
+    QTest::newRow("snapIp4") << snap("000000", 0x0800, udp);
+    QTest::newRow("llc") << llc(QByteArray::fromHex("424203"));
+    QTest::newRow("notIp") << eth(0x88cc, QByteArray());
+}
+
+// The property, with the code that sends: what drone lets through goes out with
+// the headers it looked at
+void TestSafetyPolicy::sentFrameKeepsItsDestination()
+{
+    QFETCH(QByteArray, header);
+
+    const SafetyPolicy policy = anyDestination(true);
+    int allowed = 0;
+    for (bool sequence : {false, true}) {
+        for (int length = qMax(int(header.size()), sequence ? 18 : 11);
+             length <= 80; length++) {
+            const QByteArray checked = marked(header, length, sequence);
+            QString target;
+            if (check(policy, checked, &target) != TargetCheck::Allowed)
+                continue;
+            allowed++;
+
+            QByteArray frame = checked;
+            uchar *pkt = reinterpret_cast<uchar*>(frame.data());
+            SequenceCounters counters;
+            counters.add(pkt, length);
+            counters.startJob();
+            uint guid;
+            const bool ttag = SignProtocol::packetGuid(pkt, length, &guid);
+            QByteArray sent;
+            QVERIFY(sendTxPacket(
+                [&sent](const uchar *data, int size) {
+                    sent = QByteArray(reinterpret_cast<const char*>(data),
+                                      size);
+                    return 0;
+                },
+                pkt, length, ttag, 0xab, &counters));
+
+            QVERIFY2(sent.left(header.size()) == checked.left(header.size()),
+                     qPrintable(QString("%1 bytes, sequence %2: sent %3")
+                         .arg(length).arg(int(sequence))
+                         .arg(QString::fromLatin1(sent.toHex()))));
+        }
+    }
+    QVERIFY(allowed > 0);
 }
 
 QTEST_APPLESS_MAIN(TestSafetyPolicy)

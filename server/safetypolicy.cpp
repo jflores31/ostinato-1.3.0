@@ -156,7 +156,7 @@ QString SafetyPolicy::rateProblem(double packets, double wireBytes,
 }
 
 TargetCheck checkTarget(const SafetyPolicy &policy, const uchar *frame,
-                        int length, QString *target)
+                        int length, int rewritten, QString *target)
 {
     target->clear();
     if (policy.targets.isEmpty())
@@ -174,7 +174,13 @@ TargetCheck checkTarget(const SafetyPolicy &policy, const uchar *frame,
     int size = length - tags.ethTypeOffset - 2;
     quint16 type = tags.ethType;
 
-    const auto notIp = [&](const QString &what) {
+    // A signature over what is read here would be rewritten on send
+    const auto changes = [&](const uchar *end) {
+        return end - frame > rewritten;
+    };
+    const auto notIp = [&](const QString &what, const uchar *end) {
+        if (changes(end))
+            return TargetCheck::Truncated;
         if (policy.allowNonIp)
             return TargetCheck::Allowed;
         *target = what;
@@ -185,39 +191,45 @@ TargetCheck checkTarget(const SafetyPolicy &policy, const uchar *frame,
         if (size < 3)
             return TargetCheck::Truncated;
         if (data[0] != 0xaa || data[1] != 0xaa || data[2] != 0x03)
-            return notIp("LLC");
+            return notIp("LLC", data + 3);
         if (size < 8)
             return TargetCheck::Truncated;
         if (data[3] || data[4] || data[5]) // OUI: not an EtherType
-            return notIp("LLC");
+            return notIp("LLC", data + 8);
         type = qFromBigEndian<quint16>(data + 6);
         data += 8;
         size -= 8;
     }
 
     QHostAddress destination;
+    int headerLength = 0;
     if (type == kEthTypeIp4) {
         if (size < 1 || (data[0] >> 4) != 4)
             return TargetCheck::Truncated;
-        const int headerLength = (data[0] & 0x0f) * 4;
+        headerLength = (data[0] & 0x0f) * 4;
         if (headerLength < 20 || size < headerLength)
             return TargetCheck::Truncated;
         destination.setAddress(qFromBigEndian<quint32>(data + 16));
     }
     else if (type == kEthTypeIp6) {
-        if (size < kIp6HdrLen || (data[0] >> 4) != 6)
+        headerLength = kIp6HdrLen;
+        if (size < headerLength || (data[0] >> 4) != 6)
             return TargetCheck::Truncated;
         destination.setAddress(data + 24);
     }
     else if (type == kEthTypeArp) {
+        headerLength = kArpIp4Len;
         ArpIp4 arp;
         if (!parseArpIp4(data, size, &arp))
             return TargetCheck::Truncated;
         destination.setAddress(arp.tgtIp);
     }
     else {
-        return notIp(QString("EtherType 0x%1").arg(type, 4, 16, QChar('0')));
+        return notIp(QString("EtherType 0x%1").arg(type, 4, 16, QChar('0')),
+                     data);
     }
+    if (changes(data + headerLength))
+        return TargetCheck::Truncated;
 
     for (const auto &[network, prefix] : policy.targets) {
         if (destination.isInSubnet(network, prefix))

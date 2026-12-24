@@ -32,6 +32,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QReadWriteLock>
 #include <QtGlobal>
 
+#include <atomic>
 #include <limits.h>
 
 class DeviceManager;
@@ -129,6 +130,11 @@ public:
     // Whether the frames the port sends can be read as Ethernet
     virtual bool framesAreEthernet() const { return true; }
 
+    // Set while drone wants to stop this port and waits for its lock, so that
+    // a long call that holds it gives way. Any thread
+    void setStopWanted(bool wanted) { stopWanted_ = wanted; }
+    bool stopWanted() const { return stopWanted_; }
+
     // Packet list memory limit in bytes (0 = no limit), and whether the last
     // packet list build stopped at it
     virtual void setPacketListMemoryLimit(quint64 /*bytes*/) {}
@@ -179,7 +185,8 @@ public:
     virtual int sendEmulationPacket(PacketBuffer *pktBuf) = 0;
 
     void clearDeviceNeighbors();
-    void resolveDeviceNeighbors();
+    // False if left half done, because of stopWanted()
+    bool resolveDeviceNeighbors();
 
     quint64 deviceMacAddress(int streamId, int frameIndex);
     quint64 neighborMacAddress(int streamId, int frameIndex);
@@ -227,6 +234,7 @@ private:
             double txDuration, OstProto::StreamStatsList *stats);
 
     bool    isSendQueueDirty_;
+    std::atomic<bool> stopWanted_{false};
 
     SafetyPolicy safety_;
     QString safetyProblem_;
