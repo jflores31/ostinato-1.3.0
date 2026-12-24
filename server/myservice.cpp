@@ -283,12 +283,12 @@ void MyService::getStreamConfig(::google::protobuf::RpcController* controller,
 
     response->mutable_port_id()->set_id(portId);
     portLock[portId]->lockForRead();
-    for (int i = 0; i < request->stream_id_size(); i++)
+    for (int id : uniqueIds(request->stream_id()))
     {
         StreamBase          *stream;
         OstProto::Stream    *s;
 
-        stream = portInfo[portId]->stream(request->stream_id(i).id());
+        stream = portInfo[portId]->stream(id);
         if (!stream)
             continue;        //! XXX: no way to inform RPC caller of invalid stream id
 
@@ -1070,11 +1070,11 @@ void MyService::getDeviceGroupConfig(
 
     response->mutable_port_id()->set_id(portId);
     portLock[portId]->lockForRead();
-    for (int i = 0; i < request->device_group_id_size(); i++)
+    for (int id : uniqueIds(request->device_group_id()))
     {
         const OstProto::DeviceGroup *dg;
 
-        dg = devMgr->deviceGroup(request->device_group_id(i).id());
+        dg = devMgr->deviceGroup(uint(id));
         if (!dg)
             continue; // XXX: no way to inform RPC caller of invalid dgid
 

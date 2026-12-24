@@ -397,6 +397,54 @@ private slots:
         QCOMPARE(answered, expected);
     }
 
+    void getStreamConfigAnswersEachStreamOnce()
+    {
+        MyService service;
+        OstProto::StreamIdList ids;
+        ids.mutable_port_id()->set_id(0);
+        for (uint id : {1u, 2u})
+            ids.add_stream_id()->set_id(id);
+        OstProto::Ack ack;
+        service.addStream(nullptr, &ids, &ack,
+                          google::protobuf::NewCallback(&nothing));
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcSuccess);
+        ids.clear_stream_id();
+        for (uint id : {2u, 9u, 1u, 2u, 2u, 1u})    // no stream 9
+            ids.add_stream_id()->set_id(id);
+
+        OstProto::StreamConfigList response;
+        service.getStreamConfig(nullptr, &ids, &response,
+                                google::protobuf::NewCallback(&nothing));
+
+        QCOMPARE(response.stream_size(), 2);
+        QCOMPARE(response.stream(0).stream_id().id(), 2u);
+        QCOMPARE(response.stream(1).stream_id().id(), 1u);
+    }
+
+    void getDeviceGroupConfigAnswersEachGroupOnce()
+    {
+        MyService service;
+        OstProto::DeviceGroupIdList ids;
+        ids.mutable_port_id()->set_id(0);
+        for (uint id : {1u, 2u})
+            ids.add_device_group_id()->set_id(id);
+        OstProto::Ack ack;
+        service.addDeviceGroup(nullptr, &ids, &ack,
+                               google::protobuf::NewCallback(&nothing));
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcSuccess);
+        ids.clear_device_group_id();
+        for (uint id : {2u, 9u, 1u, 2u, 2u, 1u})    // no group 9
+            ids.add_device_group_id()->set_id(id);
+
+        OstProto::DeviceGroupConfigList response;
+        service.getDeviceGroupConfig(nullptr, &ids, &response,
+                                     google::protobuf::NewCallback(&nothing));
+
+        QCOMPARE(response.device_group_size(), 2);
+        QCOMPARE(response.device_group(0).device_group_id().id(), 2u);
+        QCOMPARE(response.device_group(1).device_group_id().id(), 1u);
+    }
+
     // A port that ends at once would send again for each repetition
     void startTransmitStartsEachPortOnce()
     {
