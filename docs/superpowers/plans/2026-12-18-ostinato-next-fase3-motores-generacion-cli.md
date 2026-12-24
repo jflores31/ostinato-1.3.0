@@ -906,7 +906,7 @@ public:
 - [x] `tst_txbench -median 7` frente a OST-400; las diferencias al informe.
 - [x] **Con tu aprobación:** `run-txbench.ps1` con el drone final y los cuatro escenarios, contra los datos de OST-400.
 - [x] `docs/next/FINDINGS-1.3.0.md`, `ARCHITECTURE.md`, `README.md` y `CLAUDE.md` al día; este plan con sus casillas marcadas.
-- [ ] **Con tu aprobación:** push de la rama y PR de la fase.
+- [x] **Con tu aprobación:** push de la rama y PR de la fase.
 
 ## Comandos de verificación
 
@@ -987,7 +987,7 @@ Total: **8-10 semanas**.
 - [x] F-08, F-11 y F-12 en `fixed`; las citas de F-09, F-10 y F-13, corregidas.
 - [x] Adaptadores TRex STL, TRex ASTF y MoonGen con simuladores, y `ENGINE_ADAPTERS.md` con lo que queda para el laboratorio.
 - [x] Las cinco configuraciones en verde, sin avisos nuevos ni errores de ASan o UBSan; `tst_compatfixtures` sin regenerar.
-- [ ] Ningún dato personal en los commits; push y PR solo con tu aprobación.
+- [x] Ningún dato personal en los commits; push y PR solo con tu aprobación.
 
 ## Fuera de alcance
 
