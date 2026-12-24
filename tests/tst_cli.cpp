@@ -1315,6 +1315,36 @@ private slots:
         QCOMPARE(other.changes.last(), "stopTransmit");
     }
 
+    // An engine that breaks half way ends the run, and stops the others
+    void engineFailureExits4()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone failing, other;
+        failing.txError = QStringLiteral("fake engine broke");
+        other.txPolls = -1;
+        QVERIFY(failing.start());
+        QVERIFY(other.start());
+        QVERIFY(writeScenario(file, {scenarioPort(failing.address(), "1"),
+                                     scenarioPort(other.address(), "1")}));
+
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, "4 engine_failed");
+        QVERIFY(run.out.contains("fake engine broke"));
+        QCOMPARE(run.doc.value("error").toObject().value("agent").toString(),
+                 failing.address());
+        QCOMPARE(other.changes.last(), "stopTransmit");
+
+        FakeDrone single;
+        single.txError = failing.txError;
+        QVERIFY(single.start());
+        CLI_COMPARE(runCli({"run", "--drone", single.address(), "--port", "1",
+                            "--streams", ostm}),
+                    "4 engine_failed");
+    }
+
     void rateIsReported_data()
     {
         QTest::addColumn<bool>("streams"); // --streams, not a scenario

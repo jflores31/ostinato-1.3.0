@@ -1183,9 +1183,7 @@ bool varyCounter(QString protocolName, QByteArray &buf, int frameIndex,
         return false;
     }
 
-    oldfv = *((T*)((uchar*)buf.constData() + varField.offset()));
-    if (sizeof(T) > sizeof(quint8))
-        oldfv = qFromBigEndian(oldfv);
+    oldfv = qFromBigEndian<T>(buf.constData() + varField.offset());
 
     switch(varField.mode())
     {

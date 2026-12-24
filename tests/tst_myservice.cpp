@@ -30,6 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "streamtiming.h"
 #include "version.h"
 
+#include <QElapsedTimer>
 #include <QSysInfo>
 #include <QTest>
 
@@ -453,6 +454,42 @@ private slots:
 
         QCOMPARE(service.stopTransmitOnAllPorts(), 1);
         QCOMPARE(benchPort(1)->stopCalls(), 1);
+    }
+
+    // Ports of pcap have nothing to wait for, and are stopped as before
+    void pcapStartDoesNotWaitAndStopsInOrder()
+    {
+        MyService service;
+        service.setEngineStartTimeout(60000);
+        QStringList stops;
+        for (int id = 0; id < 2; id++) {
+            benchPort(id)->keepTransmitting(true);
+            benchPort(id)->hook = [&stops, id] {
+                stops << QString::number(id);
+            };
+            addStream(service, uint(id));
+        }
+
+        OstProto::PortIdList request;
+        request.add_port_id()->set_id(1);
+        request.add_port_id()->set_id(0);
+        OstProto::Ack ack;
+        QElapsedTimer clock;
+        clock.start();
+        service.startTransmit(nullptr, &request, &ack,
+                              google::protobuf::NewCallback(&nothing));
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcSuccess);
+        QVERIFY(clock.elapsed() < 5000);
+        QVERIFY(!portStats(service, 0).has_tx_error());
+
+        stops.clear();
+        service.stopTransmit(nullptr, &request, &ack,
+                             google::protobuf::NewCallback(&nothing));
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcSuccess);
+        QCOMPARE(stops, (QStringList{"1", "0"}));
+        QCOMPARE(benchPort(0)->stopCalls(), 1);
+        QCOMPARE(benchPort(1)->stopCalls(), 1);
+        QVERIFY(!portStats(service, 0).has_tx_error());
     }
 
     void getStreamStatsHasSequenceCountsOfNumberedStreams_data()

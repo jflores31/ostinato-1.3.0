@@ -117,7 +117,7 @@ public:
             quint64 secDelay, quint64 nsecDelay) = 0;
     virtual bool setPacketListTtagMarkers(QList<uint> markers,
             uint repeatInterval) = 0;
-    int updatePacketList();
+    virtual int updatePacketList();
 
     // Packet list memory limit in bytes (0 = no limit), and whether the last
     // packet list build stopped at it
@@ -140,8 +140,8 @@ public:
     virtual bool isCaptureOn() = 0;
     virtual QIODevice* captureData() = 0;
 
-    void stats(PortStats *stats);
-    void resetStats() { epochStats_ = stats_; }
+    virtual void stats(PortStats *stats);
+    virtual void resetStats() { epochStats_ = stats_; }
 
     LatencySummary streamTimingStats(uint guid);
     void clearStreamTiming(uint guid = UINT_MAX);
@@ -175,6 +175,8 @@ public:
 protected:
 
     void addNote(QString note);
+    // For a port that sends no packet list: nothing is left to apply
+    void setClean() { isSendQueueDirty_ = false; }
 
     int updatePacketListSequential();
     int updatePacketListInterleaved();

@@ -820,6 +820,10 @@ CliExit transmit(QList<Target> &targets, int timeoutSeconds,
                 *t.client, t.port.port_id().id(), &t.stats, doc);
             if (read != CliExit::Ok)
                 return named(t, read, doc);
+            // an external engine that broke
+            if (!isOn(t) && t.stats.has_tx_error())
+                return named(t, fail(doc, CliExit::Refused, "engine_failed",
+                    QString::fromStdString(t.stats.tx_error())), doc);
             if (!isOn(t) && t.seconds == 0)
                 t.seconds = clock.elapsed() / 1000.0;
         }

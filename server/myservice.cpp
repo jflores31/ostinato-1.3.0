@@ -41,10 +41,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portmanager.h"
 #include "versioncheck.h"
 
+#include <QDeadlineTimer>
 #include <QJsonDocument>
 #include <QSet>
 #include <QStringList>
 #include <QThread>
+
+#include <algorithm>
 
 
 extern Drone *drone;
@@ -72,6 +75,13 @@ MyService::~MyService()
     //! \todo Use a singleton destroyer instead 
     // http://www.research.ibm.com/designpatterns/pubs/ph-jun96.txt
     delete PortManager::instance();
+}
+
+bool MyService::isTransmitOn(int portId) const
+{
+    // another client may be preparing the port
+    QReadLocker lock(portLock.at(portId));
+    return portInfo.at(portId)->isTransmitOn();
 }
 
 void MyService::getPortIdList(::google::protobuf::RpcController* /*controller*/,
@@ -178,7 +188,9 @@ void MyService::modifyPort(::google::protobuf::RpcController* /*controller*/,
         {
             bool dirty;
 
+            portLock[id]->lockForWrite();
             if (!portInfo[id]->canModify(port, &dirty)) {
+                portLock[id]->unlock();
                 qDebug("Port %d cannot be modified - stop tx and retry", id);
                 error = true;
                 notes += QString("Port %1 modify: operation disallowed on "
@@ -186,7 +198,6 @@ void MyService::modifyPort(::google::protobuf::RpcController* /*controller*/,
                 continue;
             }
 
-            portLock[id]->lockForWrite();
             portInfo[id]->modify(port);
             portLock[id]->unlock();
             notif->mutable_port_id_list()->add_port_id()->set_id(id);
@@ -299,7 +310,7 @@ void MyService::addStream(::google::protobuf::RpcController* controller,
     if ((portId < 0) || (portId >= portInfo.size()))
         goto _invalid_port;
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();
@@ -363,7 +374,7 @@ void MyService::deleteStream(::google::protobuf::RpcController* controller,
     if ((portId < 0) || (portId >= portInfo.size()))
         goto _invalid_port;
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();
@@ -412,7 +423,7 @@ void MyService::modifyStream(::google::protobuf::RpcController* controller,
     if ((portId < 0) || (portId >= portInfo.size()))
         goto _invalid_port;
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();
@@ -486,6 +497,7 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
         StreamTiming::instance()->newJob(uint(portId));
     }
 
+    QList<int> starting;    // by this call, their engine not up yet
     for (int i = 0; i < request->port_id_size(); i++)
     {
         int portId = request->port_id(i).id();
@@ -504,6 +516,8 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
                 const BackendResult started = backend->start();
                 if (!started.ok)
                     result = started;
+                else if (backend->isStarting())
+                    starting.append(portId);
             }
         }
         portLock[portId]->unlock();
@@ -513,6 +527,12 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
             error = true;
             notes += QString("Port %1: ").arg(portId) + text + "\n";
         }
+    }
+
+    if (!starting.isEmpty()) {
+        const QString failed = waitForEngines(starting);
+        error = error || !failed.isEmpty();
+        notes += failed;
     }
 
     if (error) {
@@ -525,6 +545,48 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
     done->Run();
 }
 
+QString MyService::waitForEngines(const QList<int> &ports)
+{
+    PortManager *manager = PortManager::instance();
+    const auto isStarting = [this, manager](int portId) {
+        QReadLocker lock(portLock[portId]);
+        return manager->backend(portId)->isStarting();
+    };
+    const QDeadlineTimer deadline(engineStartTimeoutMs_);
+    while (std::any_of(ports.cbegin(), ports.cend(), isStarting)
+           && !deadline.hasExpired())
+        QThread::msleep(50);
+
+    // Give up on all of them first: their stops then run side by side
+    QList<int> late;
+    for (int portId : ports) {
+        QWriteLocker lock(portLock[portId]);
+        if (manager->backend(portId)->isStarting()) {
+            manager->backend(portId)->requestStop();
+            late.append(portId);
+        }
+    }
+
+    QString notes;
+    for (int portId : ports) {
+        QString text;
+        if (late.contains(portId)) {
+            QWriteLocker lock(portLock[portId]);
+            const BackendResult stopped = manager->backend(portId)->stop();
+            text = QString("the engine did not start in %1 s")
+                       .arg(engineStartTimeoutMs_ / 1000.0);
+            if (!stopped.ok)    // it may still be transmitting
+                text += "; " + stopped.error;
+        } else {
+            QReadLocker lock(portLock[portId]);
+            text = manager->backend(portId)->failure();
+        }
+        if (!text.isEmpty())
+            notes += QString("Port %1: ").arg(portId) + text + "\n";
+    }
+    return notes;
+}
+
 void MyService::stopTransmit(::google::protobuf::RpcController* /*controller*/,
     const ::OstProto::PortIdList* request,
     ::OstProto::Ack* response,
@@ -535,6 +597,8 @@ void MyService::stopTransmit(::google::protobuf::RpcController* /*controller*/,
 
     qDebug("In %s", Q_FUNC_INFO);
 
+    // All the ports are asked to stop first, so that they stop side by side
+    QList<int> ports;
     for (int i = 0; i < request->port_id_size(); i++)
     {
         int portId;
@@ -548,8 +612,21 @@ void MyService::stopTransmit(::google::protobuf::RpcController* /*controller*/,
         }
 
         portLock[portId]->lockForWrite();
-        PortManager::instance()->backend(portId)->stop();
+        PortManager::instance()->backend(portId)->requestStop();
         portLock[portId]->unlock();
+        ports.append(portId);
+    }
+
+    for (int portId : std::as_const(ports))
+    {
+        portLock[portId]->lockForWrite();
+        const BackendResult result =
+            PortManager::instance()->backend(portId)->stop();
+        portLock[portId]->unlock();
+        if (!result.ok) {
+            error = true;
+            notes += QString("Port %1: ").arg(portId) + result.error + "\n";
+        }
     }
 
     if (error) {
@@ -570,8 +647,17 @@ int MyService::stopTransmitOnAllPorts()
         portLock[i]->lockForWrite();
         if (portInfo[i]->isTransmitOn())
             stopped++;
-        PortManager::instance()->backend(i)->stop();
+        PortManager::instance()->backend(i)->requestStop();
         portLock[i]->unlock();
+    }
+
+    for (int i = 0; i < portInfo.size(); i++)
+    {
+        portLock[i]->lockForWrite();
+        const BackendResult result = PortManager::instance()->backend(i)->stop();
+        portLock[i]->unlock();
+        if (!result.ok)
+            qWarning("Port %d: %s", i, qPrintable(result.error));
     }
 
     return stopped;
@@ -709,6 +795,8 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
         const double txDuration = st->is_transmit_on() ?
                 0 : portInfo[portId]->lastTransmitDuration();
         const TxWindowStats windows = portInfo[portId]->txWindows();
+        const QString txError =
+            PortManager::instance()->backend(portId)->failure();
         portLock[portId]->unlock();
 
 #if 0
@@ -734,6 +822,8 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
             s->set_tx_window_pps_min(windows.minPps);
             s->set_tx_window_pps_max(windows.maxPps);
         }
+        if (!txError.isEmpty())
+            s->set_tx_error(txError.toStdString());
 
         s->set_rx_drops(stats.rxDrops);
         s->set_rx_errors(stats.rxErrors);
@@ -880,7 +970,7 @@ void MyService::build(::google::protobuf::RpcController* controller,
     if ((portId < 0) || (portId >= portInfo.size()))
         goto _invalid_port;
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();
@@ -1016,7 +1106,7 @@ void MyService::addDeviceGroup(
 
     devMgr = portInfo[portId]->deviceManager();
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();
@@ -1080,7 +1170,7 @@ void MyService::deleteDeviceGroup(
 
     devMgr = portInfo[portId]->deviceManager();
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();
@@ -1134,7 +1224,7 @@ void MyService::modifyDeviceGroup(
 
     devMgr = portInfo[portId]->deviceManager();
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();

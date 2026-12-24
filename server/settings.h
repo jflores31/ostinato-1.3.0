@@ -53,6 +53,14 @@ const QString kPortListExcludeKey("PortList/Exclude");
 const QString kPacketListMaxMemoryKey("PacketList/MaxMemory");
 
 //
+// Engines Section Keys
+//
+const QString kTrexPythonKey("Engines/TRex/Python");
+const QString kTrexClientPathKey("Engines/TRex/ClientPath");
+const QString kTrexServerKey("Engines/TRex/Server");
+const QString kTrexPortsKey("Engines/TRex/Ports");
+
+//
 // Internal Section Keys
 //
 const QString kInternalRxStatsFilterKey("Internal/RxStatsFilter");

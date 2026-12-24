@@ -27,7 +27,7 @@ The Master Plan forbids this: a function that an engine does not support gives a
 2. **A backend belongs to one port, and the streams stay in the port.**
    - A backend gets its `AbstractPort *` when it is created. `validate()`, `prepare()`, `start()`, `stop()` and `snapshot()` take no scenario.
    - Why: the port already holds the streams that `modifyStream` applied, and its transmit mode, which `StreamConfigList` does not carry **[observed]** `common/protocol.proto:215-238`. Passing a `StreamConfigList` would copy every stream at each start, and an imported capture has one per packet.
-   - The external engines of OST-407 work the same way: their `EnginePort` creates the backend with itself.
+   - The external engines of OST-407 work the same way, with an `EnginePort`.
 3. **The manifest is a JSON document with the shape of 31.1**, plus what a client needs to validate a stream:
 
    ```json
@@ -84,11 +84,12 @@ The Master Plan forbids this: a function that an engine does not support gives a
    - **A failure in `prepare()` cleans up and ends in `Failed`**, with its cause. `cleanup()` is idempotent, and the destructor calls it.
    - **Something done with a notice is not a failure** (OST-403): `BackendResult` has a `warning` for it, such as a MAC address that did not resolve, with which the port transmits as in 1.3.0.
 8. **Threads.** A backend is used under the lock of its port (`MyService::portLock`), as the port is. `prepare()`, `start()`, `stop()` and `cleanup()` need the write lock. `state()` and `snapshot()` are `const` and run under the read lock, where two connections can be at once, so they change nothing: a job whose port no longer transmits is **reported** as `Completed`, and the next call with the write lock records it.
+   - **An engine that starts, stops or fails on its own time** (OST-407a) has three more members, which a pcap port leaves as they are: `isStarting()` (false), `requestStop()` (does nothing) and `failure()` (empty). `start()` returns at once. When every port of the call is launched, `startTransmit` waits up to 10 s in all, **without holding a lock**, until none is starting. Stop calls `requestStop()` on every port and then `stop()` on each one, so their waits overlap. `failure()` reaches the client in `PortStats.tx_error` until the next start.
 9. **Statistics carry their origin.** `BackendStats` has `source` (`software`, `hardware` or `engine`) and `timestampSource`. The pcap port gives `software` for both. On Linux and BSD its `txPkts` is the counter of the interface, which includes the traffic of other programs (OST-403); the attempts and the failures are always the engine's.
 10. **Not in this phase:**
     - **Port leases** (`RESERVING`) and the REST API: AUT-005, Phase 4.
     - **Pause.** ENG-010 names it. The pcap transmitter can only stop and start again from the first packet, and calling that a pause would be the silent approximation that the plan forbids. The contract has no `pause()` until an engine has one.
-    - **Persistent job state** arrives with the external processes, in OST-407a: a pcap transmission ends with drone and leaves nothing behind.
+    - **Persistent job state.** A pcap transmission ends with drone and leaves nothing behind. So does an external engine (OST-407a): its process stops the traffic when drone, and with it its standard input, is gone.
 
 ## Changes to the approved plan
 
@@ -97,7 +98,7 @@ The plan of the phase left its proposal open to this ADR. These points differ fr
 | Plan | This ADR | Why |
 |---|---|---|
 | `prepare(const StreamConfigList &)` and `validate(const StreamConfigList &)` in the contract | no argument; the backend has its port | decision 2 |
-| `EnginePort(int, const QString &, std::unique_ptr<TrafficBackend>)` (OST-407a) | `EnginePort` creates its backend | decision 2 |
+| `EnginePort(int, const QString &, std::unique_ptr<TrafficBackend>)` (OST-407a) | the backend gets its `EnginePort`, as `PcapBackend` does; the function that reads the settings creates both | decision 2 |
 | code `invalid_reference` and test `validateFlagsBadGotoId` | removed | `goto_id` has no target in the `.proto`: drone goes back to the first stream **[observed]** `server/abstractport.cpp:472-489`. There is no reference to check |
 | `pcapCapabilities(const OstProto::Port &)`, with speed and MTU | `pcapCapabilities()` | decision 3; the struct of the plan had no field for them |
 | `maxFrameBytes` = `kMaxPktSize` (16384) | 16388 | the unit includes the FCS |

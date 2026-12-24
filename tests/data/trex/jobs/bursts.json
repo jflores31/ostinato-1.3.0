@@ -1,0 +1,28 @@
+{
+    "streams": [
+        {
+            "bursts": 5,
+            "checksum": null,
+            "fields": [
+            ],
+            "ibg_us": 1000,
+            "mode": "multi_burst",
+            "next": 1,
+            "packet": "00112233445500aabbccddee08004500002e000000007f0027ce0a0000010a0000021234567812345678123456781234567812345678123456781234",
+            "packets_per_burst": 10,
+            "self_start": true
+        },
+        {
+            "bursts": 5,
+            "checksum": null,
+            "fields": [
+            ],
+            "ibg_us": 0,
+            "mode": "multi_burst",
+            "next": null,
+            "packet": "00112233445500aabbccddee08004500002e000100007f0027cd0a0000010a0000021234567812345678123456781234567812345678123456781234",
+            "packets_per_burst": 10,
+            "self_start": false
+        }
+    ]
+}

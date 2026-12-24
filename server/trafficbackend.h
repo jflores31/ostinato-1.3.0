@@ -91,6 +91,12 @@ public:
     virtual BackendStats snapshot() const = 0;
     virtual JobState state() const = 0;
     virtual void cleanup() = 0;           // idempotent
+
+    // For an engine that starts, stops or fails on its own time
+    virtual bool isStarting() const { return false; }
+    virtual void requestStop() {}         // idempotent, does not block
+    // why the last transmission broke; empty if it did not
+    virtual QString failure() const { return {}; }
 };
 
 #endif

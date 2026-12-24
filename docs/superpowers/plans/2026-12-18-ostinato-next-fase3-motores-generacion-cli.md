@@ -713,6 +713,8 @@ Separada de OST-406b el 2026-12-23. Archivos, interfaces y tests: su brief, `doc
 
 ### Tarea OST-407a: trabajo externo supervisado y adaptador TRex STL (ENG-003)
 
+> El diseño final está en el brief `docs/ai/implementation-briefs/OST-407a-trex-stl.md`: el trabajo es un archivo de datos y no un perfil de Python, y la longitud variable y el IMIX se rechazan.
+
 **Archivos:**
 - Crear `server/externaljob.{h,cpp}`, `server/engines/engineport.{h,cpp}`, `server/engines/trexstl.{h,cpp}`, `server/engines/trex/ost_trex_run.py`, `tests/fakeengine.cpp`, `tests/tst_externaljob.cpp`, `tests/tst_trexstl.cpp`, `tests/data/trex/` (perfiles de referencia) y `docs/next/ENGINE_ADAPTERS.md`.
 - Modificar `server/CMakeLists.txt`, `server/settings.h` (`Engines/TRex/Python`, `Engines/TRex/Server`, `Engines/TRex/Ports`), `server/portmanager.cpp` (un `EnginePort` por puerto de `Engines/TRex/Ports`, solo si `Engines/TRex/Python` está puesto) y la instalación (`bin/engines/trex/`).
@@ -755,7 +757,7 @@ std::optional<BackendStats> parseTrexStats(const QByteArray &stdoutJson, QString
   - IMIX simple → tres streams con su peso; `repeat`, secuencia y T-Tag → `unsupported_feature` (TRex tiene sus propias estadísticas de flujo).
 - **El perfil solo lleva** números, nombres de enum fijos y los bytes en `bytes.fromhex("...")`, nunca texto del usuario. `ost_trex_run.py` usa el cliente Python de la instalación de TRex, que pone el laboratorio, y escribe una línea JSON con las estadísticas cada segundo y otra al acabar.
 
-- [ ] **Paso 1: tests que fallan:**
+- [x] **Paso 1: tests que fallan:**
   - **`tst_externaljob`**, con `fakeengine`:
     - `okJobCompletes`;
     - `errorExitFails`, con el stderr;
@@ -771,10 +773,10 @@ std::optional<BackendStats> parseTrexStats(const QByteArray &stdoutJson, QString
     - `parseStats_data`, con JSON válido, truncado y con tipos erróneos;
     - `profileCompiles`: `python -I -m py_compile` sobre el perfil y sobre `ost_trex_run.py` con un `trex_stl_lib` falso, o `QSKIP` si no hay Python (no cuenta como pasado);
     - `enginePortRunsFakeEngine`: un `EnginePort` con `TrexStlBackend` y `fakeengine` como Python; un stream de 100 paquetes se aplica, arranca y acaba en `Completed`, y las estadísticas del puerto dan los 100 paquetes del JSON falso.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3:** implementar.
-- [ ] **Paso 4:** ctest en las cinco configuraciones.
-- [ ] **Paso 5:** commit `feat: supervised external engine jobs and a TRex STL adapter tested against a fake engine`.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar.
+- [x] **Paso 4:** ctest en las cinco configuraciones.
+- [x] **Paso 5:** commit `feat: supervised external engine jobs and a TRex STL adapter tested against a fake engine`.
 
 ---
 

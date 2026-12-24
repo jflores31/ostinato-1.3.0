@@ -304,6 +304,8 @@ message PortStats {
     optional uint32 tx_windows = 30;
     optional double tx_window_pps_min = 31;
     optional double tx_window_pps_max = 32;
+    // Why the last transmit of an external engine broke; absent if it did not
+    optional string tx_error = 33;
 
     optional uint64 rx_drops = 100;
     optional uint64 rx_errors = 101;

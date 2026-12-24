@@ -159,6 +159,9 @@ public:
                 transmitting || busyPorts.contains(id.id()));
             if (!transmitting) // as drone: no duration while it sends
                 stats->MergeFrom(rateStats);
+            if (!transmitting && !txError.isEmpty()
+                    && !startedPorts.isEmpty())
+                stats->set_tx_error(txError.toStdString());
             stats->set_rx_pkts(rxPkts);
             stats->set_rx_bytes(rxBytes);
             stats->set_tx_pkts(txPkts);
@@ -355,6 +358,7 @@ public:
     bool sequences{false};      // the stream has sequence numbers
     OstProto::StreamStats latency; // more fields of the stream stats
     QString buildError;
+    QString txError;            // why the transmit broke, after a start
     bool refuseAdd{false};
     bool dropAtBuild{false};
     bool grantsCapabilities{true};

@@ -464,6 +464,17 @@ if(WIN32)
     target_link_libraries(captureimporttool PRIVATE psapi)
 endif()
 
+# Not a test: an external engine process for tst_externaljob (its argument says what it does)
+add_executable(fakeengine fakeengine.cpp)
+
+# A process of drone supervised by its own thread (server/externaljob.*)
+ost_add_test(tst_externaljob
+    SOURCES ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+target_compile_definitions(tst_externaljob PRIVATE FAKE_ENGINE="$<TARGET_FILE:fakeengine>")
+add_dependencies(tst_externaljob fakeengine)
+
 # drone's AbstractPort and device emulation, with no pcap port (tst_txbench,
 # tst_myservice). The host device files are all listed: each one is empty outside
 # its own platform.
@@ -478,6 +489,25 @@ set(OST_ABSTRACTPORT_SOURCES
     ${PROJECT_SOURCE_DIR}/server/packetbuffer.cpp
     ${PROJECT_SOURCE_DIR}/server/streamtiming.cpp
     ${PROJECT_SOURCE_DIR}/server/winhostdevice.cpp)
+
+# The TRex STL adapter (server/engines/): its job, its port and backend, and its script with a fake TRex client (tests/data/trex/fake); without Python 3 the tests that run it are skipped
+find_package(Python3 COMPONENTS Interpreter)
+ost_add_test(tst_trexstl
+    SOURCES ${PROJECT_SOURCE_DIR}/server/drone.h
+        ${PROJECT_SOURCE_DIR}/server/myservice.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/engineport.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/trexstl.cpp
+        ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS pbrpc ostproto ostversion ostpcap Qt6::Network)
+target_compile_definitions(tst_trexstl PRIVATE
+    OST_TREX_SCRIPT="${PROJECT_SOURCE_DIR}/server/engines/trex/ost_trex_run.py"
+    OST_TREX_FAKE="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/fake"
+    OST_TREX_JOBS="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/jobs")
+if(Python3_Interpreter_FOUND)
+    target_compile_definitions(tst_trexstl PRIVATE OST_PYTHON3="${Python3_EXECUTABLE}")
+endif()
 
 # TX baseline (OST-400): QBENCHMARK of the TX helpers and of the build of the packet
 # list of a port (server/abstractport.cpp, tests/benchport.h), no pcap, and
@@ -523,7 +553,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(OST_LIBNL REQUIRED IMPORTED_TARGET libnl-3.0 libnl-route-3.0)
 endif()
-foreach(test tst_txbench tst_myservice tst_pcapbackend)
+foreach(test tst_txbench tst_myservice tst_pcapbackend tst_trexstl)
     target_compile_definitions(${test} PRIVATE WIN32_LEAN_AND_MEAN)
     if(WIN32)
         target_compile_definitions(${test} PRIVATE NTDDI_VERSION=0x0A000000 _WIN32_WINNT=0x0A00)

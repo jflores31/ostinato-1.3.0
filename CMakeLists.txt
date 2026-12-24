@@ -75,6 +75,8 @@ if(WIN32)
     add_subdirectory(launcher)
 
     install(TARGETS ostinato drone ostinato-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(FILES server/engines/trex/ost_trex_run.py
+            DESTINATION "${CMAKE_INSTALL_BINDIR}/engines/trex")
     install(FILES COPYING rust/THIRD-PARTY-NOTICES.txt DESTINATION .)
     install(FILES ${OST_QUICKJS_LICENSE_FILE} DESTINATION .
             RENAME LICENSE-QuickJS-NG.txt)

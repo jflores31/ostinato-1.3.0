@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QRegularExpression>
 
 #include "bsdport.h"
+#include "engines/trexstl.h"
 #include "interfaceinfo.h"
 #include "linuxport.h"
 #include "packetlistmemory.h"
@@ -31,6 +32,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "turbo.h"
 #include "winpcapport.h"
 
+#include <QCoreApplication>
 #include <QHostAddress>
 #include <QStringList>
 
@@ -151,6 +153,16 @@ PortManager::PortManager()
     foreach(AbstractPort *port, portList_) {
         port->init();
         backendList_.append(new PcapBackend(port));
+    }
+
+    // After the pcap ports, which keep their numbers
+    const QList<TrexPort> trexPorts = createTrexPorts(*appSettings,
+        QCoreApplication::applicationDirPath()
+            + "/engines/trex/ost_trex_run.py", int(portList_.size()));
+    for (const TrexPort &trex : trexPorts) {
+        trex.port->init();
+        portList_.append(trex.port);
+        backendList_.append(trex.backend);
     }
 
 #if defined(Q_OS_WIN32)

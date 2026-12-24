@@ -1,0 +1,24 @@
+{
+    "streams": [
+        {
+            "checksum": null,
+            "fields": [
+            ],
+            "mode": "continuous",
+            "next": null,
+            "packet": "00112233445500aabbccddee08004500002e000000007f0027ce0a0000010a0000021234567812345678123456781234567812345678123456781234",
+            "pps": 500,
+            "self_start": true
+        },
+        {
+            "checksum": null,
+            "fields": [
+            ],
+            "mode": "continuous",
+            "next": null,
+            "packet": "00112233445500aabbccddee08004500002e000100007f0027cd0a0000010a0000021234567812345678123456781234567812345678123456781234",
+            "pps": null,
+            "self_start": true
+        }
+    ]
+}
