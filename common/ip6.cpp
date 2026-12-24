@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "ip6.h"
 
+#include "iputils.h"
 #include "uint128.h"
 #include <QHostAddress>
 
@@ -328,8 +329,8 @@ QVariant Ip6Protocol::fieldData(int index, FieldAttrib attrib,
                 case OstProto::Ip6::kIncHost:
                 case OstProto::Ip6::kDecHost:
                 case OstProto::Ip6::kRandomHost:
-                    u = streamIndex % data.src_addr_count();
-                    mask = ~UInt128(0, 0) << (128 - data.src_addr_prefix());
+                    u = cycleIndex(streamIndex, data.src_addr_count());
+                    mask = ipUtils::ip6PrefixMask(data.src_addr_prefix());
                     prefix = src & mask;
                     if (data.src_addr_mode() == OstProto::Ip6::kIncHost) {
                         host = ((src & ~mask) + u) & ~mask;
@@ -392,8 +393,8 @@ QVariant Ip6Protocol::fieldData(int index, FieldAttrib attrib,
                 case OstProto::Ip6::kIncHost:
                 case OstProto::Ip6::kDecHost:
                 case OstProto::Ip6::kRandomHost:
-                    u = streamIndex % data.dst_addr_count();
-                    mask = ~UInt128(0, 0) << (128 - data.dst_addr_prefix());
+                    u = cycleIndex(streamIndex, data.dst_addr_count());
+                    mask = ipUtils::ip6PrefixMask(data.dst_addr_prefix());
                     prefix = dst & mask;
                     if (data.dst_addr_mode() == OstProto::Ip6::kIncHost) {
                         host = ((dst & ~mask) + u) & ~mask;

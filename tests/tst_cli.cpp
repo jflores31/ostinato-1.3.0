@@ -1777,6 +1777,26 @@ private slots:
             loaded.value("streams").toArray()[0].toObject();
         QVERIFY(qAbs(stream.value("target_pps").toDouble() - 148809.5) < 0.1);
         QVERIFY(!agent.hasPendingConnections());
+
+        // Frames of 4 bytes are not sent: the stream takes no part, whatever
+        // its rate
+        QJsonObject empty = scenarioEntry(5, 1000000);
+        QJsonObject emptyStream = empty.value("stream").toObject();
+        QJsonObject core = emptyStream.value("core").toObject();
+        core["frame_len"] = 4;
+        emptyStream["core"] = core;
+        empty["stream"] = emptyStream;
+        QVERIFY(writeScenario(file, {interleavedPort(
+            address, "1", {scenarioEntry(1, 1000), empty})}));
+        const Run some = runCli({"schedule", file});
+        CLI_COMPARE(some, "0 ok");
+        const QJsonObject report =
+            some.doc.value("ports").toArray()[0].toObject();
+        QCOMPARE(report.value("turn_ns").toInteger(), qint64(100000000));
+        const QJsonObject unsent =
+            report.value("streams").toArray()[1].toObject();
+        QCOMPARE(unsent.value("packets").toInt(), 0);
+        QCOMPARE(unsent.value("target_pps").toDouble(), 0.0);
     }
 
     void scheduleRefuses_data()

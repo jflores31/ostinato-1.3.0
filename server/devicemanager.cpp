@@ -26,7 +26,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "../common/emulation.h"
 #include "hostdevice.h"
 #include "interfaceinfo.h"
-#include "nulldevice.h"
 #include "packetbuffer.h"
 
 #include "../common/emulproto.pb.h"
@@ -138,18 +137,37 @@ const OstProto::DeviceGroup* DeviceManager::deviceGroup(uint deviceGroupId)
     return deviceGroupList_.value(deviceGroupId);
 }
 
-bool DeviceManager::addDeviceGroup(uint deviceGroupId)
+static QString tooManyDevices()
+{
+    return QStringLiteral("more than %1 devices on the port")
+        .arg(DeviceManager::kMaxDevicesPerPort);
+}
+
+bool DeviceManager::addDeviceGroup(uint deviceGroupId, QString *error)
 {
     OstProto::DeviceGroup *deviceGroup;
 
     if (deviceGroupList_.contains(deviceGroupId)) {
         qWarning("%s: deviceGroup id %u already exists", __FUNCTION__,
                 deviceGroupId);
+        *error = QStringLiteral("device group already exists");
+        return false;
+    }
+    if (deviceGroupList_.size() >= kMaxDeviceGroupsPerPort) {
+        *error = QStringLiteral("more than %1 device groups on the port")
+                     .arg(kMaxDeviceGroupsPerPort);
         return false;
     }
 
     deviceGroup = newDeviceGroup(port_->id());
     deviceGroup->mutable_device_group_id()->set_id(deviceGroupId);
+    const quint64 total = requestedDevices_ + requestedDevices(*deviceGroup);
+    if (total > kMaxDevicesPerPort) {
+        delete deviceGroup;
+        *error = tooManyDevices();
+        return false;
+    }
+    requestedDevices_ = total;
     deviceGroupList_.insert(deviceGroupId, deviceGroup);
 
     enumerateDevices(deviceGroup, kAdd);
@@ -172,6 +190,7 @@ bool DeviceManager::deleteDeviceGroup(uint deviceGroupId)
     }
 
     deviceGroup = deviceGroupList_.take(deviceGroupId);
+    requestedDevices_ -= requestedDevices(*deviceGroup);
     enumerateDevices(deviceGroup, kDelete);
     delete deviceGroup;
 
@@ -183,14 +202,30 @@ bool DeviceManager::deleteDeviceGroup(uint deviceGroupId)
     return true;
 }
 
-bool DeviceManager::modifyDeviceGroup(const OstProto::DeviceGroup *deviceGroup)
+bool DeviceManager::modifyDeviceGroup(const OstProto::DeviceGroup *deviceGroup,
+                                      QString *error)
 {
     quint32 id = deviceGroup->device_group_id().id();
     OstProto::DeviceGroup *myDeviceGroup = deviceGroupList_.value(id);
     if (!myDeviceGroup) {
         qWarning("%s: deviceGroup id %u does not exist", __FUNCTION__, id);
+        *error = QStringLiteral("device group not found");
         return false;
     }
+
+    // Checked before any device is removed
+    if (deviceGroup->encap().GetExtension(OstEmul::vlan).stack_size()
+            > kMaxEmulVlanTags) {
+        *error = QStringLiteral("more than %1 VLAN tags").arg(kMaxEmulVlanTags);
+        return false;
+    }
+    const quint64 total = requestedDevices_ - requestedDevices(*myDeviceGroup)
+                              + requestedDevices(*deviceGroup);
+    if (total > kMaxDevicesPerPort) {
+        *error = tooManyDevices();
+        return false;
+    }
+    requestedDevices_ = total;
 
     enumerateDevices(myDeviceGroup, kDelete);
 
@@ -278,7 +313,7 @@ void DeviceManager::receivePacket(PacketBuffer *pktBuf)
     pktBuf->pull(tags.ethTypeOffset);
 
     if (dstMac == kBcastMac) {
-        QList<Device*> list = bcastList_.values(dk.key());
+        const QList<Device*> list = devicesInVlans(dk.key());
         // FIXME: We need to clone the pktBuf before passing to each
         // device, otherwise only the first device gets the original
         // packet - all subsequent ones get the modified packet!
@@ -359,6 +394,36 @@ quint64 DeviceManager::neighborMacAddress(PacketBuffer *pktBuf)
 // Private Methods
 // ------------------------------------ //
 
+// The devices a group asks for: device_count for each of its vlan ids. Over
+// kMaxDevicesPerPort it is only known to be over it, so that nothing overflows
+quint64 DeviceManager::requestedDevices(
+        const OstProto::DeviceGroup &deviceGroup)
+{
+    const OstEmul::VlanEmulation &vlans =
+        deviceGroup.encap().GetExtension(OstEmul::vlan);
+    quint64 n = deviceGroup.device_count();
+
+    for (const OstEmul::VlanEmulation::Vlan &vlan : vlans.stack())
+        n = qMin(n, kMaxDevicesPerPort + 1) * vlan.count();
+
+    return n;
+}
+
+// The devices with the VLANs of 'bcastKey', the highest MAC first. A key is the
+// VLANs and then the MAC, so they are together in the sorted list, and the key
+// with the broadcast MAC goes after them
+QList<Device*> DeviceManager::devicesInVlans(const DeviceKey &bcastKey) const
+{
+    const QByteArray vlans = bcastKey.chopped(sizeof(quint64));
+    QList<Device*> list;
+
+    auto it = sortedDeviceList_.upperBound(bcastKey);
+    while (it != sortedDeviceList_.constBegin()
+            && (--it).key().startsWith(vlans))
+        list.append(it.value());
+    return list;
+}
+
 Device* DeviceManager::originDevice(PacketBuffer *pktBuf)
 {
     uchar *pktData = pktBuf->data();
@@ -391,7 +456,7 @@ Device* DeviceManager::originDevice(PacketBuffer *pktBuf)
 
     pktBuf->pull(tags.ethTypeOffset);
 
-    foreach(Device *device, bcastList_.values(dk.key())) {
+    foreach(Device *device, devicesInVlans(dk.key())) {
         if (device->isOrigin(pktBuf))
             return device;
     }
@@ -411,6 +476,9 @@ void DeviceManager::enumerateDevices(
     int numTags = pbVlan.stack_size();
     int n = 1;
     QList<int> vlanCount;
+    // A group with no device has no ids to walk, and the products of its other
+    // counts may not fit
+    const bool hasDevices = requestedDevices(*deviceGroup) > 0;
 
     bool hasIp4 = deviceGroup->HasExtension(OstEmul::ip4);
     bool hasIp6 = deviceGroup->HasExtension(OstEmul::ip6);
@@ -461,7 +529,7 @@ void DeviceManager::enumerateDevices(
     vlanCount.append(n);
     for (int i = numTags - 1; i >= 0 ; i--) {
         OstEmul::VlanEmulation::Vlan vlan = pbVlan.stack(i);
-        n *= vlan.count();
+        n = hasDevices ? n * int(vlan.count()) : 0;
         vlanCount.prepend(n);
 
         // Update TPID list
@@ -486,7 +554,7 @@ void DeviceManager::enumerateDevices(
         iter++;
     }
 
-    for (int i = 0; i < vlanCount.at(0); i++) {
+    for (int i = 0; hasDevices && i < vlanCount.at(0); i++) {
         for (int j = 0; j < numTags; j++) {
             OstEmul::VlanEmulation::Vlan vlan = pbVlan.stack(j);
             quint16 vlanAdd = (i/vlanCount.at(j+1) % vlan.count())*vlan.step();
@@ -546,12 +614,6 @@ bool DeviceManager::insertDevice(DeviceKey key, Device *device)
     deviceList_.insert(key, device);
     sortedDeviceList_.insert(key, device);
 
-    NullDevice bcastDevice(this);
-    static_cast<Device&>(bcastDevice) = *device;
-    bcastDevice.setMac(kBcastMac);
-
-    bcastList_.insert(bcastDevice.key(), device);
-
     return true;
 }
 
@@ -561,11 +623,6 @@ bool DeviceManager::deleteDevice(DeviceKey key)
     if (!device)
         return false;
     sortedDeviceList_.take(key);
-
-    NullDevice bcastDevice(this);
-    static_cast<Device&>(bcastDevice) = *device;
-    bcastDevice.setMac(kBcastMac);
-    bcastList_.take(bcastDevice.key());
 
     delete device;
     return true;

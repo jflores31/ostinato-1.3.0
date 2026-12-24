@@ -43,6 +43,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "versioncheck.h"
 
 #include <QDeadlineTimer>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1189,18 +1190,12 @@ void MyService::addDeviceGroup(
     for (int i = 0; i < request->device_group_id_size(); i++)
     {
         quint32 id = request->device_group_id(i).id();
-        const OstProto::DeviceGroup *dg = devMgr->deviceGroup(id);
-
-        // If device group with same id as in request exists already ==> error!
-        if (dg) {
+        QString why;
+        if (!devMgr->addDeviceGroup(id, &why)) {
             error = true;
-            notes += QString("Port %1 DeviceGroup %2 add device group: "
-                             " device group already exists\n")
-                        .arg(portId).arg(id);
-            continue;
+            notes += QString("Port %1 DeviceGroup %2 add device group: %3\n")
+                        .arg(portId).arg(id).arg(why);
         }
-
-        devMgr->addDeviceGroup(id);
     }
     portLock[portId]->unlock();
 
@@ -1289,6 +1284,7 @@ void MyService::modifyDeviceGroup(
 {
     bool error = false;
     QString notes;
+    QHash<quint32, int> last; // the last appearance of each group
     DeviceManager *devMgr;
     int portId;
 
@@ -1303,13 +1299,21 @@ void MyService::modifyDeviceGroup(
     if (isTransmitOn(portId))
         goto _port_busy;
 
+    // A group that is repeated is applied once, as its last appearance leaves
+    // it: each one removes and makes up to 65536 devices
+    for (int i = 0; i < request->device_group_size(); i++)
+        last.insert(request->device_group(i).device_group_id().id(), i);
+
     portLock[portId]->lockForWrite();
     for (int i = 0; i < request->device_group_size(); i++) {
         quint32 id = request->device_group(i).device_group_id().id();
-        if (!devMgr->modifyDeviceGroup(&request->device_group(i))) {
+        QString why;
+        if (last.value(id) != i)
+            continue;
+        if (!devMgr->modifyDeviceGroup(&request->device_group(i), &why)) {
             error = true;
-            notes += QString("Port %1 DeviceGroup %2 modify device group: "
-                             "device group not found\n").arg(portId).arg(id);
+            notes += QString("Port %1 DeviceGroup %2 modify device group: %3\n")
+                        .arg(portId).arg(id).arg(why);
         }
     }
     portLock[portId]->unlock();

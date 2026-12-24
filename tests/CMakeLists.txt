@@ -177,6 +177,11 @@ ost_add_test(tst_generation
     SOURCES linkstubs.cpp
     LIBS ostproto ostversion)
 
+# Native files (common/nativefileformat.*) that lie about their size
+ost_add_test(tst_nativefile
+    SOURCES linkstubs.cpp
+    LIBS ostprotogui ostproto ostversion Qt6::Core)
+
 # Capability manifest of an engine, validation of streams against it and life
 # cycle of a job (common/enginecapabilities.*, server/trafficbackend.h)
 ost_add_test(tst_enginecapabilities
@@ -570,6 +575,12 @@ target_compile_definitions(tst_moongen PRIVATE
     FAKE_ENGINE="$<TARGET_FILE:fakeengine>")
 add_dependencies(tst_moongen fakeengine)
 
+# Limits of the device groups of a port (server/devicemanager.*)
+ost_add_test(tst_devicemanager
+    SOURCES linkstubs.cpp ${OST_ABSTRACTPORT_SOURCES}
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostproto ostversion Qt6::Network)
+
 # TX baseline (OST-400): QBENCHMARK of the TX helpers and of the build of the packet
 # list of a port (server/abstractport.cpp, tests/benchport.h), no pcap, and
 # rpcSyncCall() (rpc/rpcsynccall.h). CTest runs one iteration of each row, which only
@@ -616,7 +627,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(OST_LIBNL REQUIRED IMPORTED_TARGET libnl-3.0 libnl-route-3.0)
 endif()
-foreach(test tst_txbench tst_myservice tst_pcapbackend tst_trexstl tst_moongen)
+foreach(test tst_txbench tst_myservice tst_pcapbackend tst_trexstl tst_moongen
+        tst_devicemanager)
     target_compile_definitions(${test} PRIVATE WIN32_LEAN_AND_MEAN)
     if(WIN32)
         target_compile_definitions(${test} PRIVATE NTDDI_VERSION=0x0A000000 _WIN32_WINNT=0x0A00)

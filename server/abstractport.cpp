@@ -244,10 +244,9 @@ int AbstractPort::updatePacketList()
         break;
     }
 
-    // A list that failed for lack of memory is empty: the port stays dirty, so
-    // that the next start builds it and fails again
-    if (error & (FrameValueAttrib::MemoryLimitError
-                 | FrameValueAttrib::OutOfMemoryError))
+    // A list that failed is empty: the port stays dirty, so that the next
+    // start builds it and fails again
+    if (error & FrameValueAttrib::kPacketListErrors)
         isSendQueueDirty_ = true;
 
     return error;
@@ -268,6 +267,7 @@ int AbstractPort::updatePacketListSequential()
 {
     double duration = 0;  // in nanosec
     quint64 totalPkts = 0;
+    quint64 emptyFrames = 0;
     QList<uint> ttagMarkers;
     bool ttagMarkersCapWarned = false;
     uint ttagRepeatInterval;
@@ -399,8 +399,18 @@ int AbstractPort::updatePacketListSequential()
                             pktBuf_, sizeof(pktBuf_), int(j), &attrib);
                     packetListAttrib += attrib;
                 }
-                if (len <= 0)
+                if (len <= 0) {
+                    // With one frame for all, there is nothing left to send
+                    if (frameVariableCount <= 1)
+                        break;
+                    if (++emptyFrames > kMaxEmptyFrames) {
+                        clearPacketList(); // don't leave it half baked
+                        packetListAttrib.errorFlags |=
+                            FrameValueAttrib::TooManyStepsError;
+                        goto _out_of_memory;
+                    }
                     continue;
+                }
 
                 // Create a packet set for 'y' with repeat = 1
                 if (j == x) {
@@ -597,6 +607,8 @@ int AbstractPort::updatePacketListInterleaved()
                     (uchar*)pktBuf.last().data(), pktBuf.last().size(),
                     0, &attrib));
             packetListAttrib += attrib;
+            if (pktLen.last() == 0)
+                rates.last().burstSize = 0; // nothing to send
         }
 
         hasTtag.append(streamList_[i]->hasProtocol(
@@ -626,10 +638,28 @@ int AbstractPort::updatePacketListInterleaved()
     QList<quint64> ttagSchedNsec(numStreams, 0);
     QList<bool> ttagDue(numStreams, false);
     QList<uint> ttagMarkers;
+    quint64 emptyFrames = 0;
+    quint64 totalBytes = 0;
+    const quint64 byteLimit = packetListMemoryLimit(); // 0: none
 
-    forEachInterleavedPacket(sched, minGap, durSec, durNsec,
+    // Before the walk, whose steps look at every stream
+    if (duration / minGap
+            > kMaxScheduleVisits / quint64(qMax<qsizetype>(sched.size(), 1))) {
+        packetListAttrib.errorFlags |= FrameValueAttrib::TooManyStepsError;
+        goto _out_of_memory;
+    }
+
+    // The list is empty while counting: stopping here leaves it so
+    if (!forEachInterleavedPacket(sched, minGap, durSec, durNsec,
         [&](int i, quint64 index, quint64 sec, quint64 nsec,
             quint64 burstSec, quint64 burstNsec) {
+            // frameLen() takes an int index
+            if (totalPkts + emptyFrames >= INT_MAX) {
+                packetListAttrib.errorFlags |=
+                    FrameValueAttrib::OutOfMemoryError;
+                return InterleavedVisit::Stop;
+            }
+
             // Ttag marker every TtagTimeInterval for each stream, on the
             // first packet added of a burst that starts after the last
             // marker's interval
@@ -640,12 +670,28 @@ int AbstractPort::updatePacketListInterleaved()
                                 && (burstNsec >= ttagSchedNsec.at(i))));
             }
 
-            // Same length test as frameValue() makes
-            const bool isEmpty = isVariable.at(i) ?
-                    streamList_[streamId.at(i)]->frameLen(int(index)) <= kFcsSize
-                    : pktLen.at(i) == 0;
-            if (isEmpty)
+            // The length frameValue() gives
+            const int len = isVariable.at(i) ?
+                    qMin(streamList_[streamId.at(i)]->frameLen(int(index))
+                             - kFcsSize, int(kMaxPktSize))
+                    : int(pktLen.at(i));
+            if (len <= 0) {
+                if (++emptyFrames > kMaxEmptyFrames) {
+                    packetListAttrib.errorFlags |=
+                        FrameValueAttrib::TooManyStepsError;
+                    return InterleavedVisit::Stop;
+                }
                 return InterleavedVisit::Skipped;
+            }
+
+            // The list takes more than the frames: what would fit is not
+            // refused here
+            totalBytes += quint64(len);
+            if (byteLimit && totalBytes > byteLimit) {
+                packetListAttrib.errorFlags |=
+                    FrameValueAttrib::MemoryLimitError;
+                return InterleavedVisit::Stop;
+            }
 
             if (ttagDue.at(i)) {
                 ttagMarkers.append(totalPkts);
@@ -658,7 +704,8 @@ int AbstractPort::updatePacketListInterleaved()
             lastPktTxNsec = nsec;
             totalPkts++;
             return InterleavedVisit::Added;
-        });
+        }))
+        goto _out_of_memory;
 
     // Nothing to send: leave the packet list empty
     if (totalPkts > 0) {

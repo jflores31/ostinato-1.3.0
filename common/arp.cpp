@@ -278,12 +278,12 @@ QVariant ArpProtocol::fieldData(int index, FieldAttrib attrib,
                     hwAddr = data.sender_hw_addr();
                     break;
                 case OstProto::Arp::kIncrement:
-                    u = (streamIndex % data.sender_hw_addr_count()) * 
+                    u = cycleIndex(streamIndex, data.sender_hw_addr_count()) *
                         hwAddrStep; 
                     hwAddr = data.sender_hw_addr() + u;
                     break;
                 case OstProto::Arp::kDecrement:
-                    u = (streamIndex % data.sender_hw_addr_count()) * 
+                    u = cycleIndex(streamIndex, data.sender_hw_addr_count()) *
                         hwAddrStep; 
                     hwAddr = data.sender_hw_addr() - u;
                     break;
@@ -325,7 +325,7 @@ QVariant ArpProtocol::fieldData(int index, FieldAttrib attrib,
                     protoAddr = data.sender_proto_addr();
                     break;
                 case OstProto::Arp::kIncrementHost:
-                    u = streamIndex % data.sender_proto_addr_count();
+                    u = cycleIndex(streamIndex, data.sender_proto_addr_count());
                     subnet = data.sender_proto_addr() 
                             & data.sender_proto_addr_mask();
                     host = (((data.sender_proto_addr() 
@@ -334,7 +334,7 @@ QVariant ArpProtocol::fieldData(int index, FieldAttrib attrib,
                     protoAddr = subnet | host;
                     break;
                 case OstProto::Arp::kDecrementHost:
-                    u = streamIndex % data.sender_proto_addr_count();
+                    u = cycleIndex(streamIndex, data.sender_proto_addr_count());
                     subnet = data.sender_proto_addr() 
                             & data.sender_proto_addr_mask();
                     host = (((data.sender_proto_addr() 
@@ -387,12 +387,12 @@ QVariant ArpProtocol::fieldData(int index, FieldAttrib attrib,
                     hwAddr = data.target_hw_addr();
                     break;
                 case OstProto::Arp::kIncrement:
-                    u = (streamIndex % data.target_hw_addr_count()) * 
+                    u = cycleIndex(streamIndex, data.target_hw_addr_count()) *
                         hwAddrStep; 
                     hwAddr = data.target_hw_addr() + u;
                     break;
                 case OstProto::Arp::kDecrement:
-                    u = (streamIndex % data.target_hw_addr_count()) * 
+                    u = cycleIndex(streamIndex, data.target_hw_addr_count()) *
                         hwAddrStep; 
                     hwAddr = data.target_hw_addr() - u;
                     break;
@@ -434,7 +434,7 @@ QVariant ArpProtocol::fieldData(int index, FieldAttrib attrib,
                     protoAddr = data.target_proto_addr();
                     break;
                 case OstProto::Arp::kIncrementHost:
-                    u = streamIndex % data.target_proto_addr_count();
+                    u = cycleIndex(streamIndex, data.target_proto_addr_count());
                     subnet = data.target_proto_addr() 
                             & data.target_proto_addr_mask();
                     host = (((data.target_proto_addr() 
@@ -443,7 +443,7 @@ QVariant ArpProtocol::fieldData(int index, FieldAttrib attrib,
                     protoAddr = subnet | host;
                     break;
                 case OstProto::Arp::kDecrementHost:
-                    u = streamIndex % data.target_proto_addr_count();
+                    u = cycleIndex(streamIndex, data.target_proto_addr_count());
                     subnet = data.target_proto_addr() 
                             & data.target_proto_addr_mask();
                     host = (((data.target_proto_addr() 

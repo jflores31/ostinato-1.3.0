@@ -20,7 +20,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // with ids 0 and 1.
 
 #include "benchport.h"
+#include "devicemanager.h"
 #include "drone.h"
+#include "emulproto.pb.h"
 #include "enginecapabilities.h"
 #include "mac.pb.h"
 #include "myservice.h"
@@ -34,6 +36,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLoggingCategory>
 #include <QScopeGuard>
 #include <QSysInfo>
 #include <QTest>
@@ -327,6 +330,38 @@ bool hasValue(const QJsonValue &value, const QString &text)
                        });
 }
 
+// What the request of addDeviceGroup answers for the groups 'ids' of port 0
+OstProto::Ack addGroups(MyService &service, const QList<uint> &ids)
+{
+    OstProto::DeviceGroupIdList request;
+    request.mutable_port_id()->set_id(0);
+    for (uint id : ids)
+        request.add_device_group_id()->set_id(id);
+    OstProto::Ack ack;
+    service.addDeviceGroup(nullptr, &request, &ack,
+                           google::protobuf::NewCallback(&nothing));
+    return ack;
+}
+
+// A group of 'devices' devices, with its own MAC addresses
+void addConfig(OstProto::DeviceGroupConfigList &request, uint id,
+               quint32 devices)
+{
+    OstProto::DeviceGroup *group = request.add_device_group();
+    group->mutable_device_group_id()->set_id(id);
+    group->set_device_count(devices);
+    group->MutableExtension(OstEmul::mac)->set_address(quint64(id) << 32);
+}
+
+OstProto::Ack modifyGroups(MyService &service,
+                           const OstProto::DeviceGroupConfigList &request)
+{
+    OstProto::Ack ack;
+    service.modifyDeviceGroup(nullptr, &request, &ack,
+                              google::protobuf::NewCallback(&nothing));
+    return ack;
+}
+
 OstProto::PortStats portStats(MyService &service, uint port)
 {
     OstProto::PortIdList request;
@@ -596,6 +631,68 @@ private slots:
         QCOMPARE(response.device_group_size(), 2);
         QCOMPARE(response.device_group(0).device_group_id().id(), 2u);
         QCOMPARE(response.device_group(1).device_group_id().id(), 1u);
+    }
+
+    // Each refused group says why, and the others of the request are applied
+    void deviceLimitReachesTheClient()
+    {
+        QLoggingCategory::setFilterRules("default.debug=false");
+        const auto restore = qScopeGuard(
+            [] { QLoggingCategory::setFilterRules(QString()); });
+        MyService service;
+        DeviceManager *manager = benchPort(0)->deviceManager();
+        QCOMPARE(addGroups(service, {1}).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        OstProto::Ack ack = addGroups(service, {1, 2});
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(QString::fromStdString(ack.notes()),
+                 "Port 0 DeviceGroup 1 add device group: device group already "
+                 "exists\n");
+        QCOMPARE(manager->deviceGroupCount(), 2);
+
+        OstProto::DeviceGroupConfigList request;
+        request.mutable_port_id()->set_id(0);
+        addConfig(request, 1, 70000);
+        addConfig(request, 2, 65535);
+        ack = modifyGroups(service, request);
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(QString::fromStdString(ack.notes()),
+                 "Port 0 DeviceGroup 1 modify device group: more than 65536 "
+                 "devices on the port\n");
+        QCOMPARE(manager->deviceCount(), 65536);
+        QCOMPARE(manager->deviceGroup(2)->device_count(), quint32(65535));
+
+        ack = addGroups(service, {3});
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(QString::fromStdString(ack.notes()),
+                 "Port 0 DeviceGroup 3 add device group: more than 65536 "
+                 "devices on the port\n");
+        QCOMPARE(manager->deviceGroupCount(), 2);
+    }
+
+    // Applying each appearance would make and remove 10^9 devices
+    void repeatedDeviceGroupIsAppliedOnce()
+    {
+        QLoggingCategory::setFilterRules("default.debug=false");
+        const auto restore = qScopeGuard(
+            [] { QLoggingCategory::setFilterRules(QString()); });
+        MyService service;
+        QCOMPARE(addGroups(service, {1}).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        OstProto::DeviceGroupConfigList request;
+        request.mutable_port_id()->set_id(0);
+        for (int i = 0; i < 20000; i++)
+            addConfig(request, 1, i % 2 ? 59999 : 60000);
+
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(modifyGroups(service, request).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY2(timer.elapsed() < 10000,
+                 qPrintable(QString::number(timer.elapsed())));
+        QCOMPARE(benchPort(0)->deviceManager()->deviceCount(), 59999);
     }
 
     // A port that ends at once would send again for each repetition

@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _IP_UTILS_H
 #define _IP_UTILS_H
 
+#include "abstractprotocol.h"
 #include "uint128.h"
 
 #include <QHostAddress>
@@ -32,14 +33,25 @@ enum AddrMode {
     kRandom = 3
 };
 
+// Netmask of a prefix length; one over the maximum counts as the maximum
+quint32 inline ip4PrefixMask(quint32 prefix)
+{
+    return prefix ? ~quint32(0) << (32 - qMin(prefix, quint32(32))) : 0;
+}
+
+UInt128 inline ip6PrefixMask(quint32 prefix)
+{
+    return ~UInt128(0, 0) << int(128 - qMin(prefix, quint32(128)));
+}
+
 // 'random(word)' gives the random bits, called in kRandom only: word 0 (and
 // word 1 for the low half of an IPv6 address)
 template <typename Random>
-quint32 inline ipAddress(quint32 baseIp, int prefix, AddrMode mode, int count,
+quint32 inline ipAddress(quint32 baseIp, int prefix, AddrMode mode, quint32 count,
                     int index, Random random)
 {
     int u;
-    quint32 mask = ((1<<prefix) - 1) << (32 - prefix);
+    quint32 mask = ip4PrefixMask(prefix);
     quint32 subnet, host, ip;
 
     switch(mode)
@@ -48,14 +60,14 @@ quint32 inline ipAddress(quint32 baseIp, int prefix, AddrMode mode, int count,
         ip = baseIp;
         break;
     case kIncrement:
-        u = index % count;
+        u = cycleIndex(index, count);
         subnet = baseIp & mask;
         host = (((baseIp & ~mask) + u) &
             ~mask);
         ip = subnet | host;
         break;
     case kDecrement:
-        u = index % count;
+        u = cycleIndex(index, count);
         subnet = baseIp & mask;
         host = (((baseIp & ~mask) - u) &
             ~mask);
@@ -76,10 +88,10 @@ quint32 inline ipAddress(quint32 baseIp, int prefix, AddrMode mode, int count,
 
 template <typename Random>
 void inline ipAddress(quint64 baseIpHi, quint64 baseIpLo, int prefix,
-        AddrMode mode, int count, int index, quint64 &ipHi, quint64 &ipLo,
+        AddrMode mode, quint32 count, int index, quint64 &ipHi, quint64 &ipLo,
         Random random)
 {
-    int u, p, q;
+    int u;
     quint64 maskHi = 0, maskLo = 0;
     quint64 prefixHi, prefixLo;
     quint64 hostHi = 0, hostLo = 0;
@@ -93,18 +105,9 @@ void inline ipAddress(quint64 baseIpHi, quint64 baseIpLo, int prefix,
         case kIncrement:
         case kDecrement:
         case kRandom:
-            u = index % count;
-            if (prefix > 64) {
-                p = 64;
-                q = prefix - 64;
-            } else {
-                p = prefix;
-                q = 0;
-            }
-            if (p > 0) 
-                maskHi = ~((quint64(1) << p) - 1);
-            if (q > 0) 
-                maskLo = ~((quint64(1) << q) - 1);
+            u = cycleIndex(index, count);
+            maskHi = ip6PrefixMask(prefix).hi64();
+            maskLo = ip6PrefixMask(prefix).lo64();
             prefixHi = baseIpHi & maskHi;
             prefixLo = baseIpLo & maskLo;
             if (mode == kIncrement) {

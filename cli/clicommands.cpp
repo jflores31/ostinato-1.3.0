@@ -1262,6 +1262,10 @@ CliExit scheduleCommand(const QCommandLineParser &parser, QJsonObject &doc)
                               control.packets_per_burst()});
             else
                 rates.append({false, control.packets_per_sec()});
+            // drone does not send frames with no data besides the FCS
+            if (stream.core().len_mode() == OstProto::StreamCore::e_fl_fixed
+                    && stream.core().frame_len() <= kFcsSize)
+                rates.last().burstSize = 0;
             if (speed)
                 wireNs.append((averageFrameLen(stream.core())
                                + Packet::kEthOverhead) * 8000 / *speed);

@@ -37,11 +37,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pcaptxthread.h"
 #endif
 
+#include <QElapsedTimer>
 #include <QTest>
 #include <QThread>
 
 #include <chrono>
 #include <memory>
+#include <optional>
 
 extern ProtocolManager *OstProtocolManager;
 
@@ -84,6 +86,63 @@ void addUnresolvedStream(BenchPort &port)
     auto *stream = new StreamBase(port.id());
     stream->protoDataCopyFrom(proto);
     stream->setId(1);
+    port.addStream(stream);
+    port.setDirty();
+}
+
+void setInterleaved(BenchPort &port)
+{
+    OstProto::Port config;
+    config.set_transmit_mode(OstProto::kInterleavedTransmit);
+    port.modify(config);
+}
+
+// A stream of fixed length sent at 'rate' packets per second, or, with
+// 'burstSize', in 'numBursts' bursts of it, 'rate' of them per second
+void addRateStream(BenchPort &port, double rate, int frameLen = 64,
+                   std::optional<quint32> burstSize = {},
+                   quint32 numBursts = 1)
+{
+    OstProto::Stream proto;
+    proto.mutable_core()->set_is_enabled(true);
+    proto.mutable_core()->set_frame_len(quint32(frameLen));
+    OstProto::StreamControl *control = proto.mutable_control();
+    control->set_num_packets(1);
+    if (burstSize) {
+        control->set_unit(OstProto::StreamControl::e_su_bursts);
+        control->set_bursts_per_sec(rate);
+        control->set_packets_per_burst(*burstSize);
+        control->set_num_bursts(numBursts);
+    } else {
+        control->set_packets_per_sec(rate);
+    }
+    auto *stream = new StreamBase(port.id());
+    stream->protoDataCopyFrom(proto);
+    stream->setId(quint32(port.streamCount() + 1));
+    port.addStream(stream);
+    port.setDirty();
+}
+
+// A stream whose frames take, in turn, the lengths of a list of 4 byte ones:
+// none has data to send. The payload makes it of variable size, as drone sees
+// it in both transmit modes
+void addEmptyVariableStream(BenchPort &port)
+{
+    OstProto::Stream proto;
+    proto.mutable_core()->set_is_enabled(true);
+    proto.mutable_core()->set_len_mode(OstProto::StreamCore::e_fl_list);
+    auto *entry = proto.mutable_core()->add_length_list();
+    entry->set_length(4);
+    entry->set_weight(2);
+    proto.add_protocol()->mutable_protocol_id()->set_id(
+        OstProto::Protocol::kPayloadFieldNumber);
+    proto.mutable_control()->set_unit(OstProto::StreamControl::e_su_bursts);
+    proto.mutable_control()->set_packets_per_burst(20'000'000);
+    proto.mutable_control()->set_num_bursts(1);
+    proto.mutable_control()->set_bursts_per_sec(0);
+    auto *stream = new StreamBase(port.id());
+    stream->protoDataCopyFrom(proto);
+    stream->setId(quint32(port.streamCount() + 1));
     port.addStream(stream);
     port.setDirty();
 }
@@ -139,6 +198,10 @@ private slots:
     {
         using E = FrameValueAttrib;
         QVERIFY(packetListErrorText(0, 0).isEmpty());
+        QCOMPARE(packetListErrorText(E::TooManyStepsError, 0),
+                 "Error building packet buffers - the streams of the port "
+                 "take too many steps to build (very different rates on many "
+                 "streams, or frames of 4 bytes or less, which are not sent)");
         QCOMPARE(packetListErrorText(E::MemoryLimitError, 5 << 20),
                  "Error building packet buffers - more than 5 MiB needed, the "
                  "packet list memory limit (PacketList/MaxMemory in drone.ini)");
@@ -252,6 +315,131 @@ private slots:
         QVERIFY(backend.prepare().ok);
         QVERIFY(backend.start().ok);
         QCOMPARE(port.startCalls(), 1);
+    }
+
+    void emptyBurstsDoNotStall_data()
+    {
+        QTest::addColumn<bool>("bursts");
+        QTest::newRow("bursts of no packet") << true;
+        QTest::newRow("frames of 4 bytes") << false;
+    }
+
+    // A stream that sends nothing takes no part in the schedule: its 10^6 per
+    // second would be 10^15 steps to the only packet of the other one
+    void emptyBurstsDoNotStall()
+    {
+        QFETCH(bool, bursts);
+        BenchPort port;
+        setInterleaved(port);
+        if (bursts)
+            addRateStream(port, 1e6, 64, 0);
+        else
+            addRateStream(port, 1e6, 4);
+        addRateStream(port, 1e-9);
+        PcapBackend backend(&port);
+
+        const BackendResult result = backend.prepare();
+        QVERIFY2(result.ok, qPrintable(result.error));
+        QCOMPARE(port.appendedPackets(), quint64(1));
+    }
+
+    void hugeTurnStopsAtTheMemoryLimit()
+    {
+        BenchPort port;
+        setInterleaved(port);
+        port.setPacketListMemoryLimit(1 << 20);
+        addRateStream(port, 1e6);
+        addRateStream(port, 1e-3); // 10^9 packets of the other in a turn
+        PcapBackend backend(&port);
+
+        QElapsedTimer timer;
+        timer.start();
+        const BackendResult result = backend.prepare();
+        QVERIFY(!result.ok);
+        QCOMPARE(result.error, packetListErrorText(
+                     FrameValueAttrib::MemoryLimitError, 1 << 20));
+        QCOMPARE(port.appendedPackets(), quint64(0));
+        QVERIFY(port.isDirty());
+        QVERIFY2(timer.elapsed() < 2000,
+                 qPrintable(QString::number(timer.elapsed())));
+    }
+
+    // Frames with no data are not sent, so the memory limit does not stop them
+    void emptyFixedFramesEndAtOnce()
+    {
+        BenchPort port;
+        addRateStream(port, 0, 4, 4294967295u, 4294967295u);
+        PcapBackend backend(&port);
+
+        QElapsedTimer timer;
+        timer.start();
+        const BackendResult result = backend.prepare();
+        QVERIFY2(result.ok, qPrintable(result.error));
+        QCOMPARE(port.appendedPackets(), quint64(0));
+        QVERIFY2(timer.elapsed() < 1000,
+                 qPrintable(QString::number(timer.elapsed())));
+    }
+
+    void tooManyStepsRefusedAtOnce_data()
+    {
+        QTest::addColumn<int>("streams");
+        QTest::addColumn<double>("slow");
+        QTest::newRow("20000 streams") << 20000 << 0.1;
+        QTest::newRow("10^15 steps") << 2 << 1e-9;
+    }
+
+    void tooManyStepsRefusedAtOnce()
+    {
+        QFETCH(int, streams);
+        QFETCH(double, slow);
+        BenchPort port;
+        setInterleaved(port);
+        addRateStream(port, 1e6);
+        for (int i = 2; i < streams; i++)
+            addRateStream(port, 1);
+        addRateStream(port, slow);
+        PcapBackend backend(&port);
+
+        QElapsedTimer timer;
+        timer.start();
+        const BackendResult result = backend.prepare();
+        QVERIFY(!result.ok);
+        QCOMPARE(result.error, packetListErrorText(
+                     FrameValueAttrib::TooManyStepsError, 0));
+        QCOMPARE(port.appendedPackets(), quint64(0));
+        QVERIFY(port.isDirty());
+        QVERIFY2(timer.elapsed() < 5000,
+                 qPrintable(QString::number(timer.elapsed())));
+    }
+
+    void emptyVariableFramesStop_data()
+    {
+        QTest::addColumn<bool>("interleaved");
+        QTest::newRow("sequential") << false;
+        QTest::newRow("interleaved") << true;
+    }
+
+    void emptyVariableFramesStop()
+    {
+        QFETCH(bool, interleaved);
+        BenchPort port;
+        if (interleaved)
+            setInterleaved(port);
+        addEmptyVariableStream(port);
+        PcapBackend backend(&port);
+        const QString cause = packetListErrorText(
+            FrameValueAttrib::TooManyStepsError, 0);
+
+        for (int i = 0; i < 2; i++) {
+            const BackendResult result = backend.prepare();
+            QVERIFY(!result.ok);
+            QCOMPARE(result.error, cause);
+            QCOMPARE(backend.state(), JobState::Failed);
+            QCOMPARE(port.appendedPackets(), quint64(0));
+            QVERIFY(port.isDirty());
+            QVERIFY(!backend.start().ok);
+        }
+        QCOMPARE(port.startCalls(), 0);
     }
 
     void prepareRefusesABadLengthList()

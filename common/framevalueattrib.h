@@ -29,7 +29,11 @@ struct FrameValueAttrib
         UnresolvedDstMacError = 0x2,
         OutOfMemoryError      = 0x4,
         MemoryLimitError      = 0x8,
+        TooManyStepsError     = 0x10,
     };
+    // The failures that leave the packet list empty
+    static constexpr int kPacketListErrors =
+        OutOfMemoryError | MemoryLimitError | TooManyStepsError;
     Q_DECLARE_FLAGS(ErrorFlags, ErrorFlag);
     ErrorFlags errorFlags{0};
     // TODO?: int len;

@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "device.h"
 
 #include "../common/emulproto.pb.h"
+#include "../common/iputils.h"
 #include "devicemanager.h"
 #include "packetbuffer.h"
 
@@ -96,7 +97,7 @@ void Device::setIp4(quint32 address, int prefixLength, quint32 gateway)
     hasIp4_ = true;
 
     // Precalculate our mask 'n subnet to avoid doing so at pkt rx/tx time
-    ip4Mask_ = ~0U << (32 - ip4PrefixLength_);
+    ip4Mask_ = ipUtils::ip4PrefixMask(ip4PrefixLength_);
     ip4Subnet_ = ip4_ & ip4Mask_;
 }
 
@@ -108,7 +109,7 @@ void Device::setIp6(UInt128 address, int prefixLength, UInt128 gateway)
     hasIp6_ = true;
 
     // Precalculate our mask 'n subnet to avoid doing so at pkt rx/tx time
-    ip6Mask_ = ~UInt128(0, 0) << (128 - ip6PrefixLength_);
+    ip6Mask_ = ipUtils::ip6PrefixMask(ip6PrefixLength_);
     ip6Subnet_ = ip6_ & ip6Mask_;
 }
 

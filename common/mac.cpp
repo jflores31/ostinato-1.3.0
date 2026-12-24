@@ -117,12 +117,12 @@ QVariant MacProtocol::fieldData(int index, FieldAttrib attrib,
                     dstMac = data.dst_mac();
                     break;
                 case OstProto::Mac::e_mm_inc:
-                    u = (streamIndex % data.dst_mac_count()) * 
+                    u = cycleIndex(streamIndex, data.dst_mac_count()) *
                         data.dst_mac_step(); 
                     dstMac = data.dst_mac() + u;
                     break;
                 case OstProto::Mac::e_mm_dec:
-                    u = (streamIndex % data.dst_mac_count()) * 
+                    u = cycleIndex(streamIndex, data.dst_mac_count()) *
                         data.dst_mac_step(); 
                     dstMac = data.dst_mac() - u;
                     break;
@@ -171,12 +171,12 @@ QVariant MacProtocol::fieldData(int index, FieldAttrib attrib,
                     srcMac = data.src_mac();
                     break;
                 case OstProto::Mac::e_mm_inc:
-                    u = (streamIndex % data.src_mac_count()) * 
+                    u = cycleIndex(streamIndex, data.src_mac_count()) *
                         data.src_mac_step(); 
                     srcMac = data.src_mac() + u;
                     break;
                 case OstProto::Mac::e_mm_dec:
-                    u = (streamIndex % data.src_mac_count()) * 
+                    u = cycleIndex(streamIndex, data.src_mac_count()) *
                         data.src_mac_step(); 
                     srcMac = data.src_mac() - u;
                     break;

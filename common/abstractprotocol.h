@@ -41,6 +41,13 @@ struct FrameValueAttrib;
 class StreamBase;
 class ProtocolListIterator;
 
+// The position in a cycle of 'count' values, a count that comes from a file or
+// from a peer: 0 counts as 1, as in lcmCount()
+inline int cycleIndex(int index, quint32 count)
+{
+    return count ? int(quint32(index) % count) : 0;
+}
+
 class AbstractProtocol
 {
     template <int protoNumber, class ProtoA, class ProtoB> 

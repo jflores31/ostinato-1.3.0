@@ -42,6 +42,11 @@ QString packetListErrorText(int errorFlags, quint64 memoryLimit)
     if (flags & FrameValueAttrib::OutOfMemoryError)
         return "Error building packet buffers - out of buffer memory";
 
+    if (flags & FrameValueAttrib::TooManyStepsError)
+        return "Error building packet buffers - the streams of the port take "
+               "too many steps to build (very different rates on many "
+               "streams, or frames of 4 bytes or less, which are not sent)";
+
     // If smac resolve fails, dmac will always fail - so check that first
     // and report only that so as not to confuse users (they may not realize
     // that without a source device, we have no ARP table to lookup for dmac)
@@ -129,8 +134,7 @@ BackendResult PcapBackend::prepare()
         const QString text = packetListErrorText(
             error, port_->packetListMemoryLimit());
         // The list was emptied: nothing to transmit
-        if (error & (FrameValueAttrib::MemoryLimitError
-                     | FrameValueAttrib::OutOfMemoryError)) {
+        if (error & FrameValueAttrib::kPacketListErrors) {
             job_.moveTo(JobState::Failed, text);
             return {false, text, {}};
         }

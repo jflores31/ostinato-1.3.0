@@ -59,6 +59,7 @@ private slots:
     void interleavedRatesOverTenSeconds();
     void interleavedPlanAsToday_data();
     void interleavedPlanAsToday();
+    void streamThatSendsNothingIsLeftOut();
 };
 
 namespace {
@@ -549,6 +550,38 @@ void TestPacketListCount::interleavedPlanAsToday()
         QCOMPARE(got.ibg2, want.ibg2);
         QCOMPARE(got.nb1, want.nb1);
     }
+}
+
+// Bursts of no packet set neither the step nor the turn, and are never visited
+void TestPacketListCount::streamThatSendsNothingIsLeftOut()
+{
+    const InterleavedPlan alone = interleavedPlan({{false, 10}});
+    const InterleavedPlan plan =
+        interleavedPlan({{true, 1e6, 0}, {false, 10}});
+
+    QCOMPARE(plan.minGap, alone.minGap);
+    QCOMPARE(plan.durationNs, alone.durationNs);
+    QCOMPARE(plan.streams.size(), 2);
+    QCOMPARE(plan.streams.at(0).burstSize, quint64(0));
+
+    int visits[] = {0, 0};
+    const auto count = [&](int i, quint64, quint64, quint64, quint64,
+                           quint64) {
+        visits[i]++;
+        return InterleavedVisit::Added;
+    };
+    QVERIFY(forEachInterleavedPacket(plan.streams, plan.minGap,
+        plan.durationNs / 1000000000, plan.durationNs % 1000000000, count));
+    QCOMPARE(visits[0], 0);
+    QCOMPARE(visits[1], 100);
+
+    // With no stream that sends, the walk ends and visits none
+    const InterleavedPlan none =
+        interleavedPlan({{true, 1e6, 0}, {false, 0, 0}});
+    visits[1] = 0;
+    QVERIFY(forEachInterleavedPacket(none.streams, none.minGap,
+        none.durationNs / 1000000000, none.durationNs % 1000000000, count));
+    QCOMPARE(visits[0] + visits[1], 0);
 }
 
 QTEST_APPLESS_MAIN(TestPacketListCount)

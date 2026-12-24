@@ -418,14 +418,14 @@ QVariant Ip4Protocol::fieldData(int index, FieldAttrib attrib,
                     srcIp = data.src_ip();
                     break;
                 case OstProto::Ip4::e_im_inc_host:
-                    u = streamIndex % data.src_ip_count();
+                    u = cycleIndex(streamIndex, data.src_ip_count());
                     subnet = data.src_ip() & data.src_ip_mask();
                     host = (((data.src_ip() & ~data.src_ip_mask()) + u) &
                         ~data.src_ip_mask());
                     srcIp = subnet | host;
                     break;
                 case OstProto::Ip4::e_im_dec_host:
-                    u = streamIndex % data.src_ip_count();
+                    u = cycleIndex(streamIndex, data.src_ip_count());
                     subnet = data.src_ip() & data.src_ip_mask();
                     host = (((data.src_ip() & ~data.src_ip_mask()) - u) &
                         ~data.src_ip_mask());
@@ -472,14 +472,14 @@ QVariant Ip4Protocol::fieldData(int index, FieldAttrib attrib,
                     dstIp = data.dst_ip();
                     break;
                 case OstProto::Ip4::e_im_inc_host:
-                    u = streamIndex % data.dst_ip_count();
+                    u = cycleIndex(streamIndex, data.dst_ip_count());
                     subnet = data.dst_ip() & data.dst_ip_mask();
                     host = (((data.dst_ip() & ~data.dst_ip_mask()) + u) &
                         ~data.dst_ip_mask());
                     dstIp = subnet | host;
                     break;
                 case OstProto::Ip4::e_im_dec_host:
-                    u = streamIndex % data.dst_ip_count();
+                    u = cycleIndex(streamIndex, data.dst_ip_count());
                     subnet = data.dst_ip() & data.dst_ip_mask();
                     host = (((data.dst_ip() & ~data.dst_ip_mask()) - u) &
                         ~data.dst_ip_mask());

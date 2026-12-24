@@ -183,8 +183,19 @@ void TestScheduleReport::longTurnsAreRefused()
     timer.start();
     // 10^10 steps
     QVERIFY(!interleavedScheduleReport({pps(1e6), pps(0.0001)}));
-    // Bursts of no packet: walking them would never reach the packet limit
-    QVERIFY(!interleavedScheduleReport({bursts(1e6, 0), pps(0.0001)}));
+    // Bursts of no packet take no part: the report of the other stream is
+    // the one it has on its own
+    const auto alone = interleavedScheduleReport({pps(0.0001)});
+    const auto beside =
+        interleavedScheduleReport({bursts(1e6, 0), pps(0.0001)});
+    QVERIFY(alone && beside);
+    QCOMPARE(beside->turnNs, alone->turnNs);
+    QCOMPARE(beside->streams.at(0).packets, quint64(0));
+    QCOMPARE(beside->streams.at(0).targetPps, 0.0);
+    const StreamShare &other = beside->streams.at(1);
+    QCOMPARE(other.packets, alone->streams.at(0).packets);
+    QCOMPARE(other.scheduledPps, alone->streams.at(0).scheduledPps);
+    QCOMPARE(other.maxGapNs, alone->streams.at(0).maxGapNs);
     // 10^6 steps, each one over 2000 streams
     QList<InterleavedRate> many(2000, pps(1));
     many[0] = pps(1e6);

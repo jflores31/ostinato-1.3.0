@@ -53,6 +53,13 @@ inline PacketSetSplit burstPacketSplit(quint64 setSize, quint32 burstSize,
 
 constexpr qsizetype kMaxTtagMarkers = qsizetype(1) << 20;
 
+// Frames with no data, which are not sent, in one build of the packet list
+constexpr quint64 kMaxEmptyFrames = 10'000'000;
+// Steps of the turn of an interleaved list by streams (each step looks at every
+// stream). Measured: 1.3 to 3 ns a visit, and the turn is walked twice with the
+// port locked, so under the 30 s timeout of the client
+constexpr quint64 kMaxScheduleVisits = 2'000'000'000;
+
 // Appends the positions of the packets that carry a T-Tag in a run of
 // 'pktCount' packets that starts at packet 'first': one every 'interval'
 // packets, with 'interval' clamped to [1, 4294967295] (NaN counts as 1 and
@@ -232,7 +239,8 @@ inline double interleavedUsableRate(double rate)
 }
 
 // The gaps of each stream, the step (the shortest gap) and the turn: the
-// longest gap, at least 1000 ns and at least 100 steps
+// longest gap, at least 1000 ns and at least 100 steps. A stream with a burst
+// size of 0 sends nothing and takes no part in them
 // FIXME: the gaps add up over a duration of 1 sec (np1, nb1); this was fine
 // when the actual packet list duration was also 1sec. But in the current code
 // (post Turbo changes), the latter can be different!
@@ -245,6 +253,13 @@ inline InterleavedPlan interleavedPlan(const QList<InterleavedRate> &rates)
     quint64 duration = 1000; // ns
 
     for (const InterleavedRate &r : rates) {
+        if (r.burstSize == 0) {
+            InterleavedStream none;
+            none.burstSize = 0;
+            plan.streams.append(none);
+            continue;
+        }
+
         const double rate = interleavedUsableRate(r.rate);
         // Gaps between packets, or bursts: the first 'n1' of them are 'gap1'
         quint64 gap1 = 0, gap2 = 0, n1 = 0;
