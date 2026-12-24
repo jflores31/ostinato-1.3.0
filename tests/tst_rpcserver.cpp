@@ -30,6 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "versioncheck.h"
 #include "protocol.pb.h"
 
+#include <QElapsedTimer>
 #include <QHostAddress>
 #include <QSignalSpy>
 #include <QTcpSocket>
@@ -441,9 +442,19 @@ private slots:
         client.write(all);
         QVERIFY(client.waitForBytesWritten(3000));
 
-        // No event loop: the client takes nothing from its socket meanwhile
-        QThread::sleep(std::chrono::seconds(2));
-        const int served = service.calls.load();
+        // No event loop: the client takes nothing from its socket meanwhile.
+        // Until drone stops serving, as in slowReaderStopsBeingServedOverTls
+        // (tst_rpctls): in a slow build a fixed wait ends before the brake
+        int served = 0;
+        QElapsedTimer clock;
+        clock.start();
+        for (int still = 0; still < 4 && served < 1000
+                                && clock.elapsed() < 30000;) {
+            QThread::sleep(std::chrono::milliseconds(250));
+            const int now = service.calls.load();
+            still = (now > 0 && now == served) ? still + 1 : 0;
+            served = now;
+        }
         qInfo("served %d of 2000 requests of a client that does not read",
               served);
         QVERIFY2(served < 1000, qPrintable(QString::number(served)));
@@ -452,7 +463,7 @@ private slots:
 
         // The connection still holds requests: its thread uses 'service'
         // until the connection closes
-        QTRY_COMPARE_WITH_TIMEOUT(server.connectionCount(), 0, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(server.connectionCount(), 0, 60000);
     }
 
     // The notifications use the frame of the connection, with call id 0
