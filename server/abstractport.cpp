@@ -261,10 +261,32 @@ bool AbstractPort::setRateAccuracy(Accuracy accuracy)
     return true;
 }
 
+void TargetSummary::add(const uchar *frame, int length)
+{
+    const FrameTarget read = frameTarget(frame, length,
+                                         firstByteRewritten(frame, length));
+    if (read.kind == FrameTarget::Address) {
+        if (first.isEmpty())
+            first = read.address.toString();
+        if (targets.size() < kMax)
+            targets.insert(read.address);
+        else if (!targets.contains(read.address))
+            more = true;
+        return;
+    }
+    QSet<size_t> &frames =
+        read.kind == FrameTarget::NotIp ? nonIp : unreadable;
+    if (frames.size() < kMax)
+        frames.insert(qHashBits(frame, size_t(length)));
+}
+
 int AbstractPort::updatePacketList()
 {
     int error = 0;
     safetyProblem_.clear();
+    targets_.reset();
+    if (keepTargets_ && framesAreEthernet())
+        targets_.emplace();
     if (!safety_.targets.isEmpty() && !framesAreEthernet()) {
         error = refusePacketList(FrameValueAttrib::TargetError,
             QString("the port is not Ethernet, so drone cannot read its "
@@ -526,6 +548,9 @@ int AbstractPort::updatePacketListSequential()
                         return refusePacketList(FrameValueAttrib::TargetError,
                                                 problem);
                 }
+                // Once for each frame that is made, not for each repeat
+                if (targets_ && (j == 0 || frameVariableCount > 1))
+                    targets_->add(pktBuf_, len);
 
                 if (!appendToPacketList(long(sec), long(nsec), pktBuf_, len)) {
                     packetListAttrib.errorFlags |= FrameValueAttrib::ErrorFlag(
@@ -906,6 +931,8 @@ int AbstractPort::updatePacketListInterleaved()
                     if (!refusedTarget.isEmpty())
                         return InterleavedVisit::Stop;
                 }
+                if (targets_ && (index == 0 || isVariable.at(i)))
+                    targets_->add(buf, len);
                 if (!appendToPacketList(sec, nsec, buf, len)) {
                     packetListAttrib.errorFlags |= FrameValueAttrib::ErrorFlag(
                             packetListAppendFailed());

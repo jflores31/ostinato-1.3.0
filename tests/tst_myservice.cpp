@@ -24,6 +24,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "drone.h"
 #include "emulproto.pb.h"
 #include "enginecapabilities.h"
+#include "hexdump.pb.h"
 #include "mac.pb.h"
 #include "myservice.h"
 #include "pbrpccommon.h"
@@ -36,7 +37,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "userscript.pb.h"
 #include "version.h"
 
+#include <QCryptographicHash>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -45,6 +48,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QSemaphore>
 #include <QSysInfo>
 #include <QTcpSocket>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
 #include <QTimeZone>
@@ -84,6 +88,10 @@ struct NamedPort : BenchPort
 std::atomic<bool> engineStarting{false};
 // The engine of this port ends its transmit as soon as it is asked to stop
 std::atomic<int> stopsWhenAsked{-1};
+// The engine of every port refuses to start, or broke after it started
+std::atomic<bool> engineRefusesStart{false}, engineBroke{false};
+// The engine of every port still says it is preparing after all that
+std::atomic<bool> engineStaysPreparing{false};
 
 // PcapBackend, which is never "starting", as an external engine can be
 class SlowBackend : public TrafficBackend
@@ -102,12 +110,27 @@ public:
     }
     QList<ValidationIssue> validate() const override { return pcap_.validate(); }
     BackendResult prepare() override { return pcap_.prepare(); }
-    BackendResult start() override { return pcap_.start(); }
+    BackendResult start() override
+    {
+        if (engineRefusesStart)
+            return {false, "the engine said no", {}};
+        return pcap_.start();
+    }
     BackendResult stop() override { return pcap_.stop(); }
     BackendStats snapshot() const override { return pcap_.snapshot(); }
-    JobState state() const override { return pcap_.state(); }
+    JobState state() const override
+    {
+        if (engineStaysPreparing)
+            return JobState::Preparing;
+        return engineRefusesStart || engineBroke ? JobState::Failed
+                                                 : pcap_.state();
+    }
     void cleanup() override { pcap_.cleanup(); }
     bool isStarting() const override { return engineStarting; }
+    QString failure() const override
+    {
+        return engineBroke ? "the engine broke" : QString();
+    }
 
 private:
     BenchPort *port_;
@@ -679,6 +702,143 @@ void addSlowStream(MyService &service, uint port)
     OstProto::Ack ack;
     service.modifyStream(nullptr, &streams, &ack,
                          google::protobuf::NewCallback(&nothing));
+}
+
+const char *const kLogFile = "audit-000001.jsonl";
+
+// A log in 'dir', with no free space asked for: the disk of the test decides
+// nothing
+std::unique_ptr<AuditLog> logIn(const QTemporaryDir &dir,
+                                std::function<qint64()> nowMs = {})
+{
+    auto log = std::make_unique<AuditLog>(16 * 1024 * 1024, 0,
+                                          std::move(nowMs));
+    QString error;
+    if (!log->open(dir.path(), &error))
+        qWarning("%s", qPrintable(error));
+    return log;
+}
+
+QByteArray logBytes(const QTemporaryDir &dir)
+{
+    QFile file(dir.filePath(kLogFile));
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// The entries of the log, all of them or those of one event
+QList<QJsonObject> entries(const QTemporaryDir &dir,
+                           const QString &event = {})
+{
+    QList<QJsonObject> list;
+    for (const QByteArray &line : logBytes(dir).split('\n')) {
+        const QJsonObject entry = QJsonDocument::fromJson(line).object();
+        if (!entry.isEmpty()
+                && (event.isEmpty() || entry.value("event") == event))
+            list.append(entry);
+    }
+    return list;
+}
+
+QStringList events(const QTemporaryDir &dir)
+{
+    QStringList list;
+    for (const QJsonObject &entry : entries(dir))
+        list.append(entry.value("event").toString());
+    return list;
+}
+
+// The log goes away, so that nothing can be written; 'saved' puts it back
+bool breakLog(const QTemporaryDir &dir, QByteArray *saved)
+{
+    *saved = logBytes(dir);
+    return QFile::remove(dir.filePath(kLogFile));
+}
+
+bool mendLog(const QTemporaryDir &dir, const QByteArray &saved)
+{
+    QFile file(dir.filePath(kLogFile));
+    return file.open(QIODevice::WriteOnly) && file.write(saved) == saved.size();
+}
+
+// The connection logs in with this token and version
+void logInWith(MyService &service, Caller &caller, const QByteArray &token,
+               const char *clientVersion = version)
+{
+    OstProto::VersionInfo request;
+    request.set_version(clientVersion);
+    if (!token.isEmpty())
+        request.set_auth_token(token.toStdString());
+    OstProto::VersionCompatibility reply;
+    service.CallMethod(method("checkVersion"), &caller.controller, &request,
+                       &reply, google::protobuf::NewCallback(&nothing));
+}
+
+// The connection downloads the capture of a port; BenchPort has no data
+bool download(MyService &service, Caller &caller, uint port)
+{
+    OstProto::PortId request;
+    request.set_id(port);
+    OstProto::CaptureBuffer response;
+    service.CallMethod(method("getCaptureBuffer"), &caller.controller,
+                       &request, &response,
+                       google::protobuf::NewCallback(&nothing));
+    return !caller.controller.Failed();
+}
+
+// An Ethernet frame of an IPv4 packet to 'destination' (8 hex digits), with
+// 'type' as its EtherType
+QByteArray frameTo(const char *destination, const char *type = "0800")
+{
+    return QByteArray::fromHex("020000000001020000000002") + QByteArray::fromHex(type)
+        + QByteArray::fromHex("4500002e00000000401100000a000001")
+        + QByteArray::fromHex(destination);
+}
+
+// Stream 'id' of the port, also its ordinal, sends 'frame'
+void addFrameStream(MyService &service, uint port, uint id,
+                    const QByteArray &frame, bool enabled = true)
+{
+    OstProto::StreamIdList list;
+    list.mutable_port_id()->set_id(port);
+    list.add_stream_id()->set_id(id);
+    OstProto::StreamConfigList streams;
+    streams.mutable_port_id()->set_id(port);
+    OstProto::Stream *stream = streams.add_stream();
+    stream->mutable_stream_id()->set_id(id);
+    stream->mutable_core()->set_is_enabled(enabled);
+    stream->mutable_core()->set_ordinal(id);
+    OstProto::Protocol *protocol = stream->add_protocol();
+    protocol->mutable_protocol_id()->set_id(
+        OstProto::Protocol::kHexDumpFieldNumber);
+    protocol->MutableExtension(OstProto::hexDump)->set_content(
+        frame.toStdString());
+    OstProto::Ack ack;
+    service.addStream(nullptr, &list, &ack,
+                      google::protobuf::NewCallback(&nothing));
+    service.modifyStream(nullptr, &streams, &ack,
+                         google::protobuf::NewCallback(&nothing));
+}
+
+// The streams_sha256 of what these streams of port 0 send
+QString hashOfStreams(MyService &service, const QList<uint> &ids)
+{
+    OstProto::StreamIdList request;
+    request.mutable_port_id()->set_id(0);
+    for (uint id : ids)
+        request.add_stream_id()->set_id(id);
+    OstProto::StreamConfigList streams;
+    service.getStreamConfig(nullptr, &request, &streams,
+                            google::protobuf::NewCallback(&nothing));
+    std::string bytes;
+    {
+        google::protobuf::io::StringOutputStream output(&bytes);
+        google::protobuf::io::CodedOutputStream coded(&output);
+        coded.SetSerializationDeterministic(true);
+        if (!streams.SerializeToCodedStream(&coded))
+            return {};
+    }
+    return QString::fromLatin1(QCryptographicHash::hash(
+        QByteArray::fromStdString(bytes), QCryptographicHash::Sha256).toHex());
 }
 
 // A v1 client of a server: the frames as they are on the wire
@@ -2584,6 +2744,655 @@ private slots:
         QCOMPARE(portStats(service, 1).tx_error(), std::string(
             "stopped after 5 s, the limit of Safety/MaxDuration"));
         QVERIFY(!benchPort(1)->stopWanted());
+    }
+
+    // As above: the cut that was tried twice is written once
+    void cutRetriedIsLoggedOnce()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        service.setSafetyPolicy(lasting(5));
+        for (int id = 0; id < 2; id++) {
+            benchPort(id)->keepTransmitting(true);
+            addStream(service, uint(id));
+            QCOMPARE(startTransmit(service, uint(id)).status(),
+                     OstProto::Ack::kRpcSuccess);
+        }
+        stopsWhenAsked = 1;
+        const auto restore = qScopeGuard([]() { stopsWhenAsked = -1; });
+        testNow = 5000;
+
+        Gate stopping(benchPort(0));
+        Gate building(benchPort(1));
+        const OstProto::BuildConfig request = buildOf(1);
+        OstProto::Ack built;
+        std::unique_ptr<QThread> tick(QThread::create(
+            [&]() { service.everySecond(); }));
+        std::unique_ptr<QThread> builder(QThread::create([&]() {
+            service.build(nullptr, &request, &built,
+                          google::protobuf::NewCallback(&nothing));
+        }));
+        const auto join = qScopeGuard([&]() {
+            stopping.go.release();
+            building.go.release();
+            tick->wait();
+            builder->wait();
+        });
+        tick->start();
+        QVERIFY(stopping.entered.tryAcquire(1, 5000));
+        benchPort(1)->setDirty();
+        builder->start();
+        QVERIFY(building.entered.tryAcquire(1, 5000));
+        stopping.go.release();
+        QVERIFY2(tick->wait(2000), "everySecond() waits for the build");
+        building.go.release();
+        QVERIFY(builder->wait(5000));
+        service.everySecond();
+        service.everySecond();
+
+        const QList<QJsonObject> stops = entries(dir, "stop");
+        QCOMPARE(stops.size(), 2);
+        for (const QJsonObject &stop : stops)
+            QCOMPARE(stop.value("result").toString(), QString("limit"));
+        QCOMPARE(stops.at(0).value("port").toInt()
+                     + stops.at(1).value("port").toInt(), 1);
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void startAndStopAreLogged_data()
+    {
+        QTest::addColumn<QString>("result");
+        for (const char *result : {"completed", "stopped", "failed", "limit",
+                                   "lease_expired", "lease_taken",
+                                   "last_client", "drone_exit"})
+            QTest::newRow(result) << QString(result);
+    }
+
+    void startAndStopAreLogged()
+    {
+        QFETCH(QString, result);
+        testNow = 0;
+        QTemporaryDir dir;
+        const auto restore = qScopeGuard([]() { engineBroke = false; });
+        {
+            MyService service(clockNow);
+            service.setAuditLog(logIn(dir));
+            if (result == "limit")
+                service.setSafetyPolicy(lasting(5));
+            Caller a(1), b(2);
+            BenchPort *bench = benchPort(0);
+            bench->keepTransmitting(true);
+            addStream(service, 0);
+            if (result.startsWith("lease"))
+                QVERIFY(acquire(service, a, {0}).has_lease_id());
+            QCOMPARE(ackOf(service, a, "startTransmit", ids({0})).status(),
+                     OstProto::Ack::kRpcSuccess);
+            service.everySecond();
+            QCOMPARE(events(dir), result.startsWith("lease")
+                ? (QStringList{"lease", "start"}) : QStringList{"start"});
+
+            if (result == "completed") {
+                bench->finishTransmit();
+                service.everySecond();
+            } else if (result == "stopped") {
+                QCOMPARE(ackOf(service, a, "stopTransmit", ids({0})).status(),
+                         OstProto::Ack::kRpcSuccess);
+            } else if (result == "failed") {
+                engineBroke = true;
+                service.everySecond();
+            } else if (result == "limit") {
+                testNow = 5000;
+                service.everySecond();
+            } else if (result == "lease_expired") {
+                testNow = 10000;
+                service.everySecond();
+            } else if (result == "lease_taken") {
+                QCOMPARE(takeAway(service, b, {0}).status(),
+                         OstProto::Ack::kRpcSuccess);
+            } else if (result == "last_client") {
+                QCOMPARE(service.stopTransmitOnAllPorts(), 1);
+            }
+            if (result != "drone_exit")
+                QCOMPARE(entries(dir, "stop").size(), 1);
+            service.everySecond();
+        }
+
+        const QList<QJsonObject> stops = entries(dir, "stop");
+        QCOMPARE(stops.size(), 1);
+        const QJsonObject stop = stops.first();
+        QCOMPARE(stop.value("result").toString(), result);
+        QCOMPARE(stop.value("port").toInt(-1), 0);
+        const QString client = result == "stopped" ? "127.0.0.1:50001"
+            : result == "lease_taken" ? "127.0.0.1:50002" : "";
+        QCOMPARE(stop.value("client").toString(), client);
+        QCOMPARE(stop.contains("client"), !client.isEmpty());
+        QCOMPARE(stop.value("error").toString(),
+                 QString(result == "failed" ? "the engine broke" : ""));
+        // A lease that broke is logged before anything of it is stopped
+        QCOMPARE(events(dir), result.startsWith("lease")
+            ? (QStringList{"lease", "start", result, "stop", "closed"})
+            : (QStringList{"start", "stop", "closed"}));
+        QCOMPARE(entries(dir, "closed").first().value("version").toString(),
+                 QString(version));
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void startSaysWhatIsSent_data()
+    {
+        QTest::addColumn<bool>("builtFirst");
+        QTest::addColumn<bool>("interleaved");
+        QTest::addColumn<bool>("ethernet");
+        QTest::newRow("sequential") << false << false << true;
+        QTest::newRow("built before") << true << false << true;
+        QTest::newRow("interleaved") << false << true << true;
+        QTest::newRow("not Ethernet") << false << false << false;
+    }
+
+    void startSaysWhatIsSent()
+    {
+        QFETCH(bool, builtFirst);
+        QFETCH(bool, interleaved);
+        QFETCH(bool, ethernet);
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        Caller a(1);
+        if (interleaved)
+            a.controller.setPeer({1, "::1", 50001});
+        benchPort(0)->ethernet = ethernet;
+        addFrameStream(service, 0, 1, frameTo("0a010203"));
+        addFrameStream(service, 0, 2, frameTo("0a010204"));
+        addFrameStream(service, 0, 3, frameTo("0a010203"));
+        addFrameStream(service, 0, 4, frameTo("0a010205", "88cc"));
+        // An IPv4 packet that says it is IPv6: nothing to read
+        addFrameStream(service, 0, 5, frameTo("0a010206", "86dd"));
+        addFrameStream(service, 0, 6, frameTo("0a010207"), false);
+        if (interleaved) {
+            OstProto::PortConfigList config;
+            OstProto::Port *port = config.add_port();
+            port->mutable_port_id()->set_id(0);
+            port->set_transmit_mode(OstProto::kInterleavedTransmit);
+            OstProto::Ack ack;
+            service.modifyPort(nullptr, &config, &ack,
+                               google::protobuf::NewCallback(&nothing));
+        }
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        if (builtFirst)
+            QCOMPARE(ackOf(service, a, "build", buildOf(0)).status(),
+                     OstProto::Ack::kRpcSuccess);
+        const OstProto::Ack ack =
+            ackOf(service, a, "startTransmit", ids({0}));
+        QVERIFY2(ack.status() == OstProto::Ack::kRpcSuccess,
+                 ack.notes().c_str());
+
+        const QList<QJsonObject> starts = entries(dir, "start");
+        QCOMPARE(starts.size(), 1);
+        const QJsonObject start = starts.first();
+        QCOMPARE(start.value("port").toInt(-1), 0);
+        QCOMPARE(start.value("port_name").toString(),
+                 QString(benchPort(0)->name()));
+        QCOMPARE(start.value("engine").toString(),
+                 pcapCapabilities().engineId);
+        QCOMPARE(start.value("client").toString(),
+                 QString(interleaved ? "[::1]:50001" : "127.0.0.1:50001"));
+        QCOMPARE(start.value("owner").toString(), QString("ana"));
+        QCOMPARE(start.value("mode").toString(),
+                 QString(interleaved ? "interleaved" : "sequential"));
+        QCOMPARE(start.value("streams").toInt(), 5);
+        QCOMPARE(start.value("streams_sha256").toString(),
+                 hashOfStreams(service, {1, 2, 3, 4, 5}));
+        for (const char *key : {"first_target", "targets", "more_targets",
+                                "non_ip", "unreadable"}) {
+            QVERIFY2(start.contains(key), key);
+            QCOMPARE(start.value(key).isNull(), !ethernet);
+        }
+        if (!ethernet)
+            return;
+        QCOMPARE(start.value("first_target").toString(), QString("10.1.2.3"));
+        QCOMPARE(start.value("targets").toInt(), 2);
+        QCOMPARE(start.value("more_targets").toBool(true), false);
+        QCOMPARE(start.value("non_ip").toInt(), 1);
+        QCOMPARE(start.value("unreadable").toInt(), 1);
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void unwritableLogRefusesStart()
+    {
+        QTemporaryDir dir;
+        MyService service;
+        service.setAuditLog(logIn(dir));
+        BenchPort *bench = benchPort(0);
+        bench->keepTransmitting(true);
+        addStream(service, 0);
+        QByteArray saved;
+        QVERIFY(breakLog(dir, &saved));
+
+        const OstProto::Ack ack = startTransmit(service, 0);
+
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(ack.notes(), std::string(
+            "Port 0: the audit log cannot be written (the log file cannot be "
+            "opened): nothing is sent\n"));
+        QCOMPARE(bench->startCalls(), 0);
+        QVERIFY(!bench->isTransmitOn());
+
+        QVERIFY(mendLog(dir, saved));
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QCOMPARE(bench->startCalls(), 1);
+        QCOMPARE(events(dir), QStringList{"start"});
+        QCOMPARE(entries(dir).first().value("lost").toInt(), 1);
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void stopWorksWithoutTheLog()
+    {
+        QTemporaryDir dir;
+        MyService service;
+        service.setAuditLog(logIn(dir));
+        BenchPort *bench = benchPort(0);
+        bench->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QByteArray saved;
+        QVERIFY(breakLog(dir, &saved));
+
+        stopOne(service, 0);
+
+        QVERIFY(!bench->isTransmitOn());
+        QVERIFY(mendLog(dir, saved));
+        service.everySecond();  // the lost stop is not tried again
+        QCOMPARE(events(dir), QStringList{"start"});
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QCOMPARE(events(dir), (QStringList{"start", "start"}));
+        QCOMPARE(entries(dir).last().value("lost").toInt(), 1);
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    // What ended on its own is not put down to who stopped it afterwards
+    void lateStopIsNotTheCause_data()
+    {
+        QTest::addColumn<QString>("late");
+        for (const char *late : {"client", "last_client", "lease_taken",
+                                 "lease_expired", "limit"})
+            QTest::newRow(late) << QString(late);
+    }
+
+    void lateStopIsNotTheCause()
+    {
+        QFETCH(QString, late);
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        if (late == "limit")
+            service.setSafetyPolicy(lasting(5));
+        Caller a(1), b(2);
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        if (late.startsWith("lease"))
+            QVERIFY(acquire(service, a, {0}).has_lease_id());
+        QCOMPARE(ackOf(service, a, "startTransmit", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+        benchPort(0)->finishTransmit();
+
+        if (late == "client")
+            ackOf(service, a, "stopTransmit", ids({0}));
+        else if (late == "last_client")
+            service.stopTransmitOnAllPorts();
+        else if (late == "lease_taken")
+            takeAway(service, b, {0});
+        else {
+            testNow = 10000;
+            service.everySecond();
+        }
+
+        const QList<QJsonObject> stops = entries(dir, "stop");
+        QCOMPARE(stops.size(), 1);
+        QCOMPARE(stops.first().value("result").toString(),
+                 QString("completed"));
+        QVERIFY(!stops.first().contains("client"));
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void failedStartIsClosed_data()
+    {
+        QTest::addColumn<bool>("refuses");  // or else never gets going
+        QTest::addColumn<bool>("preparing"); // as it stays after failing
+        QTest::addColumn<QString>("error");
+        QTest::newRow("start fails")
+            << true << false << QString("the engine said no");
+        QTest::newRow("start fails and stays preparing")
+            << true << true << QString("the engine said no");
+        QTest::newRow("engine does not start in time")
+            << false << false << QString("the engine did not start in 0.1 s");
+    }
+
+    void failedStartIsClosed()
+    {
+        QFETCH(bool, refuses);
+        QFETCH(bool, preparing);
+        QFETCH(QString, error);
+        QTemporaryDir dir;
+        MyService service;
+        service.setAuditLog(logIn(dir));
+        service.setEngineStartTimeout(100);
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        const auto restore = qScopeGuard([]() {
+            engineRefusesStart = false;
+            engineStarting = false;
+            engineStaysPreparing = false;
+        });
+        engineRefusesStart = refuses;
+        engineStarting = !refuses;
+        engineStaysPreparing = preparing;
+
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcError);
+
+        QCOMPARE(events(dir), (QStringList{"start", "stop"}));
+        const QJsonObject stop = entries(dir, "stop").first();
+        QCOMPARE(stop.value("result").toString(), QString("failed"));
+        QCOMPARE(stop.value("error").toString(), error);
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void runningPortIsNotLoggedTwice()
+    {
+        QTemporaryDir dir;
+        MyService service;
+        service.setAuditLog(logIn(dir));
+        BenchPort *bench = benchPort(0);
+        bench->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QCOMPARE(events(dir), QStringList{"start"});
+
+        // Ended and started again before the timer looked
+        bench->finishTransmit();
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        QCOMPARE(events(dir), (QStringList{"start", "stop", "start"}));
+        QCOMPARE(entries(dir, "stop").first().value("result").toString(),
+                 QString("completed"));
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void refusalsAreLogged_data()
+    {
+        QTest::addColumn<QString>("cause");
+        QTest::addColumn<QString>("prefix");    // of what the client gets
+        QTest::addColumn<QString>("reason");    // empty: whatever follows it
+        QTest::newRow("no port") << QString("no port")
+            << QString("Port 9 start transmit: ") << QString("invalid port");
+        // The owner may hold what ends a prefix
+        QTest::newRow("leased") << QString("leased") << QString("Port 0: ")
+            << QString("leased by \"ana: port 2\"");
+        QTest::newRow("lost") << QString("lost") << QString("Port 0: ")
+            << QString("the lease expired or was taken away");
+        QTest::newRow("limit") << QString("limit") << QString("Port 0: ")
+            << QString();
+    }
+
+    void refusalsAreLogged()
+    {
+        QFETCH(QString, cause);
+        QFETCH(QString, prefix);
+        QFETCH(QString, reason);
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        if (cause == "limit") {
+            SafetyPolicy policy;
+            policy.maxPacketsPerSec = 0.5;  // the stream sends 1
+            service.setSafetyPolicy(policy);
+        }
+        Caller a(1), b(2);
+        addStream(service, 0);
+        if (cause == "leased" || cause == "lost") {
+            OstProto::LeaseRequest request = leaseOf({0});
+            request.set_owner("ana: port 2");
+            QVERIFY(leaseReply(service, a, request).has_lease_id());
+        }
+        if (cause == "lost")
+            takeAway(service, b, {0});
+        Caller &caller = cause == "lost" ? a : b;
+        const uint port = cause == "no port" ? 9 : 0;
+
+        // The port twice in one call: one entry
+        const OstProto::Ack ack =
+            ackOf(service, caller, "startTransmit", ids({port, port}));
+
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        const QString notes = QString::fromStdString(ack.notes());
+        QVERIFY2(notes.startsWith(prefix), ack.notes().c_str());
+        if (reason.isEmpty()) {
+            reason = notes.mid(prefix.size()).chopped(1);
+            QVERIFY2(reason.contains("Safety/"), ack.notes().c_str());
+        }
+        QCOMPARE(notes, prefix + reason + "\n");
+        const QList<QJsonObject> refusals = entries(dir, "refused");
+        QCOMPARE(refusals.size(), 1);
+        const QJsonObject refused = refusals.first();
+        QCOMPARE(refused.value("port").toInt(-1), int(port));
+        QCOMPARE(refused.value("client").toString(),
+                 QString(cause == "lost" ? "127.0.0.1:50001"
+                                         : "127.0.0.1:50002"));
+        QCOMPARE(refused.value("reason").toString(), reason);
+        QVERIFY(entries(dir, "start").isEmpty());
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void repeatedRefusalsAreCounted()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir, clockNow));
+        for (int i = 0; i < 70; i++)
+            startTransmit(service, 9);
+        QCOMPARE(entries(dir, "refused").size(), 60);
+
+        testNow = 60000;
+        service.everySecond();
+
+        QCOMPARE(entries(dir, "refused").size(), 61);
+        QCOMPARE(entries(dir, "refused").last().value("skipped").toInt(), 10);
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void leasesAreLogged()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        Caller a(1), b(2);
+
+        const std::string id = acquire(service, a, {0, 1}).lease_id();
+        QVERIFY(!id.empty());
+        QVERIFY(renew(service, a, id).has_lease_id());  // not a new one
+        QCOMPARE(release(service, a, id).status(), OstProto::Ack::kRpcSuccess);
+        QCOMPARE(release(service, a, id).status(), OstProto::Ack::kRpcError);
+        QVERIFY(acquire(service, a, {1}).has_lease_id());
+        QCOMPARE(acquire(service, b, {1}).error_code(),
+                 std::string("port_leased"));
+        testNow = 10000;
+        service.everySecond();
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        QCOMPARE(takeAway(service, b, {0}).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        const QStringList expected{"lease", "lease_released", "lease",
+            "lease_expired", "lease", "lease_taken"};
+        QCOMPARE(events(dir), expected);
+        const QList<QJsonArray> ports{{0, 1}, {0, 1}, {1}, {1}, {0}, {0}};
+        const QStringList clients{"127.0.0.1:50001", "127.0.0.1:50001",
+            "127.0.0.1:50001", "", "127.0.0.1:50001", "127.0.0.1:50002"};
+        const QList<QJsonObject> all = entries(dir);
+        for (int i = 0; i < all.size(); i++) {
+            const QJsonObject &entry = all.at(i);
+            QCOMPARE(entry.value("ports").toArray(), ports.at(i));
+            QCOMPARE(entry.value("owner").toString(), QString("ana"));
+            QCOMPARE(entry.value("client").toString(), clients.at(i));
+            QCOMPARE(entry.contains("client"), !clients.at(i).isEmpty());
+            QCOMPARE(entry.value("ttl_ms").toInt(),
+                     expected.at(i) == "lease" ? 10000 : 0);
+        }
+
+        // Granted and taken back at once: never a lease
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QCOMPARE(acquire(service, a, {0}).error_code(),
+                 std::string("port_busy"));
+        QCOMPARE(events(dir), expected + QStringList{"start"});
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void failedLoginIsLogged_data()
+    {
+        QTest::addColumn<QByteArray>("token");
+        QTest::addColumn<QString>("clientVersion");
+        QTest::addColumn<bool>("logged");
+        QTest::newRow("wrong token")
+            << QByteArray("guess") << QString(version) << true;
+        QTest::newRow("no token") << QByteArray() << QString(version) << true;
+        QTest::newRow("right token")
+            << QByteArray("s3cret") << QString(version) << false;
+        QTest::newRow("right token, wrong version")
+            << QByteArray("s3cret") << QString("99.0") << false;
+    }
+
+    void failedLoginIsLogged()
+    {
+        QFETCH(QByteArray, token);
+        QFETCH(QString, clientVersion);
+        QFETCH(bool, logged);
+        QTemporaryDir dir;
+        MyService service;
+        service.setAuditLog(logIn(dir));
+        service.setRpcTokens({"s3cret"});
+        Caller a(1);
+
+        logInWith(service, a, token, qPrintable(clientVersion));
+
+        QCOMPARE(events(dir), logged ? QStringList{"auth_failed"}
+                                     : QStringList());
+        if (logged)
+            QCOMPARE(entries(dir).first().value("client").toString(),
+                     QString("127.0.0.1:50001"));
+    }
+
+    // Any client may download what another one captured
+    void capturesAreLogged()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        Caller a(1), b(2), c(3);
+
+        ackOf(service, a, "startCapture", ids({0}));
+        ackOf(service, b, "startCapture", ids({0}));    // running already
+        QVERIFY(download(service, b, 0));
+        QVERIFY(!download(service, c, 9));
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        ackOf(service, a, "startCapture", ids({0}));
+        QVERIFY(download(service, a, 0));
+        ackOf(service, b, "startCapture", ids({0}));
+        QVERIFY(download(service, b, 0));
+
+        QCOMPARE(events(dir), (QStringList{"capture_start", "capture_read",
+            "lease", "capture_start", "capture_read", "capture_start",
+            "capture_read"}));
+        QList<QJsonObject> captures = entries(dir);
+        captures.removeAt(2);   // the lease
+        const QList<int> connections{1, 2, 1, 1, 2, 2};
+        for (int i = 0; i < captures.size(); i++) {
+            const QJsonObject &entry = captures.at(i);
+            QCOMPARE(entry.value("port").toInt(-1), 0);
+            QCOMPARE(entry.value("client").toString(),
+                     QString("127.0.0.1:%1").arg(50000 + connections.at(i)));
+            // Of another one's lease only
+            QCOMPARE(entry.value("owner").toString(),
+                     QString(i >= 4 ? "ana" : ""));
+            QCOMPARE(entry.contains("owner"), i >= 4);
+        }
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+
+        // The log does not stand in the way of a capture
+        QByteArray saved;
+        QVERIFY(breakLog(dir, &saved));
+        QCOMPARE(ackOf(service, a, "startCapture", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY(benchPort(0)->isCaptureOn());
+        QVERIFY(download(service, a, 0));
+        QVERIFY(!benchPort(0)->isCaptureOn());
+    }
+
+    void tokenAndLeaseIdNeverWritten()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        const QByteArray token = "s3cret-of-this-test";
+        const QByteArray guess = "guess-of-this-test";
+        service.setRpcTokens({token});
+        Caller a(1), b(2);
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+
+        logInWith(service, b, guess);
+        logInWith(service, a, token);
+        const std::string id = acquire(service, a, {0}).lease_id();
+        QVERIFY(!id.empty());
+        QVERIFY(renew(service, a, id).has_lease_id());
+        ackOf(service, a, "startTransmit", ids({0}));
+        ackOf(service, b, "startTransmit", ids({0}));
+        ackOf(service, a, "startCapture", ids({0}));
+        QVERIFY(download(service, a, 0));
+        release(service, a, id);
+        release(service, a, id);    // no such lease by now
+
+        QCOMPARE(events(dir), (QStringList{"auth_failed", "lease", "start",
+            "refused", "capture_start", "capture_read", "lease_released"}));
+        const QByteArray bytes = logBytes(dir);
+        for (const QByteArray &secret :
+                 {token, guess, QByteArray::fromStdString(id)}) {
+            for (const QByteArray &form : {secret, secret.toHex(),
+                     secret.toHex().toUpper(),
+                     secret.toBase64(QByteArray::OmitTrailingEquals),
+                     secret.toBase64(QByteArray::Base64UrlEncoding
+                                     | QByteArray::OmitTrailingEquals)})
+                QVERIFY2(!bytes.contains(form), form.toHex().constData());
+        }
+    }
+
+    void noLogChangesNothing()
+    {
+        MyService service;
+        benchPort(0)->keepTransmitting(true);
+        addFrameStream(service, 0, 1, frameTo("0a010203"));
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY(!benchPort(0)->targetSummary());
+        service.everySecond();
+        stopOne(service, 0);
+        QVERIFY(!benchPort(0)->isTransmitOn());
     }
 };
 

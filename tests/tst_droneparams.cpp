@@ -1,5 +1,6 @@
 // Unit tests for the drone command line parser (server/params.cpp) and for the
 // settings that stop its start (server/rpclisten.h, server/safetypolicy.cpp).
+#include "auditlog.h"
 #include "params.h"
 #include "rpclisten.h"
 #include "safetypolicy.h"
@@ -44,6 +45,9 @@ private slots:
     void badSettingStopsTheStart_data();
     void badSettingStopsTheStart();
     void missingFileStarts();
+    void badAuditFolderStopsTheStart_data();
+    void badAuditFolderStopsTheStart();
+    void relativeFolderIsNextToTheIni();
 };
 
 void TestDroneParams::defaults()
@@ -227,6 +231,72 @@ void TestDroneParams::missingFileStarts()
     QVERIFY2(policy, qPrintable(problem));
     QCOMPARE(policy->maxBitsPerSec, 0.);
     QVERIFY(policy->targets.isEmpty());
+}
+
+void TestDroneParams::badAuditFolderStopsTheStart_data()
+{
+    QTest::addColumn<QByteArray>("ini");
+    // What the error must say
+    QTest::addColumn<QString>("error");
+
+    QTest::newRow("empty")
+        << QByteArray("[Audit]\nFolder=\n") << QString("Audit/Folder ");
+    QTest::newRow("unknownKey")
+        << QByteArray("[Audit]\nFoldr=log\n") << QString("Audit/Foldr ");
+    QTest::newRow("groupInLowerCase")
+        << QByteArray("[audit]\nFolder=log\n") << QString("audit/Folder ");
+    QTest::newRow("aList")
+        << QByteArray("[Audit]\nFolder=a,b\n") << QString("Audit/Folder ");
+    QTest::newRow("aFileInItsPlace")
+        << QByteArray("[Audit]\nFolder=drone.ini\n") << QString("drone.ini: ");
+}
+
+void TestDroneParams::badAuditFolderStopsTheStart()
+{
+    QFETCH(QByteArray, ini);
+    QFETCH(QString, error);
+
+    QTemporaryDir dir;
+    QFile file(dir.filePath("drone.ini"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(ini);
+    file.close();
+
+    // What Drone::init() does: read the key, then open the log in the folder
+    const QSettings settings(file.fileName(), QSettings::IniFormat);
+    QString problem;
+    const auto folder = auditFolderFromSettings(settings, &problem);
+    if (folder) {
+        QVERIFY(!folder->isEmpty());
+        AuditLog log;
+        QVERIFY(!log.open(*folder, &problem));
+        QVERIFY2(problem.contains(error), qPrintable(problem));
+    }
+    else
+        QVERIFY2(problem.startsWith(error), qPrintable(problem));
+}
+
+void TestDroneParams::relativeFolderIsNextToTheIni()
+{
+    QTemporaryDir dir;
+    const auto folderOf = [&dir](const QByteArray &ini) {
+        QFile file(dir.filePath("drone.ini"));
+        if (!file.open(QIODevice::WriteOnly))
+            return std::optional<QString>();
+        file.write(ini);
+        file.close();
+        const QSettings settings(file.fileName(), QSettings::IniFormat);
+        QString problem;
+        return auditFolderFromSettings(settings, &problem);
+    };
+
+    QCOMPARE(folderOf("[Audit]\nFolder=log/drone\n"),
+             std::optional<QString>(dir.filePath("log/drone")));
+    const QString absolute = QDir::tempPath() + "/elsewhere";
+    QCOMPARE(folderOf("[Audit]\nFolder=" + absolute.toUtf8() + "\n"),
+             std::optional<QString>(absolute));
+    QCOMPARE(folderOf("[Safety]\nMaxRate=100\n"),
+             std::optional<QString>(QString()));
 }
 
 QTEST_APPLESS_MAIN(TestDroneParams)

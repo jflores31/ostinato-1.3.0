@@ -86,7 +86,9 @@ add_library(ostproto STATIC
     enginecapabilities.h
     ratelayers.h
     scenario.h
+    auditlog.h
     abstractprotocol.cpp
+    auditlog.cpp
     crc32c.cpp
     enginecapabilities.cpp
     scenario.cpp

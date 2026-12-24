@@ -21,8 +21,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "settings.h"
 
 #include <QDir>
+#include <QFileInfo>
 
 #include <cmath>
+#include <functional>
 
 namespace {
 
@@ -48,10 +50,16 @@ bool readTarget(const QString &text, std::pair<QHostAddress, int> *target)
     return target->first.protocol() == QAbstractSocket::IPv6Protocol;
 }
 
-} // namespace
+const char *const kUnknownSetting =
+    "is not a setting drone knows: check the spelling and the case";
 
-std::optional<SafetyPolicy> SafetyPolicy::fromSettings(
-    const QSettings &settings, QString *error)
+// Gives read() each key of a group of drone.ini, of any case so that [safety]
+// is refused on Linux as on Windows; read() returns what is wrong with it, or
+// null. false, and why in *error, if it does or the file cannot be read
+bool readGroup(
+    const QSettings &settings, const char *group,
+    const std::function<const char*(const QString&, const QVariant&)> &read,
+    QString *error)
 {
     // allKeys() reads every section: status() only tells about those read
     const QStringList keys = settings.allKeys();
@@ -61,16 +69,29 @@ std::optional<SafetyPolicy> SafetyPolicy::fromSettings(
             .arg(QDir::toNativeSeparators(settings.fileName()),
                  settings.status() == QSettings::AccessError
                      ? "the file cannot be read" : "not a valid ini file");
-        return std::nullopt;
+        return false;
     }
 
-    SafetyPolicy policy;
     for (const QString &key : keys) {
-        // Any case, so that [safety] is refused on Linux as on Windows
-        if (!key.startsWith("Safety/", Qt::CaseInsensitive))
+        if (!key.startsWith(group, Qt::CaseInsensitive))
             continue;
+        const char *expected = read(key, settings.value(key));
+        if (expected) {
+            *error = QString("%1 %2").arg(key, expected);
+            return false;
+        }
+    }
+    return true;
+}
 
-        const QVariant value = settings.value(key);
+} // namespace
+
+std::optional<SafetyPolicy> SafetyPolicy::fromSettings(
+    const QSettings &settings, QString *error)
+{
+    SafetyPolicy policy;
+    const auto read = [&policy](const QString &key,
+                                const QVariant &value) -> const char* {
         // A value with commas is a list: only the targets take one
         const QString text = value.typeId() == QMetaType::QString
                                  ? value.toString() : QString();
@@ -107,17 +128,37 @@ std::optional<SafetyPolicy> SafetyPolicy::fromSettings(
                 expected = "must be true, false, 1 or 0";
         }
         else {
-            expected = "is not a setting drone knows: check the spelling "
-                       "and the case";
+            expected = kUnknownSetting;
         }
+        return expected;
+    };
 
-        if (expected) {
-            *error = QString("%1 %2").arg(key, expected);
-            return std::nullopt;
-        }
-    }
-
+    if (!readGroup(settings, "Safety/", read, error))
+        return std::nullopt;
     return policy;
+}
+
+std::optional<QString> auditFolderFromSettings(const QSettings &settings,
+                                               QString *error)
+{
+    QString folder;
+    const auto read = [&](const QString &key,
+                          const QVariant &value) -> const char* {
+        if (key != kAuditFolderKey)
+            return kUnknownSetting;
+        const QString text = value.typeId() == QMetaType::QString
+                                 ? value.toString() : QString();
+        if (text.isEmpty())
+            return "must be a folder";
+        // A relative path is relative to the folder of the settings file
+        folder = QDir(QFileInfo(settings.fileName()).absolutePath())
+                     .absoluteFilePath(text);
+        return nullptr;
+    };
+
+    if (!readGroup(settings, "Audit/", read, error))
+        return std::nullopt;
+    return folder;
 }
 
 QString SafetyPolicy::rateProblem(double packets, double wireBytes,
@@ -155,12 +196,9 @@ QString SafetyPolicy::rateProblem(double packets, double wireBytes,
     return QString();
 }
 
-TargetCheck checkTarget(const SafetyPolicy &policy, const uchar *frame,
-                        int length, int rewritten, QString *target)
+FrameTarget frameTarget(const uchar *frame, int length, int rewritten)
 {
-    target->clear();
-    if (policy.targets.isEmpty())
-        return TargetCheck::Allowed;
+    const FrameTarget truncated{FrameTarget::Truncated, {}, {}};
 
     const auto isTpid = [](quint16 type) {
         return type == 0x8100 || type == 0x88a8 || type == 0x9100
@@ -168,7 +206,7 @@ TargetCheck checkTarget(const SafetyPolicy &policy, const uchar *frame,
     };
     EthVlanTags tags;
     if (!parseEthVlanTags(frame, length, isTpid, &tags))
-        return TargetCheck::Truncated;
+        return truncated;
 
     const uchar *data = frame + tags.ethTypeOffset + 2;
     int size = length - tags.ethTypeOffset - 2;
@@ -180,20 +218,17 @@ TargetCheck checkTarget(const SafetyPolicy &policy, const uchar *frame,
     };
     const auto notIp = [&](const QString &what, const uchar *end) {
         if (changes(end))
-            return TargetCheck::Truncated;
-        if (policy.allowNonIp)
-            return TargetCheck::Allowed;
-        *target = what;
-        return TargetCheck::NotIp;
+            return truncated;
+        return FrameTarget{FrameTarget::NotIp, {}, what};
     };
 
     if (type < 0x0600) { // 802.3: a length, then LLC
         if (size < 3)
-            return TargetCheck::Truncated;
+            return truncated;
         if (data[0] != 0xaa || data[1] != 0xaa || data[2] != 0x03)
             return notIp("LLC", data + 3);
         if (size < 8)
-            return TargetCheck::Truncated;
+            return truncated;
         if (data[3] || data[4] || data[5]) // OUI: not an EtherType
             return notIp("LLC", data + 8);
         type = qFromBigEndian<quint16>(data + 6);
@@ -205,23 +240,23 @@ TargetCheck checkTarget(const SafetyPolicy &policy, const uchar *frame,
     int headerLength = 0;
     if (type == kEthTypeIp4) {
         if (size < 1 || (data[0] >> 4) != 4)
-            return TargetCheck::Truncated;
+            return truncated;
         headerLength = (data[0] & 0x0f) * 4;
         if (headerLength < 20 || size < headerLength)
-            return TargetCheck::Truncated;
+            return truncated;
         destination.setAddress(qFromBigEndian<quint32>(data + 16));
     }
     else if (type == kEthTypeIp6) {
         headerLength = kIp6HdrLen;
         if (size < headerLength || (data[0] >> 4) != 6)
-            return TargetCheck::Truncated;
+            return truncated;
         destination.setAddress(data + 24);
     }
     else if (type == kEthTypeArp) {
         headerLength = kArpIp4Len;
         ArpIp4 arp;
         if (!parseArpIp4(data, size, &arp))
-            return TargetCheck::Truncated;
+            return truncated;
         destination.setAddress(arp.tgtIp);
     }
     else {
@@ -229,12 +264,32 @@ TargetCheck checkTarget(const SafetyPolicy &policy, const uchar *frame,
                      data);
     }
     if (changes(data + headerLength))
+        return truncated;
+
+    return {FrameTarget::Address, destination, {}};
+}
+
+TargetCheck checkTarget(const SafetyPolicy &policy, const uchar *frame,
+                        int length, int rewritten, QString *target)
+{
+    target->clear();
+    if (policy.targets.isEmpty())
+        return TargetCheck::Allowed;
+
+    const FrameTarget read = frameTarget(frame, length, rewritten);
+    if (read.kind == FrameTarget::Truncated)
         return TargetCheck::Truncated;
+    if (read.kind == FrameTarget::NotIp) {
+        if (policy.allowNonIp)
+            return TargetCheck::Allowed;
+        *target = read.protocol;
+        return TargetCheck::NotIp;
+    }
 
     for (const auto &[network, prefix] : policy.targets) {
-        if (destination.isInSubnet(network, prefix))
+        if (read.address.isInSubnet(network, prefix))
             return TargetCheck::Allowed;
     }
-    *target = destination.toString();
+    *target = read.address.toString();
     return TargetCheck::Refused;
 }

@@ -91,6 +91,27 @@ private slots:
         QCOMPARE(t.acquire({1}, "ana", 10000, 1).code, QString("port_leased"));
     }
 
+    // For the audit log of drone: the name as the table keeps it
+    void grantAndReleaseTellTheOwner()
+    {
+        LeaseTable t(clock());
+        const auto a = t.acquire({1, 2}, "an\na", 10000, 1);
+        QCOMPARE(a.owner, QString("ana"));
+        QCOMPARE(t.renew(a.id, 10000, 1).owner, QString("ana"));
+        QCOMPARE(t.acquire({1}, "bob", 10000, 2).owner, QString());
+
+        LeaseTable::Broken released{"nobody", {9}};
+        QVERIFY(!t.release(QByteArray(16, '\0'), &released));
+        QCOMPARE(released.owner, QString("nobody"));
+        QVERIFY(t.release(a.id, &released));
+        QCOMPARE(released.owner, QString("ana"));
+        QCOMPARE(released.ports, (Ports{1, 2}));
+
+        const auto b = t.acquire({1}, "", 10000, 2);
+        QCOMPARE(b.owner, QString("unnamed"));
+        QVERIFY(t.release(b.id));   // nothing asked about it
+    }
+
     void badRequestRefused()
     {
         LeaseTable t(clock());

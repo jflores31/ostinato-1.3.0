@@ -71,7 +71,7 @@ LeaseTable::Grant LeaseTable::acquire(const QList<int> &ports,
                                       quint64 connection)
 {
     const auto refused = [](const char *code, const QString &error) {
-        return Grant{{}, 0, {}, QString::fromLatin1(code), error};
+        return Grant{{}, 0, {}, QString::fromLatin1(code), error, {}};
     };
 
     Grant grant;
@@ -101,7 +101,8 @@ LeaseTable::Grant LeaseTable::acquire(const QList<int> &ports,
     grant.id = QByteArray(reinterpret_cast<const char *>(words),
                           sizeof(words));
     grant.ttlMs = boundedTtl(ttlMs);
-    leases_.insert(grant.id, {cleanedOwner(owner), grant.ttlMs, connection,
+    grant.owner = cleanedOwner(owner);
+    leases_.insert(grant.id, {grant.owner, grant.ttlMs, connection,
                               grant.ports, nowMs_() + grant.ttlMs});
     return grant;
 }
@@ -121,19 +122,26 @@ LeaseTable::Grant LeaseTable::renew(const QByteArray &id, int ttlMs,
     const auto it = leases_.find(id);
     if (it == leases_.end())
         return Grant{{}, 0, {}, QStringLiteral("lease_expired"),
-                     QStringLiteral("the lease expired or does not exist")};
+                     QStringLiteral("the lease expired or does not exist"),
+                     {}};
 
     it->ttlMs = boundedTtl(ttlMs);
     it->connection = connection;
     it->deadline = nowMs_() + it->ttlMs;
     forgetLost(connection, it->ports);
-    return Grant{id, it->ttlMs, it->ports, {}, {}};
+    return Grant{id, it->ttlMs, it->ports, {}, {}, it->owner};
 }
 
-bool LeaseTable::release(const QByteArray &id)
+bool LeaseTable::release(const QByteArray &id, Broken *released)
 {
     QMutexLocker lock(&mutex_);
-    return leases_.remove(id);
+    const auto it = leases_.constFind(id);
+    if (it == leases_.cend())
+        return false;
+    if (released)
+        *released = {it->owner, it->ports};
+    leases_.erase(it);
+    return true;
 }
 
 LeaseTable::Access LeaseTable::access(int port, quint64 connection) const

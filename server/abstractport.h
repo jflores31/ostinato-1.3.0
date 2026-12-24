@@ -28,12 +28,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "streamtiming.h"
 #include "txpacket.h"
 
+#include <QHostAddress>
 #include <QList>
 #include <QReadWriteLock>
+#include <QSet>
 #include <QtGlobal>
 
 #include <atomic>
 #include <limits.h>
+#include <optional>
 
 class DeviceManager;
 struct InterfaceInfo;
@@ -43,6 +46,20 @@ class StreamBase;
 
 // TODO: send notification back to client(s)
 #define Xnotify qWarning
+
+// Where the frames of a packet list go, for the audit log
+struct TargetSummary
+{
+    // shortcut: what is past this many distinct ones is not counted, only
+    // told (more_targets); raise it if a log has to hold more
+    static constexpr int kMax = 10000;
+    void add(const uchar *frame, int length);
+
+    QString first;                  // empty: no frame has a destination
+    QSet<QHostAddress> targets;
+    bool more = false;              // there were more than kMax
+    QSet<size_t> nonIp, unreadable; // a hash of each distinct frame
+};
 
 class AbstractPort
 {
@@ -129,6 +146,14 @@ public:
     const QString &safetyProblem() const { return safetyProblem_; }
     // Whether the frames the port sends can be read as Ethernet
     virtual bool framesAreEthernet() const { return true; }
+
+    // From now on each packet list is built with its summary, as the audit log
+    // needs
+    void keepTargetSummary() { keepTargets_ = true; }
+    // Of the last packet list; nullptr if it was not read
+    const TargetSummary* targetSummary() const {
+        return targets_ ? &*targets_ : nullptr;
+    }
 
     // Set while drone wants to stop this port and waits for its lock, so that
     // a long call that holds it gives way. Any thread
@@ -238,6 +263,8 @@ private:
 
     SafetyPolicy safety_;
     QString safetyProblem_;
+    bool keepTargets_{false};
+    std::optional<TargetSummary> targets_;
 
     uchar   pktBuf_[kMaxPktSize];
 

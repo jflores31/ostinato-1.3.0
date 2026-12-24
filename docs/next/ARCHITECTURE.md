@@ -181,6 +181,18 @@ A lease (OST-505, [ADR-0006](ADR-0006-controller.md), decision 2) reserves ports
 - **The duration** is a deadline for each port in `MyService`, set only where `start()` has just worked and looked at once a second by `everySecond()`, which stops the ports with the same steps as a lease that ends. It runs in the main thread, so a stop cannot wait for a gap of the TX thread: every wait of that thread goes through `udelayChunked()`, which looks at the stop each 100 ms.
 - **The main thread never waits for a busy port.** A build holds the lock of its port for as long as its scripts take, so `everySecond()` reads the deadlines without it (atomics) and waits 20 ms at most for each port that it has to stop, also for a lease that expired. The one that does not give its lock is tried again a second later. A build does not send, but resolving neighbors is allowed while a port does: `AbstractPort::resolveDeviceNeighbors()` looks at `stopWanted()` before each frame and gives way.
 
+## Audit log
+
+`Audit/Folder` in `drone.ini` (OST-507b, [ADR-0006](ADR-0006-controller.md), decision 9) turns on a log of what drone sends; what is in it and what it is good for is in [SAFETY.md](SAFETY.md).
+
+- **The file** (`AuditLog`, `common/auditlog.*`) knows nothing of ports: numbered lines of JSON, each with the SHA-256 of the one before it. It has its own mutex and calls nobody, so it goes last in the order of the locks: port, leases, log. It is in `common/` because `ostinato-cli audit verify` reads it with the same class.
+- **Each entry opens the file**, which has to exist and to be as long as drone left it. With the file always open, Linux would go on writing in one that somebody deleted, and drone would send with no record.
+- **`append()` or `appendLimited()`:** `opened`, `start`, `stop` and `closed` are always written. What a client can repeat without sending goes through the second one, 60 a minute of each event.
+- **A `start` is written before `backend->start()`,** under the write lock of the port (`MyService::logStart()`); if it cannot be, the port does not start. From then on the port has an open entry, and only `logStop()` closes it, once `state()` says that the transmit is over. Everything that stops a port calls `logStopCause()` first: it closes what had already ended by itself, so that this is not put down to who came late, and the first cause wins. `everySecond()` closes what ended by itself.
+- **Whoever adds another way to start or to stop a port has to call them too,** or a `start` is left without its `stop`.
+- **The destinations** (`TargetSummary`, `server/abstractport.h`) are gathered while the list is built, only with a log, with the reader of `checkTarget()` (`frameTarget()`): a start can use the list that an earlier `build` made.
+- **The reason a client gets has no path in it;** the path goes to the standard error of drone.
+
 ## Invariants of the GUI (from CLAUDE.md)
 
 - `statsDock` is created at `client/mainwindow.cpp:129-135` and found again by `client/portstatswindow.cpp:349-358` (`findChild` and `tabifyDockWidget`). **[observed]**

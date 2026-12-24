@@ -72,6 +72,11 @@ const QString kSafetyAllowedTargetsKey("Safety/AllowedTargets");
 const QString kSafetyAllowNonIpKey("Safety/AllowNonIp");
 
 //
+// Audit Section Keys: the log of what drone sends (common/auditlog.h)
+//
+const QString kAuditFolderKey("Audit/Folder");
+
+//
 // Internal Section Keys
 //
 const QString kInternalRxStatsFilterKey("Internal/RxStatsFilter");

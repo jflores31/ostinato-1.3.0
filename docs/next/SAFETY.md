@@ -94,3 +94,59 @@ AllowNonIp=false
 - A client can start again: it limits what was forgotten, not the total. With a lease, only its owner can.
 
 What the limits do **not** cover: what emulated devices send by themselves (answers to ARP, NDP and ping, and the questions for neighbors and gateways).
+
+## The audit log
+
+drone can write down who sent what, from where and to where, and how it ended. It is off until `drone.ini` names a folder:
+
+```ini
+[Audit]
+Folder=D:/ostinato-audit
+```
+
+- The folder is made if it does not exist. A relative one is next to `drone.ini`. Write it with `/`, also on Windows: in this file `\` starts an escape.
+- **With the log on, nothing is sent that is not in it.** If drone cannot write the entry of a start, that port does not start: `Port 1: the audit log cannot be written (<reason>): nothing is sent`. Stopping never depends on the log.
+- drone does not start if the folder cannot be used, if it is empty or not a folder, or with a key of `Audit/` that it does not know.
+- **One folder, one drone.** The second one does not start. The lock of a drone that died is taken over by itself; if drone still says that another one uses the folder and none does (it can happen after a power cut, or in a container that restarts), delete `audit.lock`.
+
+### What is in it
+
+One line of JSON for each entry, in `audit-000001.jsonl`, `audit-000002.jsonl` and so on, 16 MiB each. drone deletes none of them.
+
+| `event` | When | Fields |
+|---|---|---|
+| `opened`, `closed` | drone starts, and ends in an orderly way | `version` |
+| `start` | just before a port sends | `port`, `port_name`, `engine`, `client` (address and port), `owner` of the lease if there is one, `mode`, `streams`, `streams_sha256`, and the destinations |
+| `stop` | that transmit is over | `port`, `result`, `client` if somebody stopped it, `error` if it failed |
+| `refused` | a start that drone did not take | `port`, `client`, `reason` |
+| `lease`, `lease_released`, `lease_expired`, `lease_taken` | port leases | `ports`, `owner`, `client`; `ttl_ms` in `lease` |
+| `auth_failed` | a client with a wrong token, or without the one it needs | `client` |
+| `capture_start`, `capture_read` | a client starts a capture, or downloads one | `port`, `client`; `owner` if another client holds the lease |
+
+- **`result`** of a `stop`: `completed` (it ended by itself), `stopped` (a client), `failed`, `limit` (`Safety/MaxDuration`), `lease_expired`, `lease_taken`, `last_client` (`StopTransmitOnLastDisconnect`) or `drone_exit`. What ends by itself is written up to a second later.
+- **The destinations** of a `start` are those of the frames that go out, read as `Safety/AllowedTargets` reads them: `first_target`, `targets` (how many different ones), `more_targets` (there were more than 10 000), `non_ip` (different frames that are not IP or ARP) and `unreadable` (different frames whose destination drone cannot tell). They are `null` for an external engine (TRex, MoonGen) and for a port that is not Ethernet.
+- **`streams_sha256`** is the same for the same streams on the same port with the same version of drone. It says that two transmits sent the same, not what they sent.
+- **`skipped`**: of the events that a client can repeat without sending (all but `opened`, `closed`, `start` and `stop`), 60 a minute of each are written. The rest are counted in one entry.
+- **`lost`**: how many entries before this one could not be written. **`cut_bytes`**: half a line that drone found at the end when it started, and removed.
+- **What is not in it:** tokens, the id of a lease, the content of a frame or of a capture, each renewal of a lease, the reads, the changes that are not a start, a capture that is stopped, and what emulated devices send by themselves.
+
+A `start` without its `stop`, followed by `opened`, means that drone did not end in an orderly way: it crashed, the power went off, or somebody killed it. On Windows this is always so with the drone that the GUI starts, because the GUI kills it when it closes.
+
+### Checking it
+
+```
+ostinato-cli audit verify D:/ostinato-audit
+ostinato-cli audit verify D:/ostinato-audit --contains <last_hash>
+```
+
+Each line has its number (`seq`) and the SHA-256 of the line before it (`prev`). `audit verify` says whether a line was changed, taken out, repeated or moved, and in which file and line. It connects to no drone and works while drone runs. All the files are needed, from the first one.
+
+**It finds damage and loose edits. Who can write in the folder can make the whole chain again, or cut its end, and a key would not fix that: the same user would have to be able to read it.** What helps is to keep the `last_hash` that `audit verify` prints somewhere else: `--contains` tells later whether that entry is still there.
+
+### Living with it
+
+- **Disk space.** With less than 500 MB free on that disk drone does not start any transmit, so that the log does not fill it; the entries of a stop are still written. A client that starts and stops without end uses space: every transmit has to be in the log.
+- **Do not touch the files while drone runs.** If the last file was moved, deleted or edited, or another program holds it for more than a moment (Excel does, and some backups), nothing is sent until it is as drone left it, or drone starts again. Copy the file and open the copy.
+- **A power cut** can take the last entries with it: drone gives each one to the system at once, but does not force it to the disk. A crash of drone loses none.
+- **Who can read it.** On Linux, only the user of drone (the folder 0700 and the files 0600, if drone makes them). On Windows they take the permissions of the folder they are in: choose one that not everybody can read.
+- It holds addresses, and the names that the owners of leases gave. Whoever runs drone decides how long to keep them.

@@ -17,6 +17,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "clicommands.h"
 
+#include "auditlog.h"
 #include "droneclient.h"
 #include "enginecapabilities.h"
 #include "framecutwarning.h"
@@ -83,6 +84,7 @@ const char kUsage[] =
     "[--allow-agent host[:port]]...\n"
     "               [connection]]\n"
     "  ostinato-cli schedule <file.json> [--speed <Mbps>]\n"
+    "  ostinato-cli audit verify <folder> [--contains <sha256>]\n"
     "  ostinato-cli --help | --version\n"
     "\n"
     "connection: [--token-file file] [--tls --pin <sha256>]\n"
@@ -1587,6 +1589,50 @@ CliExit transmitCommand(const QCommandLineParser &parser, QJsonObject &doc)
     return writeReport(report, exit, doc);
 }
 
+// The log of drone, checked where its files are: no drone is connected to
+CliExit auditCommand(const QCommandLineParser &parser, QJsonObject &doc)
+{
+    const QStringList files = parser.positionalArguments();
+    if (files.at(0) != "verify")
+        return usage(doc, "audit takes verify and a folder");
+    QByteArray wanted;
+    if (parser.isSet("contains")) {
+        static const QRegularExpression hex(
+            QRegularExpression::anchoredPattern("[0-9a-fA-F]{64}"));
+        const QString text = parser.value("contains");
+        if (!hex.match(text).hasMatch())
+            return usage(doc, "--contains is the SHA-256 of a line");
+        wanted = text.toLatin1().toLower();
+    }
+
+    const AuditLog::Check check = AuditLog::verify(files.at(1), wanted);
+    if (!check.ok && check.badFile.isEmpty())
+        return fail(doc, CliExit::Input, "open_failed",
+                    QStringLiteral("%1: %2").arg(files.at(1), check.problem));
+    if (!check.ok) {
+        const CliExit exit = fail(
+            doc, CliExit::Input, "audit_broken",
+            QStringLiteral("%1, line %2: %3").arg(
+                check.badFile, QString::number(check.badLine), check.problem));
+        QJsonObject details = doc["error"].toObject();
+        details["file"] = check.badFile;
+        details["line"] = check.badLine;
+        doc["error"] = details;
+        return exit;
+    }
+    if (check.cutBytes)
+        addWarning(doc, QStringLiteral("the log ends with %1 bytes that are "
+                                       "not a whole line: drone may be "
+                                       "writing them").arg(check.cutBytes));
+    if (!wanted.isEmpty() && !check.contains)
+        return fail(doc, CliExit::Input, "hash_not_found",
+                    "no line of the log has that SHA-256");
+    doc["files"] = check.files;
+    doc["entries"] = check.entries;
+    doc["last_hash"] = QString::fromLatin1(check.lastHash);
+    return CliExit::Ok;
+}
+
 struct Command
 {
     const char *name;
@@ -1609,6 +1655,7 @@ CliExit runCommand(const QStringList &arguments, QJsonObject &doc)
         {"validate", 1, {"online", "allow-agent", "token-file", "tls", "pin"},
          validateCommand},
         {"schedule", 1, {"speed"}, scheduleCommand},
+        {"audit", 2, {"contains"}, auditCommand},
     };
 
     const QString name = arguments.value(1);

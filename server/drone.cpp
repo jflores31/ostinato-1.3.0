@@ -72,7 +72,9 @@ bool Drone::init(const QString &environmentToken)
     QString problem;
     const std::optional<SafetyPolicy> safety =
         SafetyPolicy::fromSettings(*appSettings, &problem);
-    if (!safety) {
+    const std::optional<QString> auditFolder = safety
+        ? auditFolderFromSettings(*appSettings, &problem) : std::nullopt;
+    if (!auditFolder) {
         fprintf(stderr, "%s\n", qPrintable(problem));
         fflush(stderr);
         return false;
@@ -188,6 +190,24 @@ bool Drone::init(const QString &environmentToken)
     }
 
     service->setSafetyPolicy(*safety);
+
+    // Before listening: a log that cannot be written stops the start
+    if (!auditFolder->isEmpty()) {
+        auto audit = std::make_unique<AuditLog>();
+        if (!audit->open(*auditFolder, &problem)
+                || !audit->append("opened", {{"version", QString(version)}},
+                                  &problem)) {
+            // One arg(): the folder may hold a "%1"
+            fprintf(stderr, "%s\n", qPrintable(QString("Audit/Folder %1: %2")
+                .arg(QDir::toNativeSeparators(*auditFolder), problem)));
+            fflush(stderr);
+            return false;
+        }
+        fprintf(stderr, "Audit log in %s\n",
+                qPrintable(QDir::toNativeSeparators(*auditFolder)));
+        fflush(stderr);
+        service->setAuditLog(std::move(audit));
+    }
 
     if (!rpcServer->registerService(service, address, appParams.servicePortNumber()))
     {

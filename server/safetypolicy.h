@@ -47,6 +47,22 @@ struct SafetyPolicy {
                         double seconds) const;
 };
 
+// The folder of Audit/Folder in drone.ini, a relative one being next to that
+// file; empty if the file asks for no log. Nothing, and why in *error, as
+// SafetyPolicy::fromSettings()
+std::optional<QString> auditFolderFromSettings(const QSettings &settings,
+                                               QString *error);
+
+// Where an Ethernet frame goes, as far as its bytes say
+struct FrameTarget {
+    enum Kind { Address, NotIp, Truncated };
+    Kind kind;
+    QHostAddress address;   // of Address
+    QString protocol;       // of NotIp: "EtherType 0x88cc" or "LLC"
+};
+// 'rewritten' as in checkTarget()
+FrameTarget frameTarget(const uchar *frame, int length, int rewritten);
+
 enum class TargetCheck { Allowed, Refused, NotIp, Truncated };
 
 // Whether the Ethernet frame may be sent. 'rewritten' is the first byte that

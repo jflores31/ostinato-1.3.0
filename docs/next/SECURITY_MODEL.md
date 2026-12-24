@@ -53,7 +53,7 @@ IDs and names are those of the Plan Maestro section 27 **[documented]**; "today"
 | Rate limit of requests | -- | no limit of requests. One brake only (OST-303a): drone stops reading the requests of a connection while it holds more than 1 MiB of replies the client has not taken, and the read buffer of each connection is bounded, so a client that does not read its replies is slowed down by TCP instead of growing drone's memory **[observed]** `rpc/rpcconn.cpp` (`serveRequests()`), `rpc/rpcframe.h` (`kMaxUnsentReplyBytes`) | limits per client: Phase 4 |
 | Allowlist of interfaces | no ID in the Plan list | partial: `PortList/Include` and `PortList/Exclude` **[observed]** `server/portmanager.cpp:244-262` (called at :84), `server/portlistfilter.h:36-72`; on Windows a pattern matches the name `\Device\NPF_{...}` or the description (the connection name), elsewhere the name | -- |
 | Watchdog of the traffic | SEC-006 | since OST-505 a client can lease its ports ([SAFETY.md](SAFETY.md)): if it goes silent for the term of the lease, drone stops what they send. Optional, and for clients that cooperate: any client drone accepts can break a lease. The id of a lease is 16 bytes of the random generator of the system, and it is redacted in the logs of drone and of the client, as the token is **[observed]** `server/leasetable.cpp`, `rpc/rpctoken.h` (`rpcRedactedDebugString()`) | done in OST-505 |
-| Audit log | SEC-005 Audit trail | none | Phase 4 |
+| Audit log | SEC-005 Audit trail | since OST-507b `Audit/Folder` in `drone.ini`, off by default ([SAFETY.md](SAFETY.md)): each start, with its client, streams and destinations, and how it ended; refused starts, leases, failed logins and captures. A start that cannot be written is not sent. Each line has the SHA-256 of the one before it: that finds damage and loose edits, not who can write in the folder and makes the chain again. What a client can repeat without sending is limited to 60 entries a minute of each event **[observed]** `common/auditlog.cpp`, `server/myservice.cpp` (`logStart()`, `logStop()`) | done in OST-507b |
 | Parser limits | -- | yes: PCAP import (OST-002, `6be5dab`), signature parser (OST-003, `7d77fde`), RPC and device packet bounds (OST-005b, `4dec910`) | done; more in Phase 2 and S3 |
 | Script sandbox | SEC-004 Script sandbox | QuickJS-NG with time, memory and stack limits (OST-202) | done |
 
@@ -92,6 +92,7 @@ Where the file lives (`server/drone_main.cpp:106-118`): if `drone.ini` exists ne
 | `Internal/RxStatsFilter` | BPF filter of the statistics receiver, compiled at start; it replaces the default filter, which depends on the link type of the interface (`DLT_EN10MB` keeps the filter with `vlan`; `DLT_NULL`, Npcap's loopback adapter, gets it without `vlan`) | `server/pcaprxstats.cpp:76-86`, :102; default at `server/pcapfilters.h:35-74`; key at `server/settings.h:51` |
 | `RpcServer/StopTransmitOnLastDisconnect` | `true` stops the transmission of all ports when the last RPC connection closes; off by default (first piece of SEC-006) | `server/drone.cpp:99-107`, :117-128; `rpc/rpcserver.cpp:85-99`; key at `server/settings.h:38-39` |
 | `Safety/MaxRate`, `MaxPacketRate`, `MaxDuration`, `AllowedTargets`, `AllowNonIp` | limits of what drone sends; without them there are none | [SAFETY.md](SAFETY.md); keys at `server/settings.h` |
+| `Audit/Folder` | the folder of the audit log; without it there is none | [SAFETY.md](SAFETY.md); key at `server/settings.h` |
 | `RateAccuracy` | TX timing mode | `server/portmanager.cpp:231` |
 | `Engines/TRex/Python`, `ClientPath`, `Server`, `Ports` | the ports of a TRex server; without them there are none | [ENGINE_ADAPTERS.md](ENGINE_ADAPTERS.md); keys at `server/settings.h` |
 | `Engines/MoonGen/Path`, `Ports` | the ports that MoonGen drives; without them there are none | the same |
@@ -115,4 +116,4 @@ The folder `jobs/`, next to `drone.ini`, has a record of each engine process tha
 
 ## What this document does not cover
 
-Threat modelling of the target architecture (Plan section 18), signing of releases and the audit log are not part of Phase 1. **[documented]**
+Threat modelling of the target architecture (Plan section 18) and signing of releases are not part of Phase 1; the audit log came in Phase 4 (OST-507b). **[documented]**

@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "fakedrone.h"
 #include "streamrandom.h"
 
+#include "auditlog.h"
 #include "capture/rustcapturereader.h"
 #include "crc32c.h"
 #include "fileformat.pb.h"
@@ -32,6 +33,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <google/protobuf/util/message_differencer.h>
 
 #include <QtEndian>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -2380,6 +2382,106 @@ private slots:
         QVERIFY(first.contains("lease") && first.value("lease").isNull());
     }
 
+    // The log of drone, with no drone
+    void auditVerify_data()
+    {
+        QTest::addColumn<QString>("damage");
+        QTest::addColumn<QStringList>("args");
+        QTest::addColumn<QString>("expected");
+        const QStringList verify{"audit", "verify", "{log}"};
+        const auto contains = [&verify](const QString &hash) {
+            return verify + QStringList{"--contains", hash};
+        };
+
+        QTest::newRow("good") << "" << verify << "0 ok";
+        QTest::newRow("hash that is there")
+            << "" << contains("{hash}") << "0 ok";
+        QTest::newRow("hash that is not")
+            << "" << contains(QString(64, 'a')) << "2 hash_not_found";
+        QTest::newRow("broken") << "break" << verify << "2 audit_broken";
+        QTest::newRow("broken, with a hash")
+            << "break" << contains("{hash}") << "2 audit_broken";
+        QTest::newRow("cut at the end") << "cut" << verify << "0 ok";
+        QTest::newRow("no folder")
+            << "" << QStringList{"audit", "verify", "{log}/none"}
+            << "2 open_failed";
+        QTest::newRow("empty folder")
+            << "" << QStringList{"audit", "verify", "{empty}"}
+            << "2 open_failed";
+
+        QTest::newRow("no verb") << "" << QStringList{"audit"} << "1 usage";
+        QTest::newRow("no folder given")
+            << "" << QStringList{"audit", "verify"} << "1 usage";
+        QTest::newRow("another verb")
+            << "" << QStringList{"audit", "show", "{log}"} << "1 usage";
+        QTest::newRow("two folders")
+            << "" << (verify + QStringList{"{empty}"}) << "1 usage";
+        QTest::newRow("short hash") << "" << contains("abcd") << "1 usage";
+        QTest::newRow("hash that is not hex")
+            << "" << contains(QString(64, 'z')) << "1 usage";
+        QTest::newRow("empty hash") << "" << contains("") << "1 usage";
+        QTest::newRow("it connects to no drone")
+            << "" << (verify + QStringList{"--drone", "127.0.0.1:1"})
+            << "1 usage";
+    }
+
+    void auditVerify()
+    {
+        QFETCH(QString, damage);
+        QFETCH(QStringList, args);
+        QFETCH(QString, expected);
+        QTemporaryDir dir;
+        QTemporaryDir empty;
+        const QString file = dir.filePath("audit-000001.jsonl");
+        {
+            AuditLog log(1024 * 1024, 0);
+            QString error;
+            QVERIFY2(log.open(dir.path(), &error), qPrintable(error));
+            for (int port = 0; port < 3; port++)
+                QVERIFY(log.append("stop", {{"port", port}}));
+        }
+        QByteArrayList list = readFile(file).split('\n');
+        QCOMPARE(list.size(), 4);   // the last one is empty
+        const auto hashOf = [&list](int line) {
+            return QString::fromLatin1(QCryptographicHash::hash(list.at(line),
+                QCryptographicHash::Sha256).toHex());
+        };
+        const QString second = hashOf(1);
+        const QString last = hashOf(2);
+        if (damage == "break") {
+            list[1].replace("\"port\":1", "\"port\":7");
+            QVERIFY(writeFile(file, list.join('\n')));
+        } else if (damage == "cut") {
+            QVERIFY(writeFile(file, list.join('\n') + "{\"seq\""));
+        }
+        for (QString &arg : args) {
+            arg.replace("{log}", dir.path());
+            arg.replace("{empty}", empty.path());
+            arg.replace("{hash}", second.toUpper());
+        }
+
+        const Run run = runCli(args);
+        QVERIFY2(run.summary() == expected, run.dump().constData());
+        const QString command =
+            args.value(0) == "audit" ? "audit" : QString();
+        QCOMPARE(run.doc.value("command").toString(), command);
+        const QJsonObject error = run.doc.value("error").toObject();
+        if (expected == "0 ok") {
+            QCOMPARE(run.doc.value("files"), QJsonValue(1));
+            QCOMPARE(run.doc.value("entries"), QJsonValue(3));
+            QCOMPARE(run.doc.value("last_hash").toString(), last);
+            QCOMPARE(run.doc.contains("warnings"), damage == "cut");
+        } else if (run.code() == "audit_broken") {
+            QCOMPARE(error.value("file").toString(), "audit-000001.jsonl");
+            QCOMPARE(error.value("line"), QJsonValue(3));
+            QVERIFY(error.value("message").toString().contains("prev"));
+        }
+        // nothing is written, the lock neither
+        QVERIFY(QDir(empty.path()).isEmpty());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files),
+                 QStringList{"audit-000001.jsonl"});
+    }
+
     void helpAndVersion()
     {
         for (const QString &option : {QStringLiteral("--help"),
@@ -2388,6 +2490,7 @@ private slots:
             QCOMPARE(run.exitCode, 0);
             QVERIFY(run.out.contains("ostinato-cli"));
         }
+        QVERIFY(runCli({"--help"}).out.contains("ostinato-cli audit verify"));
     }
 };
 

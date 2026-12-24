@@ -136,7 +136,7 @@ ost_add_test(tst_droneparams
         ${PROJECT_SOURCE_DIR}/server/turbo.cpp
         ${PROJECT_SOURCE_DIR}/server/safetypolicy.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/server ${PROJECT_SOURCE_DIR}/common
-    LIBS ostversion ostpcap Qt6::Core Qt6::Network)
+    LIBS ostproto ostversion ostpcap Qt6::Core Qt6::Network)
 target_compile_definitions(tst_droneparams PRIVATE WIN32_LEAN_AND_MEAN)
 
 # The limits of drone.ini: settings, destinations, rates (server/safetypolicy.*)
@@ -144,6 +144,9 @@ ost_add_test(tst_safetypolicy
     SOURCES ${PROJECT_SOURCE_DIR}/server/safetypolicy.cpp linkstubs.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/server ${PROJECT_SOURCE_DIR}/common
     LIBS ostproto ostversion Qt6::Network)
+
+# The log of drone: chain, rotation, limits, lock (common/auditlog.*)
+ost_add_test(tst_auditlog LIBS ostproto)
 
 # 64-bit time differences of drone TX loop (server/timestamp.h)
 ost_add_test(tst_timestamp

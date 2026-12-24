@@ -45,6 +45,7 @@ public:
         int ttlMs = 0;
         QList<int> ports;
         QString code, error;    // code empty: granted
+        QString owner;          // as the table keeps it
     };
     // All the ports or none. The caller checks that they exist, and either
     // confirms the lease or releases it: what the connection had lost stays
@@ -54,7 +55,9 @@ public:
     void confirm(const QByteArray &id);
     // The lease moves to this connection
     Grant renew(const QByteArray &id, int ttlMs, quint64 connection);
-    bool release(const QByteArray &id);
+    struct Broken { QString owner; QList<int> ports; };
+    // released, if the lease was there: what it was
+    bool release(const QByteArray &id, Broken *released = nullptr);
 
     enum class Access { Free, Owner, Leased, Lost };
     Access access(int port, quint64 connection) const;
@@ -64,8 +67,7 @@ public:
     // Forgets what it had lost; its leases go on until they expire
     void connectionClosed(quint64 connection);
 
-    // A broken lease: its ports are to be stopped
-    struct Broken { QString owner; QList<int> ports; };
+    // A broken lease: its ports are to be stopped.
     // Nobody gets their ports until stopped()
     QList<Broken> takeExpired();
     // Same, breaking the whole lease of each one

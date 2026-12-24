@@ -110,7 +110,7 @@ Recorded on 2026-12-06 at the owner's request, before approval. The owner accept
 | 7 | TLS, and a challenge-response so the token never travels. | Without them the token travels in clear (see Negative). | TLS: [ADR-0004](ADR-0004-rpc-v2.md), decision 7 (OST-303b). Challenge-response: rejected while TLS covers it (ADR-0004, decision 9) |
 | 8 | Accept a second token while the first one is replaced. | Lets the token change without cutting every client at once. | Phase 4 |
 | 9 | Leave drone's own RPC port out of captures on the loopback adapter. | drone's loopback captures record the RPC traffic, tokens included. | To evaluate; it changes what a capture contains |
-| 10 | Record failed authentications in the audit log. | SEC-005. | Phase 4 (SEC-005) |
+| 10 | Record failed authentications in the audit log. | SEC-005. | OST-507b (`auth_failed`, with the address of the client and never the token) |
 | 11 | Check the range of `server_port` when opening a session (`client/portswindow.cpp:217`). | The value is cast to `quint16` unchecked. Same code path, but unrelated to the token. | Small task of its own |
 
 ## Tests that the implementation must bring (OST-018 brief)

@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _MY_SERVICE_H
 #define _MY_SERVICE_H
 
+#include "../common/auditlog.h"
 #include "../common/protocol.pb.h"
 #include "../rpc/sharedprotobufmessage.h"
 #include "leasetable.h"
@@ -61,6 +62,10 @@ public:
 
     // The limits of drone.ini, given to every port. Set once, like the tokens
     void setSafetyPolicy(const SafetyPolicy &policy);
+
+    // The log of Audit/Folder. Set once, like the tokens; without it nothing is
+    // logged
+    void setAuditLog(std::unique_ptr<AuditLog> log);
 
     // How long startTransmit() waits for the engines it started (tests)
     void setEngineStartTimeout(int msecs) { engineStartTimeoutMs_ = msecs; }
@@ -245,22 +250,52 @@ private:
     struct Stopping {
         LeaseTable::Broken lease;
         QString how;                // ends the line logged for it
+        const char *result;         // of the stop in the audit log
+        QString client;             // who took it away
         QList<int> left, sending;   // to stop; stopped while transmitting
     };
-    static QList<Stopping> stopping(const QList<LeaseTable::Broken> &broken,
-        const QString &how);
+    QList<Stopping> stopping(const QList<LeaseTable::Broken> &broken,
+        const QString &how, const char *result, const QString &client = {});
     // Stops what is left of these leases, waiting waitMs for each port (-1:
     // for ever); those with no port left are logged and removed
     void stopBroken(QList<Stopping> &leases, int waitMs);
-    // Stops those of these ports for which due() holds, and tells stopped() of
-    // each one and whether it was transmitting; stopped() runs under the write
-    // lock of the port, never held while another port is waited for. due() is
-    // also called without it. A port whose lock is not had in waitMs goes to
-    // *busy, for the caller to try again. Returns those that were transmitting
+    // Stops those of these ports for which due() holds, telling asking() before
+    // a port is asked to stop, and stopped() of each one and whether it was
+    // transmitting; both run under the write lock of the port, never held while
+    // another port is waited for. due() is also called without it. A port whose
+    // lock is not had in waitMs goes to *busy, for the caller to try again.
+    // Returns those that were transmitting
     QList<int> stopPorts(const QList<int> &ports,
         const std::function<bool(int)> &due,
+        const std::function<void(int)> &asking,
         const std::function<void(int, bool)> &stopped,
         int waitMs, QList<int> *busy);
+    // Stops the transmit of every port, side by side; returns how many were
+    // transmitting
+    int stopAll(const char *cause);
+
+    // The audit log: with no log they do nothing.
+    // For what a client can repeat without sending, limited; it stops nothing
+    // and an empty client or owner is left out
+    void logEvent(const char *event, QJsonObject fields,
+        const QString &client, const QString &owner = {});
+    void logRefused(int portId,
+        ::google::protobuf::RpcController *controller, const QString &reason);
+    // A capture started or read, under the lock of the port
+    void logCapture(const char *event, int portId,
+        ::google::protobuf::RpcController *controller);
+
+    // These under the write lock of the port.
+    // false: the start could not be written, and why
+    bool logStart(int portId, ::google::protobuf::RpcController *controller,
+        QString *error);
+    // Before a port is asked to stop: a transmit that is over already is
+    // closed as it ended, else this is why it ends
+    void logStopCause(int portId, const char *result,
+        const QString &client = {});
+    // Writes the stop of the port's start once its transmit is over; error:
+    // why it broke, if the engine does not tell
+    void logStop(int portId, const QString &error = {});
     // The write lock of a port drone may want to stop: with a wait, the port is
     // told first, so that a long call on it gives way
     bool lockToStop(int portId, const std::function<bool(int)> &due,
@@ -302,6 +337,15 @@ private:
 
     QList<QByteArray> rpcTokens_;
     SafetyPolicy safety_;
+    std::unique_ptr<AuditLog> audit_;   // null: no log
+    // The `start` in the log with no `stop` yet, under the write lock of the
+    // port; 'open' is also read without it
+    struct Logged {
+        std::atomic<bool> open{false};
+        const char *result = nullptr;   // why it is being stopped; else null
+        QString client;                 // who asked for that
+    };
+    std::deque<Logged> logged_;
     static constexpr int kEngineStartTimeoutMs = 10000;
     int engineStartTimeoutMs_ = kEngineStartTimeoutMs;
 };
