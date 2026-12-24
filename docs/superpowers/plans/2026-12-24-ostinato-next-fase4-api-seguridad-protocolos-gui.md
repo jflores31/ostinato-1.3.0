@@ -759,9 +759,10 @@ bool ProtocolManager::registerPlugin(const ProtocolPluginDescriptor &, PluginFac
 - **Autoguardado** cada 60 s si algo cambió, con `QSaveFile`, en la carpeta de datos y con otro nombre: **nunca sobre el `.ossn` del usuario**. Uno por ventana, con el candado de `QLockFile`. Se borra al cerrar bien.
 - Al arrancar tras una caída: "Recuperar", "Ver qué contiene" o "Descartar". Descartar mueve el archivo a `discarded/`, dice dónde queda y no lo borra nunca.
 - **Al reconectar**, hoy lo de drone sustituye a lo local. Ahora, si el puerto tenía cambios sin aplicar o drone tiene otra cosa, se enseña la diferencia por stream y se elige lo local, lo de drone, o juntarlo (por GUID; un choque se pregunta). Sin cambios locales, como hoy.
+- **Al abrir una sesión** (F-29), si drone niega los cambios de un puerto (reservado o enviando), lo del archivo no se olvida y un aviso visible dice qué puertos no se cargaron.
 - Los tokens no están en el `.ossn` ni en el autoguardado.
 
-**Tests rojos:** `reconnectKeepsUnappliedChanges`, `userFileNeverTouched`, `crashOffersRecovery`, `discardedIsKept`, `twoInstancesDoNotShare`, `diskFullKeepsTheLastGood`, `mergeConflictAsks`, `cleanReconnectAsksNothing`, `autosaveHasNoToken`.
+**Tests rojos:** `reconnectKeepsUnappliedChanges`, `userFileNeverTouched`, `crashOffersRecovery`, `discardedIsKept`, `twoInstancesDoNotShare`, `diskFullKeepsTheLastGood`, `mergeConflictAsks`, `cleanReconnectAsksNothing`, `autosaveHasNoToken`, `refusedSessionPortIsNotForgotten`.
 
 **Commit:** `feat: session autosave and merge after a reconnection`
 
