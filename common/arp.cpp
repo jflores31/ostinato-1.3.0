@@ -345,7 +345,8 @@ QVariant ArpProtocol::fieldData(int index, FieldAttrib attrib,
                 case OstProto::Arp::kRandomHost:
                     subnet = data.sender_proto_addr() 
                             & data.sender_proto_addr_mask();
-                    host = (QRandomGenerator::global()->generate() & ~data.sender_proto_addr_mask());
+                    host = (quint32(frameRandom(index, streamIndex))
+                            & ~data.sender_proto_addr_mask());
                     protoAddr = subnet | host;
                     break;
                 default:
@@ -453,7 +454,8 @@ QVariant ArpProtocol::fieldData(int index, FieldAttrib attrib,
                 case OstProto::Arp::kRandomHost:
                     subnet = data.target_proto_addr() 
                             & data.target_proto_addr_mask();
-                    host = (QRandomGenerator::global()->generate() & ~data.target_proto_addr_mask());
+                    host = (quint32(frameRandom(index, streamIndex))
+                            & ~data.target_proto_addr_mask());
                     protoAddr = subnet | host;
                     break;
                 default:

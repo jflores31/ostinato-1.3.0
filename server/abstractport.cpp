@@ -230,19 +230,27 @@ bool AbstractPort::setRateAccuracy(Accuracy accuracy)
 
 int AbstractPort::updatePacketList()
 {
+    int error = 0;
     switch(data_.transmit_mode())
     {
     case OstProto::kSequentialTransmit:
-        return updatePacketListSequential();
+        error = updatePacketListSequential();
         break;
     case OstProto::kInterleavedTransmit:
-        return updatePacketListInterleaved();
+        error = updatePacketListInterleaved();
         break;
     default:
         Q_ASSERT(false); // Unreachable!!!
         break;
     }
-    return 0;
+
+    // A list that failed for lack of memory is empty: the port stays dirty, so
+    // that the next start builds it and fails again
+    if (error & (FrameValueAttrib::MemoryLimitError
+                 | FrameValueAttrib::OutOfMemoryError))
+        isSendQueueDirty_ = true;
+
+    return error;
 }
 
 int AbstractPort::packetListAppendFailed()
@@ -521,11 +529,9 @@ int AbstractPort::updatePacketListInterleaved()
 {
     FrameValueAttrib packetListAttrib;
     int numStreams = 0;
-    quint64 minGap = ULLONG_MAX;
-    quint64 duration = quint64(1e3); // 1000ns (1us)
 
     QList<int> streamId;
-    QList<InterleavedStream> sched;
+    QList<InterleavedRate> rates;
     QList<bool> isVariable;
     QList<bool> hasTtag;
     QList<QByteArray> pktBuf;
@@ -551,99 +557,29 @@ int AbstractPort::updatePacketListInterleaved()
     // First sort the streams by ordinalValue
     std::sort(streamList_.begin(), streamList_.end(), StreamBase::StreamLessThan);
 
-    // FIXME: we are calculating n[bp][12], i[bp]g[12] for a duration of 1sec;
-    // this was fine when the actual packet list duration was also 1sec. But
-    // in the current code (post Turbo changes), the latter can be different!
     for (int i = 0; i < streamList_.size(); i++)
     {
         if (!streamList_[i]->isEnabled())
             continue;
 
-        streamId.append(i);
-
-        double numBursts = 0;
-        double numPackets = 0;
-
-        quint64 _burstSize = 0;
-        double ibg = 0;
-        quint64 _ibg1 = 0, _ibg2 = 0;
-        quint64 _nb1 = 0;
-        double ipg = 0;
-        quint64 _ipg1 = 0, _ipg2 = 0;
-        quint64 _np1 = 0;
-
-
+        InterleavedRate rate;
         switch (streamList_[i]->sendUnit())
         {
         case StreamBase::e_su_bursts:
-            numBursts = streamList_[i]->burstRate();
-            _burstSize = streamList_[i]->burstSize();
-            if (streamList_[i]->burstRate() > 0)
-            {
-                ibg = 1e9/double(streamList_[i]->burstRate());
-                _ibg1 = quint64(ceil(ibg));
-                _ibg2 = quint64(floor(ibg));
-                _nb1 = quint64((ibg - double(_ibg2)) * double(numBursts));
-            }
+            rate.bursts = true;
+            rate.rate = streamList_[i]->burstRate();
+            rate.burstSize = streamList_[i]->burstSize();
             break;
         case StreamBase::e_su_packets:
-            numPackets = streamList_[i]->packetRate();
-            _burstSize = 1;
-            if (streamList_[i]->packetRate() > 0)
-            {
-                ipg = 1e9/double(streamList_[i]->packetRate());
-                _ipg1 = llrint(ceil(ipg));
-                _ipg2 = quint64(floor(ipg));
-                _np1 = quint64((ipg - double(_ipg2)) * double(numPackets));
-            }
+            rate.rate = streamList_[i]->packetRate();
             break;
         default:
             qWarning("Unhandled stream control unit %d",
                 streamList_[i]->sendUnit());
             continue;
         }
-        qDebug("numBursts = %g, numPackets = %g\n", numBursts, numPackets);
-
-        qDebug("ibg  = %g", ibg);
-        qDebug("ibg1 = %llu", _ibg1);
-        qDebug("nb1  = %llu", _nb1);
-        qDebug("ibg2 = %llu\n", _ibg2);
-
-        qDebug("ipg  = %g", ipg);
-        qDebug("ipg1 = %llu", _ipg1);
-        qDebug("np1  = %llu", _np1);
-        qDebug("ipg2 = %llu\n", _ipg2);
-
-
-        if (_ibg2 && (_ibg2 < minGap))
-            minGap = _ibg2;
-
-        if (_ibg1 && (_ibg1 > duration))
-            duration = _ibg1;
-
-        if (_ipg2 && (_ipg2 < minGap))
-            minGap = _ipg2;
-
-        if (_np1)
-        {
-            if (_ipg1 && (_ipg1 > duration))
-                duration = _ipg1;
-        }
-        else
-        {
-            if (_ipg2 && (_ipg2 > duration))
-                duration = _ipg2;
-        }
-
-        InterleavedStream st;
-        st.burstSize = _burstSize;
-        st.ipg1 = _ipg1;
-        st.ipg2 = _ipg2;
-        st.np1 = _np1;
-        st.ibg1 = _ibg1;
-        st.ibg2 = _ibg2;
-        st.nb1 = _nb1;
-        sched.append(st);
+        rates.append(rate);
+        streamId.append(i);
 
         if (streamList_[i]->isFrameVariable())
         {
@@ -668,23 +604,13 @@ int AbstractPort::updatePacketListInterleaved()
         numStreams++;
     } // for i
 
-    // handle burst/packet rate = 0
-    // i.e. send all streams "simultaneously" as fast as possible
-    // as a result all streams will be at the same rate e.g. for 2 streams,
-    // it would 50% each; for 3 streams - all at 33.3% and so on
-    // FIXME: Should we calc minGap based on max line rate and avg pkt size?
-    if (minGap == ULLONG_MAX) {
-        minGap = 1;
-        duration = 1;
-    }
+    const InterleavedPlan plan = interleavedPlan(rates);
+    const QList<InterleavedStream> &sched = plan.streams;
+    const quint64 minGap = plan.minGap;
+    const quint64 duration = plan.durationNs;
 
     qDebug("minGap   = %llu", minGap);
     qDebug("duration = %llu", duration);
-
-    if (duration < minGap*100) {
-        duration = minGap*100;
-        qDebug("increase duration to %llu for better accuracy", duration);
-    }
 
     const quint64 durSec = duration/ulong(1e9);
     const quint64 durNsec = duration % ulong(1e9);
@@ -794,10 +720,10 @@ int AbstractPort::updatePacketListInterleaved()
 
         // XXX: TTag repeat interval calculation:
         // CASE 1. pktListDuration < kTtagTimeInterval:
-        //      e.g. if pktListDuration is 1sec and TtagTimerInterval is 5s, we
+        //      e.g. if pktListDuration is 200ms and TtagTimerInterval is 1s, we
         //      skip 5 times total packets before we repeat the markers
         // CASE 2. pktListDuration > kTtagTimeInterval:
-        //      e.g. if pktListDuration is 7sec and TtagTimerInterval is 5s, we
+        //      e.g. if pktListDuration is 1.4s and TtagTimerInterval is 1s, we
         //      skip repeat markers every pktList iteration
         const uint ttagRepeatInterval = ttagMarkers.isEmpty() ? 0 :
                      ttagRepeatPasses(kTtagTimeInterval_*1e9,
@@ -836,6 +762,10 @@ void AbstractPort::stats(PortStats *stats)
     stats->txPps = stats_.txPps;
     stats->txBps = stats_.txBps;
 
+    // Counters of drone in 64 bits: they do not wrap around
+    stats->txAttempts = stats_.txAttempts - epochStats_.txAttempts;
+    stats->txFailures = stats_.txFailures - epochStats_.txFailures;
+
     stats->rxDrops = (stats_.rxDrops >= epochStats_.rxDrops) ?
                         stats_.rxDrops - epochStats_.rxDrops :
                         stats_.rxDrops + (maxStatsValue_ - epochStats_.rxDrops);
@@ -850,7 +780,7 @@ void AbstractPort::stats(PortStats *stats)
                         stats_.rxFrameErrors + (maxStatsValue_ - epochStats_.rxFrameErrors);
 }
 
-StreamTiming::Stats AbstractPort::streamTimingStats(uint guid)
+LatencySummary AbstractPort::streamTimingStats(uint guid)
 {
     return streamTiming_->stats(id(), guid);
 }
@@ -858,6 +788,57 @@ StreamTiming::Stats AbstractPort::streamTimingStats(uint guid)
 void AbstractPort::clearStreamTiming(uint guid)
 {
     streamTiming_->clear(id(), guid);
+}
+
+void AbstractPort::addStreamStats(uint guid, const StreamStatsTuple &sst,
+        double txDuration, OstProto::StreamStatsList *stats)
+{
+    OstProto::StreamStats *s = stats->add_stream_stats();
+    const LatencySummary t = streamTimingStats(guid);
+
+    s->mutable_stream_guid()->set_id(guid);
+    s->mutable_port_id()->set_id(id());
+
+    s->set_tx_duration(txDuration);
+    s->set_latency(quint64(qMax(t.meanNs, 0.0)));
+    s->set_jitter(quint64(t.ipdvMeanAbsNs));
+    if (t.samples) {
+        s->set_latency_samples(t.samples);
+        s->set_latency_min(t.minNs);
+        s->set_latency_max(t.maxNs);
+        s->set_latency_stddev(t.stddevNs);
+        if (t.p50Ns)
+            s->set_latency_p50(*t.p50Ns);
+        if (t.p95Ns)
+            s->set_latency_p95(*t.p95Ns);
+        if (t.p99Ns)
+            s->set_latency_p99(*t.p99Ns);
+        if (t.p999Ns)
+            s->set_latency_p999(*t.p999Ns);
+        if (t.pairs) {
+            s->set_ipdv_min(t.ipdvMinNs);
+            s->set_ipdv_max(t.ipdvMaxNs);
+        }
+        if (t.ipdvP99AbsNs)
+            s->set_ipdv_p99_abs(*t.ipdvP99AbsNs);
+        s->set_timestamp_source("software-pcap");
+    }
+
+    s->set_tx_pkts(sst.tx_pkts);
+    s->set_tx_bytes(sst.tx_bytes);
+    s->set_rx_pkts(sst.rx_pkts);
+    s->set_rx_bytes(sst.rx_bytes);
+
+    if (const std::optional<SeqCounts> seq = rxSequenceCounts(guid)) {
+        s->set_rx_unique(seq->unique);
+        s->set_rx_duplicates(seq->duplicates);
+        s->set_rx_reordered(seq->reordered);
+        s->set_rx_max_reorder_depth(seq->maxReorderDepth);
+        s->set_rx_late(seq->late);
+        s->set_rx_stale(seq->stale);
+        for (quint64 gaps : seq->gaps)
+            s->add_rx_gap_histogram(gaps);
+    }
 }
 
 void AbstractPort::streamStats(uint guid, OstProto::StreamStatsList *stats)
@@ -870,23 +851,8 @@ void AbstractPort::streamStats(uint guid, OstProto::StreamStatsList *stats)
     QReadLocker lock(&streamStatsLock_);
 
     if (streamStats_.contains(guid))
-    {
-        StreamStatsTuple sst = streamStats_.value(guid);
-        OstProto::StreamStats *s = stats->add_stream_stats();
-        StreamTiming::Stats t = streamTimingStats(guid);
-
-        s->mutable_stream_guid()->set_id(guid);
-        s->mutable_port_id()->set_id(id());
-
-        s->set_tx_duration(lastTransmitDuration());
-        s->set_latency(t.latency);
-        s->set_jitter(t.jitter);
-
-        s->set_tx_pkts(sst.tx_pkts);
-        s->set_tx_bytes(sst.tx_bytes);
-        s->set_rx_pkts(sst.rx_pkts);
-        s->set_rx_bytes(sst.rx_bytes);
-    }
+        addStreamStats(guid, streamStats_.value(guid), lastTransmitDuration(),
+                       stats);
 }
 
 void AbstractPort::streamStatsAll(OstProto::StreamStatsList *stats)
@@ -905,35 +871,29 @@ void AbstractPort::streamStatsAll(OstProto::StreamStatsList *stats)
     while (i.hasNext())
     {
         i.next();
-        StreamStatsTuple sst = i.value();
-        OstProto::StreamStats *s = stats->add_stream_stats();
-        StreamTiming::Stats t = streamTimingStats(i.key());
-
-        s->mutable_stream_guid()->set_id(i.key());
-        s->mutable_port_id()->set_id(id());
-
-        s->set_tx_duration(txDur);
-        s->set_latency(t.latency);
-        s->set_jitter(t.jitter);
-
-        s->set_tx_pkts(sst.tx_pkts);
-        s->set_tx_bytes(sst.tx_bytes);
-        s->set_rx_pkts(sst.rx_pkts);
-        s->set_rx_bytes(sst.rx_bytes);
+        addStreamStats(i.key(), i.value(), txDur, stats);
     }
 }
 
+// What the threads have not handed over yet is cleared too: it would show up
+// after the clear
 void AbstractPort::resetStreamStats(uint guid)
 {
+    updateStreamStats();
+
     QWriteLocker lock(&streamStatsLock_);
     streamStats_.remove(guid);
+    clearRxSequences(guid);
     clearStreamTiming(guid);
 }
 
 void AbstractPort::resetStreamStatsAll()
 {
+    updateStreamStats();
+
     QWriteLocker lock(&streamStatsLock_);
     streamStats_.clear();
+    clearRxSequences();
     clearStreamTiming();
 }
 

@@ -21,8 +21,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define _SERVER_ABSTRACT_PORT_H
 
 #include "../common/protocol.pb.h"
+#include "seqtracker.h"
 #include "streamstats.h"
 #include "streamtiming.h"
+#include "txpacket.h"
 
 #include <QList>
 #include <QReadWriteLock>
@@ -58,6 +60,11 @@ public:
         quint64    txBytes;
         quint64    txPps;
         quint64    txBps;
+
+        // Counted by the transmit engine: the packets passed to the send call,
+        // and those of them that it did not send
+        quint64    txAttempts;
+        quint64    txFailures;
     };
 
     enum Accuracy
@@ -110,7 +117,7 @@ public:
             quint64 secDelay, quint64 nsecDelay) = 0;
     virtual bool setPacketListTtagMarkers(QList<uint> markers,
             uint repeatInterval) = 0;
-    int updatePacketList();
+    virtual int updatePacketList();
 
     // Packet list memory limit in bytes (0 = no limit), and whether the last
     // packet list build stopped at it
@@ -125,16 +132,18 @@ public:
     virtual void stopTransmit() = 0;
     virtual bool isTransmitOn() = 0;
     virtual double lastTransmitDuration() = 0;
+    // Rate of the last transmit, window by window
+    virtual TxWindowStats txWindows() { return {}; }
 
     virtual void startCapture() = 0;
     virtual void stopCapture() = 0;
     virtual bool isCaptureOn() = 0;
     virtual QIODevice* captureData() = 0;
 
-    void stats(PortStats *stats);
-    void resetStats() { epochStats_ = stats_; }
+    virtual void stats(PortStats *stats);
+    virtual void resetStats() { epochStats_ = stats_; }
 
-    StreamTiming::Stats streamTimingStats(uint guid);
+    LatencySummary streamTimingStats(uint guid);
     void clearStreamTiming(uint guid = UINT_MAX);
 
     // FIXME: combine single and All calls?
@@ -145,6 +154,12 @@ public:
     virtual void updateStreamStats() {
         // subclasses may implement - if required
     }
+    // The sequence numbers of a GUID received on this port, for those that
+    // count them; guid UINT_MAX clears all
+    virtual std::optional<SeqCounts> rxSequenceCounts(uint /*guid*/) {
+        return std::nullopt;
+    }
+    virtual void clearRxSequences(uint /*guid*/ = UINT_MAX) {}
 
     DeviceManager* deviceManager();
     virtual void startDeviceEmulation() = 0;
@@ -160,6 +175,8 @@ public:
 protected:
 
     void addNote(QString note);
+    // For a port that sends no packet list: nothing is left to apply
+    void setClean() { isSendQueueDirty_ = false; }
 
     int updatePacketListSequential();
     int updatePacketListInterleaved();
@@ -181,12 +198,16 @@ protected:
     QReadWriteLock streamStatsLock_;
     //! \todo Need lock for stats access/update
 
-    const uint kTtagTimeInterval_{5}; // in seconds
+    const uint kTtagTimeInterval_{1}; // in seconds
 
     struct InterfaceInfo *interfaceInfo_;
     DeviceManager *deviceManager_;
 
 private:
+    // One element of the reply of getStreamStats()
+    void addStreamStats(uint guid, const StreamStatsTuple &sst,
+            double txDuration, OstProto::StreamStatsList *stats);
+
     bool    isSendQueueDirty_;
 
     uchar   pktBuf_[kMaxPktSize];

@@ -1,6 +1,8 @@
 IDI_ICON1               ICON    DISCARDABLE     "../client/icons/logo.ico"
 
-VS_VERSION_INFO VERSIONINFO
+// 1 is VS_VERSION_INFO: without <winver.h> the name would be that text, and
+// Windows would not find the resource
+1 VERSIONINFO
 FILEVERSION     1,3,0,0
 PRODUCTVERSION  1,3,0,0
 FILEFLAGSMASK   0x3fL

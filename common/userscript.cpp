@@ -754,8 +754,15 @@ int UserScriptProtocol::protocolFrameSize(int streamIndex) const
     ScriptEntry entry(context);
     int32_t size = 0;
     QString error;
-    const Call outcome = callForNumber(context, "protocolFrameSize",
+    Call outcome = callForNumber(context, "protocolFrameSize",
             QList<int>() << streamIndex, &size, &error);
+    // The place in the frame of what is behind the script comes from here
+    if ((outcome == Call::Done)
+            && ((size < 0) || (quint32(size) > kMaxFrameValueSize))) {
+        error = QString("returned %1, not a size from 0 to %2")
+                    .arg(size).arg(kMaxFrameValueSize);
+        outcome = Call::Failed;
+    }
 
     if ((outcome == Call::Done)
             && (context->stop == UserScriptContext::Stop::None))

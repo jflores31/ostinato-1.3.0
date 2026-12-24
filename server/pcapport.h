@@ -87,6 +87,7 @@ public:
     virtual double lastTransmitDuration() {
         return transmitter_->lastTxDuration();
     }
+    virtual TxWindowStats txWindows() { return transmitter_->txWindows(); }
 
     virtual void startCapture() { capturer_->start(); }
     virtual void stopCapture()  { capturer_->stop(); }
@@ -94,6 +95,12 @@ public:
     virtual QIODevice* captureData() { return capturer_->captureFile(); }
 
     virtual void updateStreamStats();
+    virtual std::optional<SeqCounts> rxSequenceCounts(uint guid) {
+        return rxStatsPoller_->sequenceCounts(guid);
+    }
+    virtual void clearRxSequences(uint guid) {
+        rxStatsPoller_->clearSequences(guid);
+    }
 
     virtual void startDeviceEmulation();
     virtual void stopDeviceEmulation();

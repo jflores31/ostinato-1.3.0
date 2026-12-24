@@ -71,6 +71,11 @@ protected:
     };
     quint32  _cacheFlags;
 
+    // The random value of this protocol for 'what' (a field index) in the
+    // frame 'index'. Without a seed, of the global generator, as in 1.3.0:
+    // 32 bits, or 64 if 'wide'
+    quint64 frameRandom(quint32 what, quint64 index, bool wide = false) const;
+
 public:
     //! Properties of a field, can be OR'd
     enum FieldFlag {
@@ -190,8 +195,9 @@ public:
     static quint64 gcd(quint64 u, quint64 v);
 
 private:
-    void varyProtocolFrameValue(QByteArray &buf, int frameIndex,
+    void varyProtocolFrameValue(QByteArray &buf, int frameIndex, int number,
                                 const OstProto::VariableField &varField) const;
+    quint32 randomOrder() const;
 };
 Q_DECLARE_OPERATORS_FOR_FLAGS(AbstractProtocol::FieldFlags);
 #endif

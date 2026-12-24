@@ -52,6 +52,7 @@ add_library(ostproto STATIC
     protocollist.h
     protocollistiterator.h
     streambase.h
+    streamrandom.h
     mac.h
     vlan.h
     svlan.h
@@ -82,8 +83,13 @@ add_library(ostproto STATIC
     sample.h
     sign.h
     userscript.h
+    enginecapabilities.h
+    ratelayers.h
+    scenario.h
     abstractprotocol.cpp
     crc32c.cpp
+    enginecapabilities.cpp
+    scenario.cpp
     protocolmanager.cpp
     protocollist.cpp
     protocollistiterator.cpp

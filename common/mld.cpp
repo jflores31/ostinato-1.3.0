@@ -187,8 +187,12 @@ QVariant MldProtocol::fieldData(int index, FieldAttrib attrib,
                     ipUtils::AddrMode(data.group_mode()),
                     data.group_count(),
                     streamIndex,
-                    grpHi, 
-                    grpLo);
+                    grpHi,
+                    grpLo,
+                    [&](int word) {
+                        return frameRandom(index | (word ? 0x4000 : 0),
+                                           streamIndex);
+                    });
 
             switch(attrib)
             {

@@ -19,30 +19,23 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "streamtiming.h"
 
-#include "timestamp.h"
-
 #include <QCoreApplication>
 
-StreamTiming::StreamTiming(QObject *parent)
-    : QObject(parent)
+StreamTiming::StreamTiming(Clock clock, QObject *parent)
+    : QObject(parent), clock_(std::move(clock))
 {
     // This class MUST be part of the main thread so that timers can work
     Q_ASSERT(this->thread() == QCoreApplication::instance()->thread());
 
     timer_ = new QTimer(this);
-    connect(timer_, &QTimer::timeout, this, &StreamTiming::processRecords);
+    connect(timer_, &QTimer::timeout, this, &StreamTiming::expire);
     timer_->setInterval(3000);
-
-    gcTimer_ = new QTimer(this);
-    connect(gcTimer_, &QTimer::timeout, this, &StreamTiming::deleteStaleRecords);
-    gcTimer_->setInterval(30000);
 }
 
 void StreamTiming::start(uint portId)
 {
     if (activePortSet_.isEmpty()) { // First port?
         timer_->start();
-        gcTimer_->start();
         qDebug("Stream Latency tracking started");
     }
     activePortSet_.insert(portId);
@@ -54,153 +47,167 @@ void StreamTiming::stop(uint portId)
     activePortSet_.remove(portId);
     qDebug("Stream Latency tracking stopped for port %u", portId);
     if (activePortSet_.isEmpty()) { // Last port?
-        processRecords();
-        deleteStaleRecords();
+        expire();
         timer_->stop();
-        gcTimer_->stop();
         qDebug("Stream Latency tracking stopped");
     }
 }
 
-StreamTiming::Stats StreamTiming::stats(uint portId, uint guid)
+// The second record of the two pairs them, whichever it is
+bool StreamTiming::recordTxTime(uint portId, uint guid, uint ttagId,
+        const struct timespec &timestamp)
 {
-    Stats stats = {0, 0};
+    timingDebug("[%u TX] %lld:%ld ttag %u guid %u", portId,
+            qint64(timestamp.tv_sec), long(timestamp.tv_nsec), ttagId, guid);
+    Q_UNUSED(portId);
 
+    const quint64 key = makeKey(guid, ttagId);
+    QMutexLocker locker(&lock_);
+    const qint64 now = clock_();
+
+    const auto arrival = rxHash_.constFind(key);
+    if (arrival != rxHash_.constEnd()) {
+        const Arrival rx = *arrival;
+        rxHash_.erase(arrival);
+        if (now - rx.savedMs <= kRxLifeMs) {
+            addSample(rx.portId, key, rx.timeNs - nanoseconds(timestamp));
+            return true;
+        }
+    }
+
+    if (txHash_.size() >= kMaxPendingTx && !txHash_.contains(key)) {
+        warnLimit("sent packets waiting");
+        return false;
+    }
+    txHash_.insert(key, {nanoseconds(timestamp), now});
+    return true;
+}
+
+bool StreamTiming::recordRxTime(uint portId, uint guid, uint ttagId,
+        const struct timespec &timestamp)
+{
+    timingDebug("[%u RX] %lld:%ld ttag %u guid %u", portId,
+            qint64(timestamp.tv_sec), long(timestamp.tv_nsec), ttagId, guid);
+
+    const quint64 key = makeKey(guid, ttagId);
+    QMutexLocker locker(&lock_);
+    const qint64 now = clock_();
+
+    const auto sent = txHash_.constFind(key);
+    if (sent != txHash_.constEnd()) {
+        const Record tx = *sent;
+        txHash_.erase(sent);
+        if (now - tx.savedMs <= kTxLifeMs) {
+            addSample(portId, key, nanoseconds(timestamp) - tx.timeNs);
+            return true;
+        }
+    }
+
+    // Of a repeated packet the first copy counts
+    const auto arrival = rxHash_.constFind(key);
+    if (arrival != rxHash_.constEnd()) {
+        if (now - arrival->savedMs <= kRxLifeMs)
+            return false;
+    } else if (rxHash_.size() >= kMaxPendingRx) {
+        warnLimit("received packets waiting");
+        return false;
+    }
+    rxHash_.insert(key, {{nanoseconds(timestamp), now}, portId});
+    return true;
+}
+
+void StreamTiming::addSample(uint rxPort, quint64 key, qint64 delayNs)
+{
+    const quint32 stream = quint32(key & 0x00FFFFFF) << 8 | txPortOfKey(key);
+    QMap<quint32, LatencyStats> &streams = timing_[rxPort];
+    auto it = streams.find(stream);
+    if (it == streams.end()) {
+        if (streams.size() >= kMaxTimedStreams) {
+            warnLimit("streams timed on a port");
+            return;
+        }
+        it = streams.insert(stream, LatencyStats());
+    }
+    it->add(delayNs);
+
+    timingDebug("[%u/%u/%u] delay %lld ns", rxPort, stream >> 8,
+            txPortOfKey(key), delayNs);
+}
+
+void StreamTiming::warnLimit(const char *what)
+{
+    if (!limitWarned_)
+        qWarning("Stream latency: too many %s, the rest is not measured", what);
+    limitWarned_ = true;
+}
+
+LatencySummary StreamTiming::stats(uint portId, uint guid)
+{
     Q_ASSERT(guid <= SignProtocol::kMaxGuid);
 
-    // Process anything pending first
-    processRecords();
-
-    QMutexLocker locker(&timingLock_);
-
-    if (!timing_.contains(portId))
-        return stats;
-
-    Timing t = timing_.value(portId)->value(guid);
-    if (t.countDelays == 0)
-        return stats;
-
-    stats.latency = timespecToNsecs(t.sumDelays)/t.countDelays;
-    if (t.countDelays > 1)
-        stats.jitter = t.sumJitter/(t.countDelays-1);
-
-    return stats;
+    LatencyStats sum;
+    QMutexLocker locker(&lock_);
+    const auto port = timing_.constFind(portId);
+    if (port != timing_.constEnd()) {
+        for (auto it = port->lowerBound(guid << 8);
+                it != port->constEnd() && it.key() >> 8 == guid; ++it)
+            sum.add(it.value());
+    }
+    return sum.summary();
 }
 
 void StreamTiming::clear(uint portId, uint guid)
 {
-    // XXX: We need to clear only the final timing hash; rx/tx hashes
-    // are cleared by StreamTiming itself as part of processRecords and
-    // deleteStaleRecords respectively
-    QMutexLocker locker(&timingLock_);
+    const bool all = guid >= SignProtocol::kInvalidGuid;
+    QMutexLocker locker(&lock_);
 
-    if (!timing_.contains(portId))
-        return;
+    rxHash_.removeIf([&](QHash<quint64, Arrival>::iterator i) {
+        return i->portId == portId
+            && (all || uint(i.key() & 0x00FFFFFF) == guid);
+    });
 
-    PortTiming *portTiming = timing_.value(portId);
-    if (!portTiming)
-        return;
-
-    if (guid >= SignProtocol::kInvalidGuid)
-        portTiming->clear();      // remove ALL guids
-    else
-        portTiming->remove(guid);
+    if (all)
+        timing_.remove(portId);
+    else if (timing_.contains(portId))
+        timing_[portId].removeIf(
+            [&](QMap<quint32, LatencyStats>::iterator i) {
+                return i.key() >> 8 == guid;
+            });
 }
 
-int StreamTiming::processRecords()
+void StreamTiming::newJob(uint txPort)
 {
-    // TODO: yield after a certain count of records or time when called in
-    // timer context; when called from delay(), process ALL
+    const uint port = txPort & 0xFF; // as in the signature
+    QMutexLocker locker(&lock_);
 
-    int count = 0;
-    QMutexLocker txLocker(&txHashLock_);
-    QMutexLocker rxLocker(&rxHashLock_);
-    QMutexLocker timingLocker(&timingLock_);
-
-    auto i = rxHash_.begin();
-    while (i != rxHash_.end()) {
-        if (txHash_.contains(i.key())) {
-            struct timespec txTime = txHash_.take(i.key()).timeStamp;
-            struct timespec rxTime = i.value().timeStamp;
-            struct timespec diff;
-            timespecsub(&rxTime, &txTime, &diff);
-
-            uint guid = guidFromKey(i.key());
-            uint portId = i.value().portId;
-
-            if (!timing_.contains(portId))
-                timing_.insert(portId, new PortTiming);
-            PortTiming *portTiming = timing_.value(portId);
-            Timing &guidTiming = (*portTiming)[guid];
-            timespecadd(&guidTiming.sumDelays, &diff, &guidTiming.sumDelays);
-            if (guidTiming.countDelays)
-                guidTiming.sumJitter += abs(
-                        diff.tv_sec*long(1e9) + diff.tv_nsec
-                        - guidTiming.lastDelay.tv_sec*long(1e9)
-                        - guidTiming.lastDelay.tv_nsec);
-            guidTiming.lastDelay = diff;
-            guidTiming.countDelays++;
-
-            count++;
-
-            timingDebug("[%u/%u/%u] diff %ld.%09ld (%ld.%09ld - %ld.%09ld)",
-                i.value().portId, guid, ttagIdFromKey(i.key()),
-                diff.tv_sec, diff.tv_nsec,
-                rxTime.tv_sec, rxTime.tv_nsec,
-                txTime.tv_sec, txTime.tv_nsec);
-            timingDebug("[%u/%u](%d) total %ld.%09ld count %u jittersum %09llu",
-                i.value().portId, guid, count,
-                guidTiming.sumDelays.tv_sec, guidTiming.sumDelays.tv_nsec,
-                guidTiming.countDelays, guidTiming.sumJitter);
-        }
-        i = rxHash_.erase(i);
-    }
-
-    Q_ASSERT(rxHash_.isEmpty());
-
-    return count;
+    txHash_.removeIf([&](QHash<quint64, Record>::iterator i) {
+        return txPortOfKey(i.key()) == port;
+    });
+    rxHash_.removeIf([&](QHash<quint64, Arrival>::iterator i) {
+        return txPortOfKey(i.key()) == port;
+    });
+    for (QMap<quint32, LatencyStats> &streams : timing_)
+        streams.removeIf([&](QMap<quint32, LatencyStats>::iterator i) {
+            return (i.key() & 0xFF) == port;
+        });
 }
 
-int StreamTiming::deleteStaleRecords()
+void StreamTiming::expire()
 {
-    // TODO: yield after a certain count of records or time unless we are
-    // idle when we process all; how do we determine we are "idle"?
+    QMutexLocker locker(&lock_);
+    const qint64 now = clock_();
 
-    // XXX: We assume the Tx packet timestamps are based on CLOCK_REALTIME
-    // (or a similar and comparable source). Since garbage collection timer
-    // is not a short interval, it need not be the exact same source as long
-    // as the values are comparable
-    int count = 0;
-    struct timespec now;
-#ifdef Q_OS_WIN32
-    timespec_get(&now, TIME_UTC);
-#else
-    clock_gettime(CLOCK_REALTIME, &now);
-#endif
+    const qsizetype lost = txHash_.removeIf(
+        [&](QHash<quint64, Record>::iterator i) {
+            return now - i->savedMs > kTxLifeMs;
+        });
+    rxHash_.removeIf([&](QHash<quint64, Arrival>::iterator i) {
+        return now - i->savedMs > kRxLifeMs;
+    });
 
-    // XXX: processRecords() iterates and deletes all rx records irrespective
-    // of whether it found a matching tx record. So for garbage collection we
-    // only need to look at (and delete) tx records
-    QMutexLocker locker(&txHashLock_);
-
-    auto i = txHash_.begin();
-    while (i != txHash_.end()) {
-        struct timespec txTime = i.value().timeStamp;
-        struct timespec diff;
-        timespecsub(&now, &txTime, &diff);
-        timingDebug("gc diff %ld", diff.tv_sec);
-        if (diff.tv_sec > 30) {
-            i = txHash_.erase(i);
-            count++;
-        } else {
-            i++;
-        }
-
-    }
-
-    if (count)
-        qDebug("Latency garbage collected %d stale tx timing records", count);
-    return count;
+    if (lost)
+        qDebug("Latency garbage collected %lld stale tx timing records",
+                qlonglong(lost));
 }
 
 StreamTiming* StreamTiming::instance()
@@ -211,7 +218,7 @@ StreamTiming* StreamTiming::instance()
     // to call this - hence this singleton is created when the first port
     // is created
     if (!instance)
-        instance = new StreamTiming(QCoreApplication::instance());
+        instance = new StreamTiming(monotonicMs, QCoreApplication::instance());
 
     return instance;
 }

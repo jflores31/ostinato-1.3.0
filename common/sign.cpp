@@ -84,6 +84,11 @@ AbstractProtocol::FieldFlags SignProtocol::fieldFlags(int index) const
         case sign_tlv_end:
             break;
 
+        case sign_tlv_sequence:
+            if (!data.sequence_numbers())
+                flags &= ~FrameField;
+            break;
+
         default:
             qFatal("%s: unimplemented case %d in switch", Q_FUNC_INFO,
                 index);
@@ -192,6 +197,28 @@ QVariant SignProtocol::fieldData(int index, FieldAttrib attrib,
             }
             break;
         }
+        case sign_tlv_sequence:
+        {
+            switch(attrib)
+            {
+                case FieldName:
+                    return QString("Sequence");
+                case FieldValue:
+                    return 0;
+                case FieldTextValue:
+                    return QString("%1").arg(0);
+                case FieldFrameValue:
+                {
+                    // An empty slot: drone fills it in when it sends
+                    QByteArray fv(5, '\0');
+                    fv[4] = char(kTypeLenSequencePlaceholder);
+                    return fv;
+                }
+                default:
+                    break;
+            }
+            break;
+        }
         case sign_tlv_end:
         {
             switch(attrib)
@@ -290,6 +317,38 @@ bool SignProtocol::packetGuid(const uchar *pkt, int pktLen, uint *guid)
     return false; // no End marker inside the packet
 }
 
+// Returns true and sets the outputs if the signature trailer has a GUID TLV
+// and a sequence TLV (not the placeholder); touches nothing otherwise. Never
+// reads outside [pkt, pkt + pktLen).
+bool SignProtocol::packetSequence(const uchar *pkt, int pktLen, uint *guid,
+                                  quint32 *seq, quint8 *job, quint8 *txPort)
+{
+    uint foundGuid;
+    if (!packetGuid(pkt, pktLen, &foundGuid))
+        return false;
+
+    // The walk of packetGuid(), which has checked the TLVs up to the End
+    const uchar *sequence = nullptr;
+    quint8 port = 0;
+    for (int i = pktLen - int(sizeof(kSignMagic)) - 1; pkt[i] != kTypeLenEnd;
+            i -= 1 + (pkt[i] >> 5)) {
+        if (pkt[i] == kTypeLenSequence && !sequence)
+            sequence = pkt + i - 4;
+        else if (pkt[i] == kTypeLenTxPort)
+            port = pkt[i - 1];
+    }
+    if (!sequence)
+        return false;
+
+    const quint32 value = qFromBigEndian<quint32>(sequence);
+    *guid = foundGuid;
+    *job = quint8(value >> 24);
+    *seq = value & 0xFFFFFF;
+    if (txPort)
+        *txPort = port;
+    return true;
+}
+
 // Returns true if the packet ends with a valid signature trailer that has a
 // T-Tag TLV. Always sets *guid (kInvalidGuid if there is no valid trailer or
 // no GUID) and *ttagId (0 if there is no T-Tag). Never reads outside
@@ -329,9 +388,7 @@ bool SignProtocol::packetTtagId(const uchar *pkt, int pktLen, uint *ttagId, uint
             foundGuid = (uint(pkt[i - 3]) << 16) | (uint(pkt[i - 2]) << 8)
                         | uint(pkt[i - 1]);
         } else if (t == kTypeLenTxPort) {
-#ifdef Q_OS_WIN32
             foundTtag |= uint(pkt[i - 1]) << 8;
-#endif
         }
         i -= 1 + len; // move to next TLV
     }

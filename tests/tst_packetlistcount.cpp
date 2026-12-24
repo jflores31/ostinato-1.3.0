@@ -57,6 +57,8 @@ private slots:
     void interleavedZeroMinGap();
     void interleavedDueAcrossSecond();
     void interleavedRatesOverTenSeconds();
+    void interleavedPlanAsToday_data();
+    void interleavedPlanAsToday();
 };
 
 namespace {
@@ -477,6 +479,76 @@ void TestPacketListCount::interleavedRatesOverTenSeconds()
     QCOMPARE(slow.last().nsec, quint64(700'000'000));
     QCOMPARE(slow.at(3).burstSec, quint64(0));
     QCOMPARE(slow.at(3).burstNsec, quint64(999'999'999));
+}
+
+// What updatePacketListInterleaved() computed for these rates
+void TestPacketListCount::interleavedPlanAsToday_data()
+{
+    QTest::addColumn<QList<InterleavedRate>>("rates");
+    QTest::addColumn<quint64>("minGap");
+    QTest::addColumn<quint64>("durationNs");
+    // burstSize, ipg1, ipg2, np1, ibg1, ibg2, nb1
+    QTest::addColumn<QList<InterleavedStream>>("streams");
+
+    const InterleavedStream idle;
+    const quint64 huge = Q_UINT64_C(1000000000000000000);
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+
+    QTest::newRow("1000, 7 and 5 pps")
+        << QList<InterleavedRate>{{false, 1000}, {false, 7}, {false, 5}}
+        << quint64(1000000) << quint64(200000000)
+        << QList<InterleavedStream>{
+               {1, 1000000, 1000000, 0, 0, 0, 0},
+               {1, 142857143, 142857142, 6, 0, 0, 0},
+               {1, 200000000, 200000000, 0, 0, 0, 0}};
+    QTest::newRow("300 pps")
+        << QList<InterleavedRate>{{false, 300}}
+        << quint64(3333333) << quint64(333333300)
+        << QList<InterleavedStream>{{1, 3333334, 3333333, 100, 0, 0, 0}};
+    QTest::newRow("bursts and packets")
+        << QList<InterleavedRate>{{true, 10, 5}, {false, 100}}
+        << quint64(10000000) << quint64(1000000000)
+        << QList<InterleavedStream>{
+               {5, 0, 0, 0, 100000000, 100000000, 0},
+               {1, 10000000, 10000000, 0, 0, 0, 0}};
+    QTest::newRow("top speed")
+        << QList<InterleavedRate>{{false, 0}, {false, 0}}
+        << quint64(1) << quint64(100)
+        << QList<InterleavedStream>{idle, idle};
+    QTest::newRow("not a rate")
+        << QList<InterleavedRate>{{false, inf}, {false, nan}, {false, -1}}
+        << quint64(1) << quint64(100)
+        << QList<InterleavedStream>{idle, idle, idle};
+    // 100 steps of 10^18 ns do not fit in 64 bits
+    QTest::newRow("gap over 10^18 ns")
+        << QList<InterleavedRate>{{false, 1e-12}}
+        << huge << huge
+        << QList<InterleavedStream>{{1, huge, huge, 0, 0, 0, 0}};
+}
+
+void TestPacketListCount::interleavedPlanAsToday()
+{
+    QFETCH(QList<InterleavedRate>, rates);
+    QFETCH(quint64, minGap);
+    QFETCH(quint64, durationNs);
+    QFETCH(QList<InterleavedStream>, streams);
+
+    const InterleavedPlan plan = interleavedPlan(rates);
+    QCOMPARE(plan.minGap, minGap);
+    QCOMPARE(plan.durationNs, durationNs);
+    QCOMPARE(plan.streams.size(), streams.size());
+    for (qsizetype i = 0; i < streams.size(); i++) {
+        const InterleavedStream &got = plan.streams.at(i);
+        const InterleavedStream &want = streams.at(i);
+        QCOMPARE(got.burstSize, want.burstSize);
+        QCOMPARE(got.ipg1, want.ipg1);
+        QCOMPARE(got.ipg2, want.ipg2);
+        QCOMPARE(got.np1, want.np1);
+        QCOMPARE(got.ibg1, want.ibg1);
+        QCOMPARE(got.ibg2, want.ibg2);
+        QCOMPARE(got.nb1, want.nb1);
+    }
 }
 
 QTEST_APPLESS_MAIN(TestPacketListCount)

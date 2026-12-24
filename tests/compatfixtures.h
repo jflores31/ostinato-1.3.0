@@ -66,6 +66,61 @@ inline std::vector<const google::protobuf::Message *> compatLinkedMessages()
             &OstEmul::VlanEmulation::default_instance()};
 }
 
+// The fields added after the fixtures of 1.3.0 were written (all optional): the
+// fixtures of tests/compat do not have them, so fillMessage() leaves them out.
+// Full names. Add a field here when a .proto grows one that a fixture's message
+// holds (see tests/compat/README.md).
+inline std::vector<std::string> compatFieldsAfterFixtures()
+{
+    return {"OstProto.VersionInfo.rpc_features",
+            "OstProto.VersionCompatibility.rpc_features",
+            "OstProto.PortStats.tx_attempts",
+            "OstProto.PortStats.tx_failures",
+            "OstProto.PortStats.tx_duration",
+            "OstProto.PortStats.tx_windows",
+            "OstProto.PortStats.tx_window_pps_min",
+            "OstProto.PortStats.tx_window_pps_max",
+            "OstProto.PortStats.tx_error",
+            "OstProto.StreamCore.random_seed",
+            "OstProto.StreamCore.random_algorithm",
+            "OstProto.VariableField.repeat",
+            "OstProto.Sign.sequence_numbers",
+            "OstProto.StreamStats.rx_unique",
+            "OstProto.StreamStats.rx_duplicates",
+            "OstProto.StreamStats.rx_reordered",
+            "OstProto.StreamStats.rx_max_reorder_depth",
+            "OstProto.StreamStats.rx_late",
+            "OstProto.StreamStats.rx_stale",
+            "OstProto.StreamStats.latency_samples",
+            "OstProto.StreamStats.latency_min",
+            "OstProto.StreamStats.latency_max",
+            "OstProto.StreamStats.latency_p50",
+            "OstProto.StreamStats.latency_p95",
+            "OstProto.StreamStats.latency_p99",
+            "OstProto.StreamStats.latency_p999",
+            "OstProto.StreamStats.latency_stddev",
+            "OstProto.StreamStats.ipdv_min",
+            "OstProto.StreamStats.ipdv_max",
+            "OstProto.StreamStats.ipdv_p99_abs",
+            "OstProto.StreamStats.timestamp_source",
+            "OstProto.PortCapabilitiesList.agent_json"};
+}
+
+// The same for repeated fields, which are never required
+inline std::vector<std::string> compatRepeatedFieldsAfterFixtures()
+{
+    return {"OstProto.StreamCore.length_list",
+            "OstProto.VariableField.list_values",
+            "OstProto.StreamStats.rx_gap_histogram"};
+}
+
+// Enum values added after tests/compat was written: fillMessage() uses the
+// last value before them
+inline std::vector<std::string> compatEnumValuesAfterFixtures()
+{
+    return {"OstProto.StreamCore.e_fl_list", "OstProto.VariableField.kList"};
+}
+
 namespace compatdetail {
 
 using google::protobuf::FieldDescriptor;
@@ -107,7 +162,12 @@ inline void putValue(Message *msg, const FieldDescriptor *f, int depth,
         break;
     case FieldDescriptor::CPPTYPE_ENUM: {
         const auto *e = f->enum_type();
-        const auto *last = e->value(e->value_count() - 1);
+        const std::vector<std::string> after = compatEnumValuesAfterFixtures();
+        int i = e->value_count() - 1;
+        while (std::find(after.begin(), after.end(),
+                         std::string(e->value(i)->full_name())) != after.end())
+            i--;
+        const auto *last = e->value(i);
         add ? r->AddEnum(msg, f, last) : r->SetEnum(msg, f, last);
         break;
     }
@@ -153,8 +213,14 @@ inline void fill(Message *msg, int depth, int maxDepth, bool requiredOnly)
         fields.insert(fields.end(), exts.begin(), exts.end());
     }
 
+    std::vector<std::string> after = compatFieldsAfterFixtures();
+    for (const std::string &name : compatRepeatedFieldsAfterFixtures())
+        after.push_back(name);
     for (const FieldDescriptor *f : fields) {
         if (requiredOnly && !f->is_required())
+            continue;
+        if (std::find(after.begin(), after.end(), std::string(f->full_name()))
+                != after.end())
             continue;
         for (int i = 0; i < (f->is_repeated() ? 2 : 1); i++)
             putValue(msg, f, depth, maxDepth, requiredOnly, f->is_repeated());
@@ -169,21 +235,11 @@ inline void fill(Message *msg, int depth, int maxDepth, bool requiredOnly)
 // true, enums the last value, strings "s<number>", bytes the 3 bytes
 // {number, depth, 0xff}, floats and doubles number + 0.5, repeated fields 2
 // elements, messages recursively up to maxDepth (deeper: left unset unless
-// required, then filled with its required fields only).
+// required, then filled with its required fields only). The fields of
+// compatFieldsAfterFixtures() are left unset, at any depth.
 inline void fillMessage(google::protobuf::Message *msg, int maxDepth = 4)
 {
     compatdetail::fill(msg, 0, maxDepth, false);
-}
-
-// The fields added after the fixtures of 1.3.0 were written (all optional): the
-// fixtures of tests/compat do not have them, so the test that rebuilds the
-// message of a fixture takes them out after fillMessage(). Full names. Add a
-// field here when a .proto grows one that a fixture's message holds (see
-// tests/compat/README.md).
-inline std::vector<std::string> compatFieldsAfterFixtures()
-{
-    return {"OstProto.VersionInfo.rpc_features",
-            "OstProto.VersionCompatibility.rpc_features"};
 }
 
 // A stream with the protocol of the given id, whose extension is filled

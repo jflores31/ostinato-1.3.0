@@ -2,13 +2,16 @@
 # On Windows, Qt's bin dir is prepended to PATH so the tests find the Qt DLLs.
 
 function(ost_add_test name)
-    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES" ${ARGN})
+    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES;ARGS;LABELS" ${ARGN})
     add_executable(${name} ${name}.cpp ${ARG_SOURCES})
     target_include_directories(${name} PRIVATE ${ARG_INCLUDES})
     target_link_libraries(${name} PRIVATE Qt6::Test ${ARG_LIBS})
-    add_test(NAME ${name} COMMAND ${name})
+    add_test(NAME ${name} COMMAND ${name} ${ARG_ARGS})
     set_tests_properties(${name} PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${QT6_INSTALL_PREFIX}/bin")
+    if(ARG_LABELS)
+        set_tests_properties(${name} PROPERTIES LABELS "${ARG_LABELS}")
+    endif()
 endfunction()
 
 ost_add_test(tst_params
@@ -140,6 +143,18 @@ ost_add_test(tst_timestamp
     LIBS ostproto ostversion)
 target_compile_definitions(tst_timestamp PRIVATE WIN32_LEAN_AND_MEAN)
 
+# Histogram of latency and IPDV (server/latencystats.h)
+ost_add_test(tst_latencystats
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+
+# Pairing of the marked packets of drone (server/streamtiming.cpp)
+ost_add_test(tst_streamtiming
+    SOURCES linkstubs.cpp ${PROJECT_SOURCE_DIR}/server/streamtiming.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostproto ostversion)
+target_compile_definitions(tst_streamtiming PRIVATE WIN32_LEAN_AND_MEAN)
+
 # Failed sends are not counted as sent, T-Tag restored (server/txpacket.h)
 ost_add_test(tst_txpacket
     SOURCES linkstubs.cpp
@@ -155,6 +170,37 @@ ost_add_test(tst_portstatsdomain
 ost_add_test(tst_netinput
     INCLUDES ${PROJECT_SOURCE_DIR}/server ${PROJECT_SOURCE_DIR}/common
              ${PROJECT_SOURCE_DIR}/rpc)
+
+# Streams with a seed, a weighted length list and modifiers with a list or a
+# repetition (common/streamrandom.h, streambase.cpp, abstractprotocol.cpp)
+ost_add_test(tst_generation
+    SOURCES linkstubs.cpp
+    LIBS ostproto ostversion)
+
+# Capability manifest of an engine, validation of streams against it and life
+# cycle of a job (common/enginecapabilities.*, server/trafficbackend.h)
+ost_add_test(tst_enginecapabilities
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostproto ostversion)
+
+# Versioned scenario documents (common/scenario.*)
+ost_add_test(tst_scenario
+    SOURCES linkstubs.cpp
+    LIBS ostproto ostversion)
+target_compile_definitions(tst_scenario PRIVATE
+    OST_SCENARIO_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/scenarios")
+
+# Sequence numbers of a RX port: window, counters, cap (server/seqtracker.h)
+ost_add_test(tst_seqtracker
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+
+# Per stream statistics table of the GUI (client/streamstatsmodel.*)
+ost_add_test(tst_streamstatsmodel
+    SOURCES ${PROJECT_SOURCE_DIR}/client/streamstatsmodel.h
+            ${PROJECT_SOURCE_DIR}/client/streamstatsmodel.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/client
+    LIBS ostproto ostversion Qt6::Widgets)
 
 # RPC client channel: call timeout, message limit, bounded queue (rpc/pbrpcchannel.cpp)
 ost_add_test(tst_pbrpcchannel
@@ -192,6 +238,11 @@ ost_add_test(tst_tokenprompt
 
 # Packet counts of a stream sent in bursts in 64 bits, T-Tag marker positions (server/packetlistcount.h)
 ost_add_test(tst_packetlistcount
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+
+# What the interleaved schedule gives each stream (server/schedulereport.h)
+ost_add_test(tst_schedulereport
     INCLUDES ${PROJECT_SOURCE_DIR}/server
     LIBS Qt6::Core)
 
@@ -372,6 +423,21 @@ ost_add_test(tst_compatfixtures
     LIBS ostprotogui ostproto ostversion Qt6::Core)
 target_compile_definitions(tst_compatfixtures PRIVATE OST_COMPAT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/compat")
 
+# ostinato-cli (cli/) run as a process against FakeDrone, a drone inside the
+# test (tests/fakedrone.h)
+ost_add_test(tst_cli
+    SOURCES fakedrone.h linkstubs.cpp
+    # pcapfileformat.h includes the uic header generated for libostprotogui
+    INCLUDES ${PROJECT_SOURCE_DIR}/common ${PROJECT_SOURCE_DIR}/rpc
+             ${PROJECT_SOURCE_DIR}/server
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets Qt6::Network)
+target_compile_definitions(tst_cli PRIVATE
+    OST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus"
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls"
+    OSTINATO_CLI="$<TARGET_FILE:ostinato-cli>")
+add_dependencies(tst_cli ostinato-cli)
+
 # Not a test: a tshark that sleeps or fails, for tst_pdmlimport (FAKE_TSHARK_MODE)
 add_executable(faketshark faketshark.cpp)
 
@@ -397,3 +463,170 @@ target_link_libraries(captureimporttool PRIVATE ostprotogui ostproto ostversion 
 if(WIN32)
     target_link_libraries(captureimporttool PRIVATE psapi)
 endif()
+
+# Not a test: an external engine process for tst_externaljob (its argument says what it does)
+add_executable(fakeengine fakeengine.cpp)
+
+# Not a test: stands in for drone in the tests that kill it
+add_executable(jobsupervisor jobsupervisor.cpp
+    ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+    ${PROJECT_SOURCE_DIR}/server/jobstore.cpp)
+target_include_directories(jobsupervisor PRIVATE ${PROJECT_SOURCE_DIR}/server)
+target_link_libraries(jobsupervisor PRIVATE Qt6::Core)
+
+# A process of drone supervised by its own thread (server/externaljob.*)
+ost_add_test(tst_externaljob
+    SOURCES ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+        ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+target_compile_definitions(tst_externaljob PRIVATE FAKE_ENGINE="$<TARGET_FILE:fakeengine>"
+    JOB_SUPERVISOR="$<TARGET_FILE:jobsupervisor>")
+add_dependencies(tst_externaljob fakeengine jobsupervisor)
+
+# What drone reads of a network card (server/nicinventory.*): a sysfs tree and a registry that the
+# test makes, and the cards of this computer
+ost_add_test(tst_nicinventory
+    SOURCES ${PROJECT_SOURCE_DIR}/server/nicinventory.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+
+# drone's AbstractPort and device emulation, with no pcap port (tst_txbench,
+# tst_myservice). The host device files are all listed: each one is empty outside
+# its own platform.
+set(OST_ABSTRACTPORT_SOURCES
+    benchport.h
+    ${PROJECT_SOURCE_DIR}/server/abstractport.cpp
+    ${PROJECT_SOURCE_DIR}/server/bsdhostdevice.cpp
+    ${PROJECT_SOURCE_DIR}/server/device.cpp
+    ${PROJECT_SOURCE_DIR}/server/devicemanager.cpp
+    ${PROJECT_SOURCE_DIR}/server/emuldevice.cpp
+    ${PROJECT_SOURCE_DIR}/server/linuxhostdevice.cpp
+    ${PROJECT_SOURCE_DIR}/server/packetbuffer.cpp
+    ${PROJECT_SOURCE_DIR}/server/streamtiming.cpp
+    ${PROJECT_SOURCE_DIR}/server/winhostdevice.cpp)
+
+# The TRex STL adapter (server/engines/): its job, its port and backend, and its script with a fake TRex client (tests/data/trex/fake); without Python 3 the tests that run it are skipped
+find_package(Python3 COMPONENTS Interpreter)
+ost_add_test(tst_trexstl
+    SOURCES ${PROJECT_SOURCE_DIR}/server/drone.h
+        ${PROJECT_SOURCE_DIR}/server/myservice.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/engineport.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/enginescript.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/scriptbackend.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/trexstl.cpp
+        ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+        ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
+        ${PROJECT_SOURCE_DIR}/server/nicinventory.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS pbrpc ostproto ostversion ostpcap Qt6::Network)
+target_compile_definitions(tst_trexstl PRIVATE
+    OST_TREX_SCRIPT="${PROJECT_SOURCE_DIR}/server/engines/trex/ost_trex_run.py"
+    OST_TREX_FAKE="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/fake"
+    OST_TREX_JOBS="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/jobs"
+    JOB_SUPERVISOR="$<TARGET_FILE:jobsupervisor>")
+add_dependencies(tst_trexstl jobsupervisor)
+if(Python3_Interpreter_FOUND)
+    target_compile_definitions(tst_trexstl PRIVATE OST_PYTHON3="${Python3_EXECUTABLE}")
+endif()
+
+# The TRex ASTF adapter: its profile and job, its run and the ASTF side of the script,
+# with the same fake TRex client; without Python 3 the tests that run it are skipped
+ost_add_test(tst_trexastf
+    SOURCES ${PROJECT_SOURCE_DIR}/server/engines/trexastf.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/enginescript.cpp
+        ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostproto)
+target_compile_definitions(tst_trexastf PRIVATE
+    OST_TREX_SCRIPT="${PROJECT_SOURCE_DIR}/server/engines/trex/ost_trex_run.py"
+    OST_TREX_FAKE="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/fake"
+    OST_TREX_JOBS="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/jobs")
+if(Python3_Interpreter_FOUND)
+    target_compile_definitions(tst_trexastf PRIVATE OST_PYTHON3="${Python3_EXECUTABLE}")
+endif()
+
+# The MoonGen adapter (server/engines/moongen.*): what it refuses, its script, the script on the Lua
+# of tshark with a fake libmoon (tests/data/moongen/fake; without tshark those are skipped), and its
+# backend and ports with fakeengine as MoonGen
+ost_add_test(tst_moongen
+    SOURCES linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/engineport.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/enginescript.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/moongen.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/scriptbackend.cpp
+        ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+        ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS pbrpc ostproto ostversion ostpcap Qt6::Network)
+target_compile_definitions(tst_moongen PRIVATE
+    OST_CMAKE="${CMAKE_COMMAND}"
+    OST_MOONGEN_TEMPLATE="${PROJECT_SOURCE_DIR}/server/engines/moongen/ost_moongen.lua.in"
+    OST_MOONGEN_FAKE="${CMAKE_CURRENT_SOURCE_DIR}/data/moongen/fake/libmoon.lua"
+    OST_MOONGEN_SCRIPTS="${CMAKE_CURRENT_SOURCE_DIR}/data/moongen/scripts"
+    OST_MOONGEN_COPY="$<TARGET_FILE_DIR:drone>/engines/moongen/ost_moongen.lua.in"
+    FAKE_ENGINE="$<TARGET_FILE:fakeengine>")
+add_dependencies(tst_moongen fakeengine)
+
+# TX baseline (OST-400): QBENCHMARK of the TX helpers and of the build of the packet
+# list of a port (server/abstractport.cpp, tests/benchport.h), no pcap, and
+# rpcSyncCall() (rpc/rpcsynccall.h). CTest runs one iteration of each row, which only
+# checks it; "tst_txbench -median 7" measures (docs/next/TX_BASELINE_REPORT.md).
+ost_add_test(tst_txbench
+    SOURCES linkstubs.cpp ${OST_ABSTRACTPORT_SOURCES}
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS pbrpc ostproto ostversion Qt6::Network
+    ARGS -iterations 1
+    LABELS benchmark)
+
+# getPortConfig(), getCapabilities() and modifyPort() of drone with port ids out of range, and
+# agent_json (server/myservice.cpp, which defines the hooks of linkstubs.cpp). The test has
+# its own PortManager; ostpcap is for the <pcap.h> of portmanager.h.
+ost_add_test(tst_myservice
+    SOURCES ${PROJECT_SOURCE_DIR}/server/drone.h
+        ${PROJECT_SOURCE_DIR}/server/myservice.cpp
+        ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
+        ${PROJECT_SOURCE_DIR}/server/nicinventory.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS pbrpc ostproto ostversion ostpcap Qt6::Network)
+
+# drone's pcap engine on a BenchPort and the counters of its TX threads
+# (server/pcapbackend.cpp, pcaptxstats.cpp); on Linux also the real TX thread, on
+# a pcap_open_dead() handle (server/pcaptxthread.cpp)
+ost_add_test(tst_pcapbackend
+    SOURCES linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcaptxstats.cpp ${OST_ABSTRACTPORT_SOURCES}
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostproto ostversion Qt6::Network)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(tst_pcapbackend PRIVATE
+        ${PROJECT_SOURCE_DIR}/server/packetlistmemory.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcapextra.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcaptransmitter.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcaptxthread.cpp)
+    target_link_libraries(tst_pcapbackend PRIVATE ostpcap)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # libnl-3 and libnl-route-3, as in server/CMakeLists.txt (its imported target is not visible here)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(OST_LIBNL REQUIRED IMPORTED_TARGET libnl-3.0 libnl-route-3.0)
+endif()
+foreach(test tst_txbench tst_myservice tst_pcapbackend tst_trexstl tst_moongen)
+    target_compile_definitions(${test} PRIVATE WIN32_LEAN_AND_MEAN)
+    if(WIN32)
+        target_compile_definitions(${test} PRIVATE NTDDI_VERSION=0x0A000000 _WIN32_WINNT=0x0A00)
+        target_link_libraries(${test} PRIVATE iphlpapi)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_libraries(${test} PRIVATE PkgConfig::OST_LIBNL)
+    endif()
+endforeach()
+
+# Not a test: measures the TX of a drone on the loopback by RPC (tests/txbench/run-txbench.ps1,
+# docs/next/TX_BASELINE_REPORT.md). Build tree only, no CTest.
+add_executable(txbenchtool txbenchtool.cpp linkstubs.cpp)
+target_link_libraries(txbenchtool PRIVATE pbrpc ostproto ostversion Qt6::Network)

@@ -1,0 +1,56 @@
+{
+  "format": "ostinato-scenario",
+  "version": 1,
+  "ports": [
+    {
+      "agent": "127.0.0.1:7878",
+      "port": "eth1",
+      "transmit_mode": "sequential",
+      "streams": [
+        {
+          "stream": {
+            "stream_id": {"id": 1},
+            "core": {"name": "udp", "is_enabled": true, "frame_len": 128},
+            "control": {"next": "e_nw_goto_next"},
+            "protocol": [
+              {"protocol_id": {"id": 100},
+               "[OstProto.mac]": {"dst_mac": "2199023255553",
+                                  "src_mac": "2199023255554"}},
+              {"protocol_id": {"id": 200}, "[OstProto.eth2]": {}},
+              {"protocol_id": {"id": 301},
+               "[OstProto.ip4]": {"src_ip": 3221225985, "dst_ip": 3221225986}},
+              {"protocol_id": {"id": 401}, "[OstProto.udp]": {}},
+              {"protocol_id": {"id": 101}, "[OstProto.payload]": {}}
+            ]
+          },
+          "rate": {"value": 10, "unit": "line_percent"},
+          "duration_sec": 2.5
+        },
+        {
+          "stream": {
+            "stream_id": {"id": 2},
+            "core": {"name": "bursts", "is_enabled": true, "len_mode": "e_fl_imix"},
+            "control": {"unit": "e_su_bursts", "packets_per_burst": 20,
+                        "next": "e_nw_stop"}
+          },
+          "rate": {"value": 100000000, "unit": "bps_l2"},
+          "duration_sec": 1
+        }
+      ]
+    },
+    {
+      "agent": "127.0.0.1:7879",
+      "port": "2",
+      "transmit_mode": "interleaved",
+      "streams": [
+        {
+          "stream": {
+            "stream_id": {"id": 1},
+            "core": {"is_enabled": true, "frame_len": 512},
+            "control": {"mode": "e_sm_continuous", "packets_per_sec": 1000}
+          }
+        }
+      ]
+    }
+  ]
+}

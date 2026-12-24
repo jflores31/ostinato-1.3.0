@@ -21,6 +21,7 @@ private slots:
     void portStatsFilterChangeAfterSourceSet();
     void portStatsFilterFollowsUserChange();
     void streamStatsFilterFollowsTitleChange();
+    void portStatNamesMatchRows();
 };
 
 namespace {
@@ -117,6 +118,12 @@ void TestProxyFilters::streamStatsFilterFollowsTitleChange()
 
     source.setHeaderData(2, Qt::Horizontal, "Port 0-2\nTx Pkts");
     QCOMPARE(proxy.columnCount(), 1);
+}
+
+void TestProxyFilters::portStatNamesMatchRows()
+{
+    QCOMPARE(PortStatName.size(), int(e_STAT_MAX));
+    QCOMPARE(PortStatName.at(e_STAT_TX_FAILURES), "Send Failures");
 }
 
 QTEST_GUILESS_MAIN(TestProxyFilters)

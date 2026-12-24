@@ -58,19 +58,13 @@ std::unique_ptr<Message> newMessage(const google::protobuf::Descriptor *d)
             ->GetPrototype(d)->New());
 }
 
-// The message every .req/.resp holds: its type filled by fillMessage(), without
-// the fields that came after the fixtures (compatFieldsAfterFixtures())
+// The message every .req/.resp holds: its type filled by fillMessage(), which
+// leaves out the fields that came after the fixtures
 std::unique_ptr<Message> expectedBody(const google::protobuf::MethodDescriptor *m,
                                       bool request)
 {
     auto msg = newMessage(request ? m->input_type() : m->output_type());
     fillMessage(msg.get());
-    const auto *pool = google::protobuf::DescriptorPool::generated_pool();
-    for (const std::string &name : compatFieldsAfterFixtures()) {
-        const auto *f = pool->FindFieldByName(name);
-        if (f && f->containing_type() == msg->GetDescriptor())
-            msg->GetReflection()->ClearField(msg.get(), f);
-    }
     return msg;
 }
 
@@ -290,7 +284,7 @@ void TestCompatFixtures::emulationExtensionsAreLinked()
 
 void TestCompatFixtures::everyServiceMethodHasFixture()
 {
-    QCOMPARE(service()->method_count(), 28);
+    QCOMPARE(service()->method_count(), 29);
 
     QStringList expected = rpcFixtures().keys();
     QStringList found;

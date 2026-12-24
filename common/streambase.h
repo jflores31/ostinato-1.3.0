@@ -57,7 +57,8 @@ public:
         e_fl_inc,
         e_fl_dec,
         e_fl_random,
-        e_fl_imix
+        e_fl_imix,
+        e_fl_list
     };
 
     enum SendUnit {
@@ -93,6 +94,10 @@ public:
 
     const QString name() const ;
     bool setName(QString name) ;
+
+    // Without a seed, random values are not repeatable
+    bool hasRandomSeed() const { return mCore->has_random_seed(); }
+    quint64 randomSeed() const { return mCore->random_seed(); }
 
     // Frame Length (includes FCS);
     FrameLengthMode    lenMode() const;
@@ -177,6 +182,11 @@ private:
     OstProto::StreamControl *mControl;
 
     ProtocolList *currentFrameProtocols;
+
+    // The lengths of e_fl_list in the order they are sent, one period: worked
+    // out in protoDataCopyFrom(), frameLen() is called from several threads.
+    // Empty if the list cannot be used
+    QList<quint16> lengthSequence_;
 };
 
 #endif

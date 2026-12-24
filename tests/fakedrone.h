@@ -1,0 +1,412 @@
+/*
+This file is part of "Ostinato"
+
+This is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <http://www.gnu.org/licenses/>
+*/
+
+#ifndef _FAKE_DRONE_H
+#define _FAKE_DRONE_H
+
+// A drone for the tests of ostinato-cli: an RpcServer on 127.0.0.1 with two
+// ports that sends no traffic, only counts and records what it is asked
+
+#include "enginecapabilities.h"
+#include "rpcserver.h"
+#include "rpcservertest.h"
+
+#include <QJsonDocument>
+#include <QList>
+#include <QMap>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QStringList>
+#include <QTest>
+
+#include <optional>
+
+namespace {
+
+// The methods run in the thread of the connection, under 'mutex_'; set the
+// members before the CLI starts, read them after it ends
+class FakeDrone : public VersionCheckService
+{
+public:
+    ~FakeDrone() override
+    {
+        // The connection threads use this service until they close
+        (void)QTest::qWaitFor([this]() { return server_.connectionCount() == 0; },
+                              5000);
+    }
+
+    bool start(RpcTlsMode mode = RpcTlsMode::Off)
+    {
+        if (mode != RpcTlsMode::Off) {
+            QSslConfiguration config = QSslConfiguration::defaultConfiguration();
+            QString problem;
+            if (!loadRpcTlsCertificate(
+                    QStringLiteral(OST_TLS_DIR "/test-rsa.p12"), &config,
+                    &problem))
+                return false;
+            server_.setTls(mode, config);
+        }
+        return server_.registerService(this, QHostAddress::LocalHost, 0);
+    }
+
+    QString address() const
+    {
+        return QStringLiteral("127.0.0.1:%1").arg(server_.serverPort());
+    }
+
+    // What the drone says of its ports, unless the test sets another manifest
+    static EngineCapabilities capabilities()
+    {
+        EngineCapabilities caps = legacyCapabilities();
+        caps.engineId = QStringLiteral("fake");
+        return caps;
+    }
+
+    // Without grantsCapabilities the bit is not granted, as on a drone without
+    // getCapabilities()
+    void checkVersion(::google::protobuf::RpcController *controller,
+                      const ::OstProto::VersionInfo *request,
+                      ::OstProto::VersionCompatibility *response,
+                      ::google::protobuf::Closure *done) override
+    {
+        OstProto::VersionInfo offered = *request;
+        if (!grantsCapabilities)
+            offered.set_rpc_features(offered.rpc_features()
+                                     & ~kRpcFeatureCapabilities);
+        VersionCheckService::checkVersion(controller, &offered, response, done);
+    }
+
+    void getCapabilities(::google::protobuf::RpcController *,
+                         const ::OstProto::PortIdList *request,
+                         ::OstProto::PortCapabilitiesList *response,
+                         ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        capabilityCalls++;
+        if (request->port_id().empty() && agent)
+            response->set_agent_json(agent->toStdString());
+        const QByteArray usual = QJsonDocument(capabilities().toJson())
+                                     .toJson(QJsonDocument::Compact);
+        for (const auto &id : request->port_id()) {
+            auto *port = response->add_port_capabilities();
+            port->mutable_port_id()->set_id(id.id());
+            port->set_manifest_json(
+                manifests.value(id.id(), usual).toStdString());
+        }
+        done->Run();
+    }
+
+    void getPortIdList(::google::protobuf::RpcController *,
+                       const ::OstProto::Void *,
+                       ::OstProto::PortIdList *response,
+                       ::google::protobuf::Closure *done) override
+    {
+        response->add_port_id()->set_id(1);
+        response->add_port_id()->set_id(2);
+        done->Run();
+    }
+
+    void getPortConfig(::google::protobuf::RpcController *,
+                       const ::OstProto::PortIdList *request,
+                       ::OstProto::PortConfigList *response,
+                       ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        for (const auto &id : request->port_id()) {
+            OstProto::Port *port = response->add_port();
+            port->mutable_port_id()->set_id(id.id());
+            const bool first = id.id() == 1;
+            port->set_name(first ? "eth-fake0" : "eth-fake1");
+            port->set_description(first ? "first fake port"
+                                        : "second fake port");
+            port->set_speed(noSpeed ? 0 : first ? 1000 : 10000);
+            port->set_mtu(first ? 1500 : 9000);
+            port->set_transmit_mode(first ? OstProto::kSequentialTransmit
+                                          : OstProto::kInterleavedTransmit);
+            port->set_is_tracking_stream_stats(
+                trackingPorts.contains(id.id())
+                || (tracking.value(id.id()) && !trackingFails));
+        }
+        done->Run();
+    }
+
+    void getStats(::google::protobuf::RpcController *controller,
+                  const ::OstProto::PortIdList *request,
+                  ::OstProto::PortStatsList *response,
+                  ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        if (transmitting && txPolls >= 0 && pollsLeft_-- <= 0)
+            transmitting = false;
+        if (transmitting && dropWhileTransmitting)
+            static_cast<PbRpcController*>(controller)->TriggerDisconnect();
+        for (const auto &id : request->port_id()) {
+            OstProto::PortStats *stats = response->add_port_stats();
+            stats->mutable_port_id()->set_id(id.id());
+            stats->mutable_state()->set_link_state(
+                id.id() == 1 ? OstProto::LinkStateUp : OstProto::LinkStateDown);
+            stats->mutable_state()->set_is_transmit_on(
+                transmitting || busyPorts.contains(id.id()));
+            if (!transmitting) // as drone: no duration while it sends
+                stats->MergeFrom(rateStats);
+            if (!transmitting && !txError.isEmpty()
+                    && !startedPorts.isEmpty())
+                stats->set_tx_error(txError.toStdString());
+            stats->set_rx_pkts(rxPkts);
+            stats->set_rx_bytes(rxBytes);
+            stats->set_tx_pkts(txPkts);
+            stats->set_tx_bytes(txBytes);
+            if (sendsCounters) {
+                stats->set_tx_attempts(txAttempts);
+                stats->set_tx_failures(txFailures);
+            }
+        }
+        txPkts += latePkts; // after the first reading
+        latePkts = 0;
+        done->Run();
+    }
+
+    void getStreamIdList(::google::protobuf::RpcController *,
+                         const ::OstProto::PortId *request,
+                         ::OstProto::StreamIdList *response,
+                         ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        response->mutable_port_id()->set_id(request->id());
+        for (quint32 id : streamIds)
+            response->add_stream_id()->set_id(id);
+        done->Run();
+    }
+
+    void deleteStream(::google::protobuf::RpcController *,
+                      const ::OstProto::StreamIdList *request,
+                      ::OstProto::Ack *response,
+                      ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        changes << QStringLiteral("deleteStream");
+        for (const auto &id : request->stream_id())
+            deletedIds << id.id();
+        ack(response, done);
+    }
+
+    void addStream(::google::protobuf::RpcController *controller,
+                   const ::OstProto::StreamIdList *request,
+                   ::OstProto::Ack *response,
+                   ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        changes << QStringLiteral("addStream");
+        for (const auto &id : request->stream_id())
+            addedIds << id.id();
+        if (refuseAdd)
+            static_cast<PbRpcController*>(controller)->SetFailed(
+                QStringLiteral("fake refusal"));
+        ack(response, done);
+    }
+
+    void modifyStream(::google::protobuf::RpcController *,
+                      const ::OstProto::StreamConfigList *request,
+                      ::OstProto::Ack *response,
+                      ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        changes << QStringLiteral("modifyStream");
+        modified = *request;
+        modifiedByPort[request->port_id().id()] = *request;
+        ack(response, done);
+    }
+
+    void modifyPort(::google::protobuf::RpcController *,
+                    const ::OstProto::PortConfigList *request,
+                    ::OstProto::Ack *response,
+                    ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        changes << QStringLiteral("modifyPort");
+        for (const auto &port : request->port()) {
+            const quint32 id = port.port_id().id();
+            if (port.has_transmit_mode())
+                modes[id] = port.transmit_mode();
+            if (port.has_is_tracking_stream_stats())
+                tracking[id] = port.is_tracking_stream_stats();
+        }
+        ack(response, done);
+    }
+
+    void clearStreamStats(::google::protobuf::RpcController *,
+                          const ::OstProto::StreamGuidList *request,
+                          ::OstProto::Ack *response,
+                          ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        changes << QStringLiteral("clearStreamStats");
+        for (const auto &id : request->port_id_list().port_id())
+            clearedPorts << id.id();
+        clearedGuids += request->stream_guid_size();
+        ack(response, done);
+    }
+
+    void resolveDeviceNeighbors(::google::protobuf::RpcController *,
+                                const ::OstProto::PortIdList *,
+                                ::OstProto::Ack *response,
+                                ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        changes << QStringLiteral("resolveDeviceNeighbors");
+        ack(response, done);
+    }
+
+    void build(::google::protobuf::RpcController *controller,
+               const ::OstProto::BuildConfig *,
+               ::OstProto::Ack *response,
+               ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        changes << QStringLiteral("build");
+        if (dropAtBuild) // the reply goes, and the connection after it
+            static_cast<PbRpcController*>(controller)->TriggerDisconnect();
+        if (buildError.isEmpty()) {
+            ack(response, done);
+            return;
+        }
+        response->set_status(OstProto::Ack::kRpcError);
+        response->set_notes(buildError.toStdString());
+        done->Run();
+    }
+
+    void startTransmit(::google::protobuf::RpcController *,
+                       const ::OstProto::PortIdList *request,
+                       ::OstProto::Ack *response,
+                       ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        changes << QStringLiteral("startTransmit");
+        startedPort = request->port_id_size() == 1
+            ? int(request->port_id(0).id()) : -1;
+        startedPorts << startedPort;
+        transmitting = true;
+        pollsLeft_ = txPolls;
+        txPkts += 100;
+        txBytes += 6400;
+        txAttempts += 103; // 3 of them fail, unless the test says otherwise
+        txFailures += failuresPerStart;
+        rxPkts += 100;
+        rxBytes += 6400;
+        ack(response, done);
+    }
+
+    void stopTransmit(::google::protobuf::RpcController *,
+                      const ::OstProto::PortIdList *,
+                      ::OstProto::Ack *response,
+                      ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        changes << QStringLiteral("stopTransmit");
+        transmitting = false;
+        ack(response, done);
+    }
+
+    void getStreamStats(::google::protobuf::RpcController *,
+                        const ::OstProto::StreamGuidList *request,
+                        ::OstProto::StreamStatsList *response,
+                        ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        const quint32 portId = request->port_id_list().port_id(0).id();
+        const int reads = ++streamStatsReads[portId];
+        OstProto::StreamStats *stats = response->add_stream_stats();
+        stats->mutable_port_id()->set_id(portId);
+        stats->mutable_stream_guid()->set_id(77);
+        stats->set_tx_pkts(100);
+        stats->set_rx_pkts(rxGrows ? 99 + reads : 99);
+        stats->set_tx_duration(0.5);
+        if (sequences) {
+            stats->set_rx_unique(98);
+            stats->set_rx_duplicates(1);
+            stats->set_rx_reordered(2);
+            stats->set_rx_max_reorder_depth(3);
+            stats->set_rx_late(4);
+            stats->set_rx_stale(5);
+            for (int count : {6, 7, 8, 9, 10})
+                stats->add_rx_gap_histogram(quint64(count));
+        }
+        stats->MergeFrom(latency);
+        done->Run();
+    }
+
+    // What a test sets
+    QList<quint32> streamIds;   // the streams the port already has
+    bool transmitting{false};
+    int txPolls{2};             // getStats calls that see the TX on; -1: all
+    quint64 txPkts{1000};       // counted before the run
+    quint64 txBytes{64000};
+    quint64 latePkts{0};        // of before the run, not counted yet
+    quint64 txAttempts{1002};   // counted before the run
+    quint64 txFailures{2};
+    bool sendsCounters{true};   // false: a 1.3.0 drone, with neither of them
+    bool sequences{false};      // the stream has sequence numbers
+    OstProto::StreamStats latency; // more fields of the stream stats
+    QString buildError;
+    QString txError;            // why the transmit broke, after a start
+    bool refuseAdd{false};
+    bool dropAtBuild{false};
+    bool grantsCapabilities{true};
+    QMap<quint32, QByteArray> manifests; // by port id
+    std::optional<QByteArray> agent;    // agent_json; unset: not sent
+    bool noSpeed{false};        // the ports do not know their speed
+    bool dropWhileTransmitting{false}; // closes the connection during the TX
+    OstProto::PortStats rateStats; // more fields, of a port that does not send
+    quint64 rxPkts{500};        // received before the run, by every port
+    quint64 rxBytes{32000};
+    quint64 failuresPerStart{3};
+    QList<quint32> busyPorts;     // transmitting for somebody else
+    QList<quint32> trackingPorts; // with stream statistics already on
+    bool trackingFails{false};  // they do not start; the answer is the same
+    bool rxGrows{false};        // the stream stats never stop growing
+
+    // What a test reads: the calls that change the port, in order
+    QStringList changes;
+    QList<quint32> deletedIds;
+    QList<quint32> addedIds;
+    OstProto::StreamConfigList modified;
+    int startedPort{-1};
+    int capabilityCalls{0};
+    // By port id, for runs of more than one port
+    QMap<quint32, OstProto::StreamConfigList> modifiedByPort;
+    QMap<quint32, int> modes;   // of modifyPort
+    QList<int> startedPorts;
+    QMap<quint32, bool> tracking; // of modifyPort
+    QList<quint32> clearedPorts;  // of clearStreamStats
+    int clearedGuids{0};
+    QMap<quint32, int> streamStatsReads;
+
+private:
+    static void ack(::OstProto::Ack *response, ::google::protobuf::Closure *done)
+    {
+        response->set_status(OstProto::Ack::kRpcSuccess);
+        done->Run();
+    }
+
+    QMutex mutex_;
+    int pollsLeft_{0};
+    RpcServer server_{false};
+};
+
+} // namespace
+
+#endif

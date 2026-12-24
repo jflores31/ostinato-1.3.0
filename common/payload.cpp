@@ -126,11 +126,7 @@ QVariant PayloadProtocol::fieldData(int index, FieldAttrib attrib,
                     QByteArray fv;
                     int dataLen;
 
-                    dataLen = protocolFrameSize(streamIndex);
-
-                    // FIXME: Hack! Bad! Bad! Very Bad!!!
-                    if (dataLen <= 0)
-                        dataLen = 1;
+                    dataLen = protocolFrameSize(streamIndex); // 0: no room
 
                     fv.resize(dataLen+4);
                     switch(data.pattern_mode())
@@ -149,8 +145,24 @@ QVariant PayloadProtocol::fieldData(int index, FieldAttrib attrib,
                                 fv[i] = 0xFF - (i % (0xFF + 1));
                             break;
                         case OstProto::Payload::e_dp_random:
-                            //! \todo (HIGH) cksum is incorrect for random pattern
+                            //! \todo (HIGH) without a seed cksum is incorrect
+                            //! for random pattern
                         {
+                            if (mpStream->hasRandomSeed())
+                            {
+                                // Little endian words, the same everywhere
+                                for (int i = 0; i * 8 < dataLen; i++)
+                                {
+                                    const quint64 word = qToLittleEndian(
+                                        frameRandom(index,
+                                            quint64(streamIndex) << 16
+                                                | quint64(i)));
+                                    memcpy(fv.data() + i * 8, &word,
+                                           qMin(8, dataLen - i * 8));
+                                }
+                                break;
+                            }
+
                             // One fillRange() for the whole buffer - each
                             // global()->generate() call takes a mutex
                             QList<quint32> words((dataLen / 4) + 1);

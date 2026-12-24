@@ -55,7 +55,8 @@ typedef enum {
     e_STAT_BYTES_SENT_NIC,
 #endif
 
-    // Rx Errors 
+    // Errors
+    e_STAT_TX_FAILURES,
     e_STAT_RX_DROPS,
     e_STAT_RX_ERRORS,
     e_STAT_RX_FIFO_ERRORS,
@@ -99,6 +100,7 @@ static const QStringList PortStatName = (QStringList()
     << "Bytes Sent (NIC)"
 #endif
 
+    << "Send Failures"
     << "Receive Drops"
     << "Receive Errors"
     << "Receive Fifo Errors"

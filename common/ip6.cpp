@@ -338,8 +338,9 @@ QVariant Ip6Protocol::fieldData(int index, FieldAttrib attrib,
                         host = ((src & ~mask) - u) & ~mask;
                     } 
                     else if (data.src_addr_mode()==OstProto::Ip6::kRandomHost) {
-                        host = UInt128(QRandomGenerator::global()->generate64(),
-                                       QRandomGenerator::global()->generate64())
+                        host = UInt128(
+                                frameRandom(index, streamIndex, true),
+                                frameRandom(index | 0x4000, streamIndex, true))
                                 & ~mask;
                     }
                     src = prefix | host;
@@ -401,8 +402,9 @@ QVariant Ip6Protocol::fieldData(int index, FieldAttrib attrib,
                         host = ((dst & ~mask) - u) & ~mask;
                     } 
                     else if (data.dst_addr_mode()==OstProto::Ip6::kRandomHost) {
-                        host = UInt128(QRandomGenerator::global()->generate64(),
-                                       QRandomGenerator::global()->generate64())
+                        host = UInt128(
+                                frameRandom(index, streamIndex, true),
+                                frameRandom(index | 0x4000, streamIndex, true))
                                 & ~mask;
                     }
                     dst = prefix | host;

@@ -129,12 +129,11 @@ _skip_filter:
                 // Npcap (Windows) doesn't support direction, so packets
                 // Tx by PcapTxThread are received back by us here - use
                 // TxPort to filter out. TxPort is returned as byte 1 of
-                // ttagId (byte 0 is ttagId).
+                // ttagId (byte 0 is ttagId), on every platform.
                 // If TxPort is us ==> Tx Packet, so skip
                 // FIXME: remove once npcap supports pcap direction
                 if (SignProtocol::packetTtagId(data, hdr->caplen, &ttagId, &guid)
                         && (ttagId >> 8 != uint(portId_))) {
-                    ttagId &= 0xFF;
                     timing_->recordRxTime(portId_, guid, ttagId, hdr->ts);
                 }
 #else
@@ -143,8 +142,20 @@ _skip_filter:
                 }
 #endif
                 if (guid != SignProtocol::kInvalidGuid) {
+                    uint sequenceGuid;
+                    quint32 seq;
+                    quint8 job, txPort;
+                    const bool numbered = SignProtocol::packetSequence(data,
+                                hdr->caplen, &sequenceGuid, &seq, &job,
+                                &txPort)
+                            // Without a direction our own packets come back
+                            && (isDirectional_ || txPort != quint8(portId_));
+
+                    QMutexLocker lock(&streamStatsLock_);
                     streamStats_[guid].rx_pkts++;
                     streamStats_[guid].rx_bytes += hdr->caplen;
+                    if (numbered)
+                        sequences_.add(guid, txPort, seq, job);
                 }
                 break;
             }
@@ -234,4 +245,19 @@ void PcapRxStats::updateRxStreamStats(StreamStats &streamStats)
         streamStats[guid].rx_bytes += sst.rx_bytes;
     }
     streamStats_.clear();
+}
+
+std::optional<SeqCounts> PcapRxStats::sequenceCounts(uint guid)
+{
+    QMutexLocker lock(&streamStatsLock_);
+    return sequences_.counts(guid);
+}
+
+void PcapRxStats::clearSequences(uint guid)
+{
+    QMutexLocker lock(&streamStatsLock_);
+    if (guid == UINT_MAX)
+        sequences_.clear();
+    else
+        sequences_.clear(guid);
 }

@@ -21,17 +21,24 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QRegularExpression>
 
 #include "bsdport.h"
+#include "engines/moongen.h"
+#include "engines/trexstl.h"
 #include "interfaceinfo.h"
 #include "linuxport.h"
 #include "packetlistmemory.h"
+#include "pcapbackend.h"
 #include "pcapport.h"
 #include "portlistfilter.h"
 #include "settings.h"
 #include "turbo.h"
 #include "winpcapport.h"
 
+#include <QCoreApplication>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QStringList>
+
+#include <cstdio>
 
 PortManager *PortManager::instance_ = NULL;
 
@@ -81,6 +88,21 @@ PortManager::PortManager()
     else
         qDebug("Packet list memory limit per port: none");
 
+    // What a drone that died left running
+    jobStore_ = std::make_unique<JobStore>(
+        QFileInfo(appSettings->fileName()).absolutePath() + "/jobs");
+    interrupted_ = jobStore_->takeInterrupted();
+    for (const InterruptedJob &job : std::as_const(interrupted_)) {
+        if (job.program.isEmpty())
+            fprintf(stderr, "drone ended while an engine was transmitting; "
+                    "the record of it is damaged\n");
+        else
+            fprintf(stderr, "%s: drone ended while %s was transmitting (%s)\n",
+                    qPrintable(job.port), qPrintable(job.program),
+                    qPrintable(job.startedAt.toUTC().toString(Qt::ISODate)));
+    }
+    fflush(stderr);
+
     pcap_if_t *deviceList = GetPortList();
 
     for(device = deviceList, i = 0; device != NULL; device = device->next, i++)
@@ -95,6 +117,9 @@ PortManager::PortManager()
         {
             qDebug("%s (%s) rejected by filter. Skipping!",
                     device->name, device->description);
+            excluded_.append({QString::fromUtf8(device->name),
+                              QString::fromUtf8(device->description),
+                              "filtered"});
             i--;
             continue;
         }
@@ -116,6 +141,9 @@ PortManager::PortManager()
         {
             qDebug("%s: unable to open %s. Skipping!", __FUNCTION__,
                     device->name);
+            excluded_.append({QString::fromUtf8(device->name),
+                              QString::fromUtf8(device->description),
+                              "cannot_be_opened"});
             delete port;
             i--;
             continue;
@@ -147,9 +175,37 @@ PortManager::PortManager()
 
     FreePortList(deviceList);
 
-    foreach(AbstractPort *port, portList_)
+    foreach(AbstractPort *port, portList_) {
         port->init();
-    
+        backendList_.append(new PcapBackend(port));
+    }
+
+    // After the pcap ports, which keep their numbers, those of the external
+    // engines
+    const auto addEnginePorts = [this](const char *engine, auto create,
+                                       const char *script) {
+        QString problem;
+        const QList<ScriptPort> ports = create(*appSettings,
+            QCoreApplication::applicationDirPath() + script,
+            int(portList_.size()), &problem);
+        // not qWarning(): a Release drone without -d discards it
+        if (!problem.isEmpty()) {
+            fprintf(stderr, "No %s ports: %s\n", engine, qPrintable(problem));
+            fflush(stderr);
+            problems_.append(QStringLiteral("No %1 ports: %2")
+                             .arg(engine, problem));
+        }
+        for (const ScriptPort &made : ports) {
+            made.backend->setJobStore(jobStore_.get());
+            made.port->init();
+            portList_.append(made.port);
+            backendList_.append(made.backend);
+        }
+    };
+    addEnginePorts("TRex", createTrexPorts, "/engines/trex/ost_trex_run.py");
+    addEnginePorts("MoonGen", createMoonGenPorts,
+                   "/engines/moongen/ost_moongen.lua.in");
+
 #if defined(Q_OS_WIN32)
     WinPcapPort::freeHostNetworkInfo();
 #elif defined(Q_OS_LINUX)
@@ -163,6 +219,10 @@ PortManager::PortManager()
 
 PortManager::~PortManager()
 {
+    // The backends first: each one stops the transmit of its port
+    qDeleteAll(backendList_);
+    backendList_.clear();
+
     while (!portList_.isEmpty())
         delete portList_.takeFirst();
 }
@@ -180,8 +240,13 @@ pcap_if_t* PortManager::GetPortList()
     pcap_if_t *deviceList = NULL;
     char errbuf[PCAP_ERRBUF_SIZE];
 
-    if (pcap_findalldevs(&deviceList, errbuf) == -1)
-        qDebug("Error in pcap_findalldevs_ex: %s\n", errbuf);
+    if (pcap_findalldevs(&deviceList, errbuf) == -1) {
+        // not qDebug(): drone has no ports and nothing else would say why
+        fprintf(stderr, "Error in pcap_findalldevs: %s\n", errbuf);
+        fflush(stderr);
+        problems_.append(QStringLiteral("Error in pcap_findalldevs: %1")
+                         .arg(QString::fromLocal8Bit(errbuf)));
+    }
 
 #if defined(Q_OS_WIN32)
     // Use windows' connection name as the description for a better UX

@@ -29,7 +29,8 @@ class PcapTransmitter : QObject
 {
     Q_OBJECT
 public:
-    PcapTransmitter(const char *device);
+    // portStats gets the attempts and the failures
+    PcapTransmitter(const char *device, AbstractPort::PortStats *portStats);
     ~PcapTransmitter();
 
     bool setRateAccuracy(AbstractPort::Accuracy accuracy);
@@ -55,15 +56,18 @@ public:
     void stop();
     bool isRunning();
     double lastTxDuration();
+    TxWindowStats txWindows() const { return txThread_.txWindows(); }
 private slots:
     void updateTxThreadStreamStats();
 private:
     StreamStats streamStats_;
     QMutex streamStatsLock_;
-    PcapTxThread txThread_;
     PcapTxStats txStats_;
     StatsTuple stats_;
     bool adjustRxStreamStats_;
+    // Last: destroyed first, as its destructor stops the transmit, which writes
+    // in stats_ and samples txStats_
+    PcapTxThread txThread_;
 };
 
 #endif

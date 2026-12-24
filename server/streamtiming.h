@@ -22,26 +22,40 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "../common/debugdefs.h"
 #include "../common/sign.h"
+#include "latencystats.h"
 
+#include <QDeadlineTimer>
 #include <QHash>
+#include <QMap>
 #include <QMutex>
 #include <QSet>
 #include <QTimer>
 
+#include <functional>
 #include <time.h>
 #ifdef Q_OS_WIN32
 #include <winsock2.h> // struct timeval
 #endif
 
+// Pairs the marked (T-Tag) packets that drone sends with those it receives and
+// keeps their latency. A ttag id is the TX port (8 msb) and the id (8 lsb)
 class StreamTiming : public QObject
 {
     Q_OBJECT
 public:
-    struct Stats
+    // Monotonic, in ms
+    using Clock = std::function<qint64()>;
+    static qint64 monotonicMs()
     {
-        quint64 latency;
-        quint64 jitter;
-    };
+        return QDeadlineTimer::current().deadline();
+    }
+
+    // What is not measured beyond these
+    static constexpr qsizetype kMaxPendingTx = 524288; // 30 s of 16384 streams
+    static constexpr qsizetype kMaxPendingRx = 131072;
+    static constexpr qsizetype kMaxTimedStreams = 16384; // per receiving port
+
+    explicit StreamTiming(Clock clock = monotonicMs, QObject *parent = nullptr);
 
     bool recordTxTime(uint portId, uint guid, uint ttagId,
                       const struct timespec &timestamp);
@@ -53,147 +67,83 @@ public:
     bool recordRxTime(uint portId, uint guid, uint ttagId,
                       const struct timeval &timestamp);
 
-    bool recordTxTime(uint portId, uint *ttagList, int count,
-                      const struct timespec &timestamp);
-
-    Stats stats(uint portId, uint guid);
+    // Of the packets of 'guid' received on 'portId', from every TX port
+    LatencySummary stats(uint portId, uint guid);
+    // The samples and pending arrivals of the receiving port 'portId'
     void clear(uint portId, uint guid = SignProtocol::kInvalidGuid);
+    // A new transmit of 'txPort': its pending records and its samples on every
+    // port go
+    void newJob(uint txPort);
 
     static StreamTiming* instance();
 
 public slots:
     void start(uint portId);
     void stop(uint portId);
+    void expire();
 
 private:
-    StreamTiming(QObject *parent=nullptr);
-
-    int processRecords();
-    int deleteStaleRecords();
-
-    // XXX: use only time intervals, not absolute time
-    quint64 timespecToNsecs(const struct timespec &interval) {
-        return interval.tv_nsec + interval.tv_sec*1e9;
+    static struct timespec toTimespec(const struct timeval &timestamp)
+    {
+        struct timespec ts;
+        ts.tv_sec = timestamp.tv_sec;
+        ts.tv_nsec = timestamp.tv_usec*1000;
+        return ts;
     }
 
-    struct TtagData {
-        struct timespec timeStamp; // nanosec resolution
-        uint portId;
+    // How long a record waits for the other one, by clock_
+    static constexpr qint64 kTxLifeMs = 30000;
+    static constexpr qint64 kRxLifeMs = 2000;
+
+    struct Record
+    {
+        qint64 timeNs;  // of the packet
+        qint64 savedMs; // by clock_
+    };
+    struct Arrival : Record
+    {
+        uint portId; // that received it
     };
 
-    // XXX: used only as a Qt Container value, so members will get init to 0
-    // when this struct is retrieved from the container due to Qt's default-
-    // cosntructed value semantics
-    struct Timing {
-        struct timespec sumDelays; // nanosec resolution
-        struct timespec lastDelay;
-        quint64 sumJitter; // nanosec resolution
-        uint countDelays;
-    };
-
-    QSet<uint> activePortSet_;
-
-    // XXX: TxRxKey = ttagid (8 bit MSB) + guid (24 bit LSB)
-    // TODO: encode tx port in packet and use as part of key
-    typedef quint32 TxRxKey;
-    TxRxKey makeKey(uint guid, uint ttagId) {
-        return (ttagId << 24 ) | (guid & 0x00FFFFFF);
+    static qint64 nanoseconds(const struct timespec &ts)
+    {
+        return qint64(ts.tv_sec) * 1000000000 + ts.tv_nsec;
     }
-    uint guidFromKey(TxRxKey key) {
-        return uint(key) & 0x00FFFFFF;
+    // Of a pending record: the ttag id (16 bits) and the guid (24 bits)
+    static quint64 makeKey(uint guid, uint ttagId)
+    {
+        return quint64(ttagId & 0xFFFF) << 24 | (guid & 0x00FFFFFF);
     }
-    uint ttagIdFromKey(TxRxKey key) {
-        return uint(key) >> 24;
-    }
+    static uint txPortOfKey(quint64 key) { return uint(key >> 32); }
 
-    QHash<TxRxKey, TtagData> txHash_;
-    QHash<TxRxKey, TtagData> rxHash_;
-    QMutex txHashLock_;
-    QMutex rxHashLock_;
+    // All called with lock_ held
+    void addSample(uint rxPort, quint64 key, qint64 delayNs);
+    void warnLimit(const char *what);
 
-    typedef uint PortIdKey;
-    typedef uint GuidKey; // guid only, no ttagid
-    typedef QHash<GuidKey, Timing> PortTiming;
-    QHash<PortIdKey, PortTiming*> timing_;
-    QMutex timingLock_;
+    Clock clock_;
+    QSet<uint> activePortSet_; // main thread only
+    QTimer *timer_; // only to expire what is pending
 
-    QTimer *timer_;     // Periodic timer to process tx/rx records
-    QTimer *gcTimer_;   // Garbage collection for stale tx records
+    QMutex lock_; // of all below
+    QHash<quint64, Record> txHash_;
+    QHash<quint64, Arrival> rxHash_;
+    // Of each receiving port, by guid (24 msb) and TX port (8 lsb)
+    QHash<uint, QMap<quint32, LatencyStats>> timing_;
+    bool limitWarned_ = false;
 };
 
 inline
 bool StreamTiming::recordTxTime(uint portId, uint guid, uint ttagId,
-        const struct timespec &timestamp)
-{
-    TxRxKey key = makeKey(guid, ttagId);
-    TtagData value = { timestamp, portId };
-
-    timingDebug("[%d TX] %ld:%ld ttag %u guid %u", portId,
-            timestamp.tv_sec, long(timestamp.tv_nsec), ttagId, guid);
-
-    QMutexLocker locker(&txHashLock_);
-    txHash_.insert(key, value);
-
-    return true;
-}
-
-inline
-bool StreamTiming::recordRxTime(uint portId, uint guid, uint ttagId,
-        const struct timespec &timestamp)
-{
-    TxRxKey key = makeKey(guid, ttagId);
-    TtagData value = { timestamp, portId };
-
-    timingDebug("[%d RX] %ld:%ld ttag %u guid %u", portId,
-            timestamp.tv_sec, long(timestamp.tv_nsec), ttagId, guid);
-
-    QMutexLocker locker(&rxHashLock_);
-    rxHash_.insert(key, value);
-
-    return true;
-}
-
-inline
-bool StreamTiming::recordTxTime(uint portId, uint guid, uint ttagId,
         const struct timeval &timestamp)
 {
-    struct timespec ts;
-    ts.tv_sec = timestamp.tv_sec;
-    ts.tv_nsec = timestamp.tv_usec*1000;
-
-    return recordTxTime(portId, guid, ttagId, ts);
+    return recordTxTime(portId, guid, ttagId, toTimespec(timestamp));
 }
 
 inline
 bool StreamTiming::recordRxTime(uint portId, uint guid, uint ttagId,
         const struct timeval &timestamp)
 {
-    struct timespec ts;
-    ts.tv_sec = timestamp.tv_sec;
-    ts.tv_nsec = timestamp.tv_usec*1000;
-
-    return recordRxTime(portId, guid, ttagId, ts);
-}
-
-// TTagList contains 32-bit ttags formatted as ttagId (8msb) + guid (24lsb)
-inline
-bool StreamTiming::recordTxTime(uint portId, uint *ttagList, int count,
-        const struct timespec &timestamp)
-{
-    TtagData value = { timestamp, portId };
-    QMutexLocker locker(&txHashLock_);
-
-    for (int i = 0; i < count; i++) {
-        TxRxKey key = TxRxKey(ttagList[i]);
-
-        timingDebug("[%d TX] %ld:%ld ttag %u guid %u", portId,
-                timestamp.tv_sec, long(timestamp.tv_nsec),
-                ttagIdFromKey(key), guidFromKey(key));
-
-        txHash_.insert(key, value);
-    }
-
-    return true;
+    return recordRxTime(portId, guid, ttagId, toTimespec(timestamp));
 }
 
 #endif

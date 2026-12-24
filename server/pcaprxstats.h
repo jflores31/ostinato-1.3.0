@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _PCAP_RX_STATS_H
 #define _PCAP_RX_STATS_H
 
+#include "seqtracker.h"
 #include "streamstats.h"
 
 #include "pcapsession.h"
@@ -40,6 +41,9 @@ public:
     bool isDirectional();
 
     void updateRxStreamStats(StreamStats &streamStats); // Reset on read
+    // Sequence numbers: kept here until cleared; UINT_MAX clears all
+    std::optional<SeqCounts> sequenceCounts(uint guid);
+    void clearSequences(uint guid);
 private:
     enum State {
         kNotStarted,
@@ -49,7 +53,8 @@ private:
 
     QString device_;
     StreamStats streamStats_;
-    QMutex streamStatsLock_;
+    RxSequences sequences_;
+    QMutex streamStatsLock_; // of streamStats_ and sequences_
     volatile bool stop_;
     volatile State state_;
     bool isDirectional_;

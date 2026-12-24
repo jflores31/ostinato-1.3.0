@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "protocollistiterator.h"
 #include "streambase.h"
+#include "streamrandom.h"
 
 #include "bswap.h"
 
@@ -34,6 +35,17 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define qDebug(...)
 #endif
 #endif
+
+// The frames after which a variable field repeats, at most INT_MAX
+static int variablePeriod(const OstProto::VariableField &vf)
+{
+    // An empty list leaves the field alone (0 counts as 1 in lcmCount())
+    const quint64 values = vf.mode() == OstProto::VariableField::kList
+        ? quint64(vf.list_values_size()) : qMax(vf.count(), 1u);
+
+    return int(qMin(values * qMax(vf.repeat(), 1u),
+                    quint64((std::numeric_limits<int>::max)())));
+}
 
 /*!
   \class AbstractProtocol
@@ -415,7 +427,8 @@ void AbstractProtocol::appendVariableField(const OstProto::VariableField &vf)
     // Update the cached value, if there is one: -1 means not calculated, and
     // protocolFrameVariableCount() then counts all the fields
     if (_frameVariableCount > 0)
-        _frameVariableCount = lcmCount(_frameVariableCount, vf.count());
+        _frameVariableCount = lcmCount(_frameVariableCount,
+                                       variablePeriod(vf));
 }
 
 /*!
@@ -445,7 +458,7 @@ void AbstractProtocol::removeVariableField(int index)
         _data.add_variable_field()->CopyFrom(temp.variable_field(i));
         // Recalculate the cached value
         _frameVariableCount = lcmCount(_frameVariableCount,
-                                       _data.variable_field(i).count());
+                                    variablePeriod(_data.variable_field(i)));
     }
 }
 
@@ -704,10 +717,7 @@ QByteArray AbstractProtocol::protocolFrameValue(int streamIndex, bool forCksum,
 
     // Overwrite proto with the variable fields, if any
     for (int i = 0; i < _data.variable_field_size(); i++)
-    {
-        OstProto::VariableField vf = _data.variable_field(i);
-        varyProtocolFrameValue(proto, streamIndex, vf);
-    }
+        varyProtocolFrameValue(proto, streamIndex, i, _data.variable_field(i));
 
     return proto;
 }
@@ -756,7 +766,7 @@ int AbstractProtocol::protocolFrameVariableCount() const
     _frameVariableCount = 1;
     for (int i = 0; i < _data.variable_field_size(); i++)
         _frameVariableCount = lcmCount(_frameVariableCount,
-                                       _data.variable_field(i).count());
+                                    variablePeriod(_data.variable_field(i)));
 
     return _frameVariableCount;
 }
@@ -1152,13 +1162,19 @@ int AbstractProtocol::lcmCount(qint64 u, qint64 v)
  * moving it into the header file and thereby keeping the header file
  * clean
  */
-template <typename T>
-bool varyCounter(QString protocolName, QByteArray &buf, int frameIndex, 
-                 const OstProto::VariableField &varField)
+template <typename T, typename Random>
+bool varyCounter(QString protocolName, QByteArray &buf, int frameIndex,
+                 const OstProto::VariableField &varField, Random random)
 {
-    int x = (frameIndex % varField.count()) * varField.step();
+    // Each value is kept for 'repeat' frames; a count of 0 counts as 1
+    const uint index = uint(frameIndex) / qMax(varField.repeat(), 1u);
+    int x = (index % qMax(varField.count(), 1u)) * varField.step();
 
     T oldfv, newfv;
+
+    if (varField.mode() == OstProto::VariableField::kList
+            && varField.list_values_size() == 0)
+        return false; // nothing to put there
 
     if ((varField.offset() + sizeof(T)) > uint(buf.size()))
     {
@@ -1167,9 +1183,7 @@ bool varyCounter(QString protocolName, QByteArray &buf, int frameIndex,
         return false;
     }
 
-    oldfv = *((T*)((uchar*)buf.constData() + varField.offset()));
-    if (sizeof(T) > sizeof(quint8))
-        oldfv = qFromBigEndian(oldfv);
+    oldfv = qFromBigEndian<T>(buf.constData() + varField.offset());
 
     switch(varField.mode())
     {
@@ -1182,8 +1196,14 @@ bool varyCounter(QString protocolName, QByteArray &buf, int frameIndex,
                 | ((varField.value() - x) & varField.mask());
             break;
         case OstProto::VariableField::kRandom:
-            newfv = (oldfv & ~varField.mask()) 
-                | ((varField.value() + QRandomGenerator::global()->generate()) & varField.mask());
+            newfv = (oldfv & ~varField.mask())
+                | ((varField.value() + random(index)) & varField.mask());
+            break;
+        case OstProto::VariableField::kList:
+            newfv = (oldfv & ~varField.mask())
+                | (varField.list_values(
+                        int(index % uint(varField.list_values_size())))
+                    & varField.mask());
             break;
         default:
             qWarning("%s Unsupported varField mode %d", 
@@ -1202,23 +1222,54 @@ bool varyCounter(QString protocolName, QByteArray &buf, int frameIndex,
 }
 
 void AbstractProtocol::varyProtocolFrameValue(QByteArray &buf, int frameIndex,
-        const OstProto::VariableField &varField) const
+        int number, const OstProto::VariableField &varField) const
 {
+    const auto random = [&](uint index) -> quint32 {
+        const quint32 what = 0x8000 + quint32(number);
+        // A value kept for several frames cannot come from the global
+        // generator: without a seed, the address of this object gives it
+        if (varField.repeat() > 1 && !(mpStream && mpStream->hasRandomSeed()))
+            return quint32(streamRandom(
+                quint64(reinterpret_cast<quintptr>(this)), what, index));
+        return quint32(frameRandom(what, index));
+    };
 
     switch (varField.type()) {
     case OstProto::VariableField::kCounter8:
-        varyCounter<quint8>(shortName(), buf, frameIndex, varField);
+        varyCounter<quint8>(shortName(), buf, frameIndex, varField, random);
         break;
     case OstProto::VariableField::kCounter16:
-        varyCounter<quint16>(shortName(), buf, frameIndex, varField);
+        varyCounter<quint16>(shortName(), buf, frameIndex, varField, random);
         break;
     case OstProto::VariableField::kCounter32:
-        varyCounter<quint32>(shortName(), buf, frameIndex, varField);
+        varyCounter<quint32>(shortName(), buf, frameIndex, varField, random);
         break;
     default:
         break;
     }
 
     return;
+}
+
+// The protocols before this one; inside a combo protocol, after those of the
+// protocols that are not. It tells apart the random values of two protocols
+quint32 AbstractProtocol::randomOrder() const
+{
+    quint32 before = 0;
+    for (const AbstractProtocol *p = prev; p; p = p->prev)
+        before++;
+
+    return parent ? 64 + 2 * parent->randomOrder() + before : before;
+}
+
+quint64 AbstractProtocol::frameRandom(quint32 what, quint64 index,
+                                      bool wide) const
+{
+    if (mpStream && mpStream->hasRandomSeed())
+        return streamRandom(mpStream->randomSeed(),
+                            (randomOrder() + 1) << 16 | what, index);
+
+    QRandomGenerator *global = QRandomGenerator::global();
+    return wide ? global->generate64() : global->generate();
 }
 

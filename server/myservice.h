@@ -46,6 +46,9 @@ public:
     // connection threads, so it needs no lock.
     void setRpcTokens(const QList<QByteArray> &tokens) { rpcTokens_ = tokens; }
 
+    // How long startTransmit() waits for the engines it started (tests)
+    void setEngineStartTimeout(int msecs) { engineStartTimeoutMs_ = msecs; }
+
     /* Methods provided by the service */
     virtual void getPortIdList(::google::protobuf::RpcController* controller,
         const ::OstProto::Void* request,
@@ -54,6 +57,10 @@ public:
     virtual void getPortConfig(::google::protobuf::RpcController* controller,
         const ::OstProto::PortIdList* request,
         ::OstProto::PortConfigList* response,
+        ::google::protobuf::Closure* done);
+    virtual void getCapabilities(::google::protobuf::RpcController* controller,
+        const ::OstProto::PortIdList* request,
+        ::OstProto::PortCapabilitiesList* response,
         ::google::protobuf::Closure* done);
     virtual void modifyPort(::google::protobuf::RpcController* /*controller*/,
         const ::OstProto::PortConfigList* request,
@@ -189,6 +196,10 @@ signals:
 
 private:
     QString frameValueErrorNotes(int portId, int error);
+    bool isTransmitOn(int portId) const;    // under the read lock of the port
+    // Waits for the engines of these ports to start, with one deadline and no
+    // lock held in between; returns the notes of those that did not
+    QString waitForEngines(const QList<int> &ports);
 
     /* 
      * NOTES:
@@ -204,6 +215,8 @@ private:
     QList<QReadWriteLock*>  portLock;
 
     QList<QByteArray> rpcTokens_;
+    static constexpr int kEngineStartTimeoutMs = 10000;
+    int engineStartTimeoutMs_ = kEngineStartTimeoutMs;
 };
 
 #endif

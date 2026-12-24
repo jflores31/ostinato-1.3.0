@@ -1,0 +1,59 @@
+{
+    "streams": [
+        {
+            "checksum": {
+                "kind": "l4",
+                "l3": 14,
+                "l4": 34,
+                "type": "udp"
+            },
+            "fields": [
+                {
+                    "init": 100,
+                    "mask": 4095,
+                    "max": 111,
+                    "min": 100,
+                    "offset": 42,
+                    "op": "inc",
+                    "size": 2,
+                    "step": 3
+                },
+                {
+                    "init": 200,
+                    "mask": 255,
+                    "max": 200,
+                    "min": 191,
+                    "offset": 44,
+                    "op": "dec",
+                    "size": 1,
+                    "step": 2
+                },
+                {
+                    "mask": 16776960,
+                    "max": 4294967295,
+                    "min": 0,
+                    "offset": 46,
+                    "op": "random",
+                    "size": 4
+                },
+                {
+                    "mask": 65535,
+                    "offset": 50,
+                    "op": "list",
+                    "size": 2,
+                    "values": [
+                        7,
+                        300,
+                        1
+                    ]
+                }
+            ],
+            "mode": "burst",
+            "next": null,
+            "packet": "00112233445500aabbccddee08004500002e04d200007f1100000a0000010a00000200000000001a00001064c8781200007800070505123456781234",
+            "packets": 10,
+            "pps": 1,
+            "self_start": true
+        }
+    ]
+}

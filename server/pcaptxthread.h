@@ -23,10 +23,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "abstractport.h"
 #include "packetsequence.h"
 #include "statstuple.h"
+#include "txpacket.h"
 
 #include <QMutex>
 #include <QThread>
 #include <pcap.h>
+
+#include <atomic>
+
+class PcapTxStats;
 
 class PcapTxThread: public QThread
 {
@@ -51,7 +56,8 @@ public:
 
     void setHandle(pcap_t *handle);
 
-    void setStats(StatsTuple *stats);
+    // sampler copies them when a transmit ends
+    void setStats(StatsTuple *stats, PcapTxStats *sampler);
 
     StreamStats streamStats(); // reset on read
 
@@ -61,6 +67,7 @@ public:
     void stop();
     bool isRunning();
     double lastTxDuration();
+    TxWindowStats txWindows() const { return windows_.stats(); }
 
 private:
     enum State
@@ -98,21 +105,24 @@ private:
     int returnToQIdx_;
     quint64 loopDelay_; // in nanosecs
 
-    void (*udelayFn_)(unsigned long);
+    void (*udelayFn_)(unsigned long){udelay};
 
     bool usingInternalHandle_;
     pcap_t *handle_;
     bool sendQueueUsable_{false}; // link type of handle_ takes a send queue
-    volatile bool stop_;
-    volatile State state_;
+    std::atomic<bool> stop_;
+    std::atomic<State> state_;
 
     bool trackStreamStats_;
-    StatsTuple *stats_;
+    StatsTuple *stats_{nullptr};
+    PcapTxStats *sampler_{nullptr};
     StreamStats streamStats_;
     QMutex streamStatsLock_;
-    quint8 ttagId_{0};
+    TtagIds ttagIds_; // never cleared
 
     double lastTxDuration_{0.0}; // in secs
+    TimeStamp startTime_; // of the current transmit
+    TxWindows windows_;
 
     // XXX: Ttag Marker config derived; not updated during Tx
     int firstTtagPkt_;
@@ -121,6 +131,10 @@ private:
     // XXX: Ttag related; updated during Tx
     int ttagMarkerIndex_;
     quint64 nextTtagPkt_{0};
+
+    // Sequence numbers of the list: built with it, updated during Tx
+    SequenceCounters sequence_;
+    friend class TestPcapBackend; // reads the list and its counters
 
     // XXX: Updated during Tx, only by the Tx thread. stats_->pkts counts
     // only the packets sent; txPktsAttempted_ counts every packet passed

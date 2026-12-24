@@ -74,7 +74,10 @@ inline RpcHeader readRpcHeader(const char *in, RpcFraming f)
 // client and set by drone in its answer is in force. Every other bit is
 // reserved: senders leave it 0, receivers ignore it.
 constexpr quint32 kRpcFeatureCallId = 1u << 0;
-constexpr quint32 kRpcFeaturesSupported = kRpcFeatureCallId;
+// drone has getCapabilities() (ADR-0005); independent of the v2 frame
+constexpr quint32 kRpcFeatureCapabilities = 1u << 1;
+constexpr quint32 kRpcFeaturesSupported =
+    kRpcFeatureCallId | kRpcFeatureCapabilities;
 
 // The client numbers its calls from 1 and skips 0 when the counter wraps
 constexpr quint32 rpcNextCallId(quint32 id)

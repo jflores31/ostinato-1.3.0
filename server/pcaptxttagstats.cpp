@@ -112,7 +112,6 @@ _skip_filter:
                     // See similar check in PcapRxStats for details
                     if (ttagId >> 8 != uint(portId_))
                         break;
-                    ttagId &= 0xFF;
 #endif
                     timing_->recordTxTime(portId_, guid, ttagId, hdr->ts);
                 }

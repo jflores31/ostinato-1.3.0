@@ -33,6 +33,7 @@ private slots:
     void windowsLongDurations();
     void windowsEndBeforeStartIsZero();
     void windowsZeroFrequencyIsZero();
+    void linuxClockIsMonotonic();
     void linuxDurations();
     void timevalDiff_data();
     void timevalDiff();
@@ -120,17 +121,44 @@ void TestTimestamp::windowsZeroFrequencyIsZero()
 #endif
 }
 
+void TestTimestamp::linuxClockIsMonotonic()
+{
+#ifdef Q_OS_LINUX
+    // Between two readings of CLOCK_MONOTONIC, which the clock of the system
+    // is far from
+    struct timespec before, after;
+    TimeStamp stamp;
+    clock_gettime(CLOCK_MONOTONIC, &before);
+    getTimeStamp(&stamp);
+    clock_gettime(CLOCK_MONOTONIC, &after);
+
+    const TimeStamp zero{};
+    const auto usec = [](const struct timespec &t) {
+        return qint64(t.tv_sec) * 1000000 + t.tv_nsec / 1000;
+    };
+    QVERIFY(udiffTimeStamp(&zero, &stamp) >= usec(before));
+    QVERIFY(udiffTimeStamp(&zero, &stamp) <= usec(after));
+#else
+    QSKIP("Linux only");
+#endif
+}
+
 void TestTimestamp::linuxDurations()
 {
 #ifdef Q_OS_LINUX
     TimeStamp a, b;
-    a.tv_sec = 10; a.tv_usec = 0;
-    b.tv_sec = 9; b.tv_usec = 500000;
+    a.tv_sec = 10; a.tv_nsec = 0;
+    b.tv_sec = 9; b.tv_nsec = 500000000;
     QCOMPARE(udiffTimeStamp(&a, &b), qint64(0));
 
-    a.tv_sec = 0; a.tv_usec = 0;
-    b.tv_sec = 5000; b.tv_usec = 0;
+    a.tv_sec = 0; a.tv_nsec = 0;
+    b.tv_sec = 5000; b.tv_nsec = 0;
     QCOMPARE(udiffTimeStamp(&a, &b), qint64(5000000000LL));
+
+    // Borrows a second; the nanoseconds below a microsecond are cut
+    a.tv_sec = 1; a.tv_nsec = 900000000;
+    b.tv_sec = 3; b.tv_nsec = 100000999;
+    QCOMPARE(udiffTimeStamp(&a, &b), qint64(1200000));
 #else
     QSKIP("Linux only");
 #endif
@@ -220,9 +248,9 @@ void TestTimestamp::streamTimingLatencyAbove2s()
     QVERIFY(st->recordTxTime(1, 5, 1, tx1));
     QVERIFY(st->recordRxTime(1, 5, 1, rx1));
 
-    StreamTiming::Stats s = st->stats(1, 5);
-    QCOMPARE(s.latency, quint64(2375000000ULL));
-    QCOMPARE(s.jitter, quint64(2750000000ULL));
+    const LatencySummary s = st->stats(1, 5);
+    QCOMPARE(s.meanNs, 2375000000.0);
+    QCOMPARE(s.ipdvMeanAbsNs, 2750000000.0);
 }
 
 QTEST_GUILESS_MAIN(TestTimestamp)

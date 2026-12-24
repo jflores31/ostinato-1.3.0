@@ -74,7 +74,7 @@ PortStatsWindow::PortStatsWindow(PortGroupList *pgl, QWidget *parent)
                             QSet<int>({
                                 e_STAT_FRAMES_SENT,
                                 e_STAT_FRAME_SEND_RATE,
-                                e_STAT_RX_DROPS}),
+                                e_STAT_TX_FAILURES}),
                             this));
 
     statusDelegate = new IconOnlyDelegate(this);

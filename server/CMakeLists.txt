@@ -38,6 +38,7 @@ qt_add_executable(drone
     portmanager.cpp
     abstractport.cpp
     pcapport.cpp
+    pcapbackend.cpp
     pcapsession.cpp
     pcaptransmitter.cpp
     pcaprxstats.cpp
@@ -58,6 +59,14 @@ qt_add_executable(drone
     myservice.cpp
     pcapextra.cpp
     packetbuffer.cpp
+    externaljob.cpp
+    jobstore.cpp
+    nicinventory.cpp
+    engines/engineport.cpp
+    engines/enginescript.cpp
+    engines/moongen.cpp
+    engines/scriptbackend.cpp
+    engines/trexstl.cpp
 )
 target_include_directories(drone PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(drone PRIVATE
@@ -68,6 +77,13 @@ target_link_libraries(drone PRIVATE
     Qt6::Network
     Qt6::Xml
     )
+
+# The scripts of the external engines, next to drone as in the distribution
+configure_file(engines/trex/ost_trex_run.py
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/engines/trex/ost_trex_run.py COPYONLY)
+# COPYONLY: drone fills in its @marks@, not CMake
+configure_file(engines/moongen/ost_moongen.lua.in
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/engines/moongen/ost_moongen.lua.in COPYONLY)
 
 if(WIN32)
     # drone.rc refers to the icon as ../client/icons/logo.ico

@@ -31,20 +31,117 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "../common/abstractprotocol.h"
 #endif
 
-#include "../common/framevalueattrib.h"
+#include "../common/enginecapabilities.h"
+#include "../common/protocolmanager.h"
 #include "../common/streambase.h"
 #include "../rpc/pbrpccontroller.h"
 #include "device.h"
 #include "devicemanager.h"
+#include "nicinventory.h"
+#include "pcapbackend.h"
 #include "portmanager.h"
 #include "versioncheck.h"
 
+#include <QDeadlineTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSet>
 #include <QStringList>
+#include <QSysInfo>
 #include <QThread>
+
+#include <algorithm>
+#include <map>
 
 
 extern Drone *drone;
 #include "version.h"
+
+namespace {
+
+// The ids of a request, each one once and in the order they first come: an id
+// repeated all over a 64 MiB request would ask for several GB of replies
+template <typename Ids>
+QList<int> uniqueIds(const Ids &ids)
+{
+    QList<int> unique;
+    QSet<int> seen;
+    for (const auto &item : ids) {
+        const int id = int(item.id());
+        if (seen.contains(id))
+            continue;
+        seen.insert(id);
+        unique.append(id);
+    }
+    return unique;
+}
+
+// agent_json: what this drone is. No name of the computer or of a user, and no
+// path: any client may ask
+QByteArray agentJson(const QList<AbstractPort*> &ports,
+                     const QList<QReadWriteLock*> &locks)
+{
+    constexpr qsizetype kMaxInterrupted = 20;
+    PortManager *manager = PortManager::instance();
+
+    std::map<std::pair<QString, QString>, QJsonArray> enginePorts;
+    QJsonArray nics;
+    for (int id = 0; id < ports.size(); id++) {
+        locks[id]->lockForRead();
+        const EngineCapabilities caps = manager->backend(id)->capabilities();
+        const QString name = ports[id]->name();
+        locks[id]->unlock();
+        enginePorts[{caps.engineId, caps.engineVersion}].append(id);
+        QJsonObject nic = nicInfo(name).toJson();
+        if (!nic.isEmpty()) {
+            nic.insert("port_id", id);
+            nics.append(nic);
+        }
+    }
+    QJsonArray engines;
+    for (const auto &[engine, ids] : enginePorts)
+        engines.append(QJsonObject{{"engine_id", engine.first},
+            {"engine_version", engine.second}, {"ports", ids}});
+
+    QJsonArray excluded;
+    for (const ExcludedPort &port : manager->excludedPorts())
+        excluded.append(QJsonObject{{"name", port.name},
+            {"description", port.description}, {"reason", port.reason}});
+
+    const QList<InterruptedJob> &jobs = manager->interruptedJobs();
+    const qsizetype shown = std::min(jobs.size(), kMaxInterrupted);
+    QJsonArray interrupted;
+    for (const InterruptedJob &job : jobs.first(shown)) {
+        if (job.program.isEmpty()) {    // of a damaged record
+            interrupted.append(QJsonObject());
+            continue;
+        }
+        // only the name of the file: its folder often has that of the user
+        const qsizetype slash = std::max(job.program.lastIndexOf('/'),
+                                         job.program.lastIndexOf('\\'));
+        interrupted.append(QJsonObject{{"port", job.port},
+            {"program", job.program.mid(slash + 1)},
+            {"started_at", job.startedAt.toUTC().toString(Qt::ISODate)}});
+    }
+
+    QJsonObject agent{
+        {"drone_version", version},
+        {"drone_revision", revision},
+        {"os", QSysInfo::prettyProductName()},
+        {"kernel", QSysInfo::kernelVersion()},
+        {"arch", QSysInfo::currentCpuArchitecture()},
+        {"engines", engines},
+        {"nics", nics},
+        {"excluded_ports", excluded},
+        {"problems", QJsonArray::fromStringList(manager->problems())},
+        {"interrupted_jobs", interrupted}};
+    if (jobs.size() > shown)
+        agent.insert("interrupted_jobs_omitted", jobs.size() - shown);
+    return QJsonDocument(agent).toJson(QJsonDocument::Compact);
+}
+
+} // namespace
 
 MyService::MyService()
 {
@@ -68,6 +165,13 @@ MyService::~MyService()
     //! \todo Use a singleton destroyer instead 
     // http://www.research.ibm.com/designpatterns/pubs/ph-jun96.txt
     delete PortManager::instance();
+}
+
+bool MyService::isTransmitOn(int portId) const
+{
+    // another client may be preparing the port
+    QReadLocker lock(portLock.at(portId));
+    return portInfo.at(portId)->isTransmitOn();
 }
 
 void MyService::getPortIdList(::google::protobuf::RpcController* /*controller*/,
@@ -98,12 +202,9 @@ void MyService::getPortConfig(::google::protobuf::RpcController* /*controller*/,
 {
     qDebug("In %s", Q_FUNC_INFO);
 
-    for (int i = 0; i < request->port_id_size(); i++)
+    for (int id : uniqueIds(request->port_id()))
     {
-        int id;
-
-        id = request->port_id(i).id();
-        if (id < portInfo.size())
+        if ((id >= 0) && (id < portInfo.size()))
         {
             OstProto::Port    *p;
 
@@ -113,6 +214,34 @@ void MyService::getPortConfig(::google::protobuf::RpcController* /*controller*/,
             portLock[id]->unlock();
         }
         // XXX: no way to inform RPC caller of an invalid port!
+    }
+
+    done->Run();
+}
+
+void MyService::getCapabilities(::google::protobuf::RpcController* /*controller*/,
+    const ::OstProto::PortIdList* request,
+    ::OstProto::PortCapabilitiesList* response,
+    ::google::protobuf::Closure* done)
+{
+    qDebug("In %s", Q_FUNC_INFO);
+
+    if (request->port_id().empty())
+        response->set_agent_json(agentJson(portInfo, portLock).toStdString());
+
+    for (int id : uniqueIds(request->port_id()))
+    {
+        if ((id >= 0) && (id < portInfo.size()))
+        {
+            portLock[id]->lockForRead();
+            const EngineCapabilities caps =
+                PortManager::instance()->backend(id)->capabilities();
+            portLock[id]->unlock();
+            auto *port = response->add_port_capabilities();
+            port->mutable_port_id()->set_id(id);
+            port->set_manifest_json(QJsonDocument(caps.toJson())
+                .toJson(QJsonDocument::Compact).toStdString());
+        }
     }
 
     done->Run();
@@ -138,11 +267,13 @@ void MyService::modifyPort(::google::protobuf::RpcController* /*controller*/,
 
         port = request->port(i);
         id = port.port_id().id();
-        if (id < portInfo.size())
+        if ((id >= 0) && (id < portInfo.size()))
         {
             bool dirty;
 
+            portLock[id]->lockForWrite();
             if (!portInfo[id]->canModify(port, &dirty)) {
+                portLock[id]->unlock();
                 qDebug("Port %d cannot be modified - stop tx and retry", id);
                 error = true;
                 notes += QString("Port %1 modify: operation disallowed on "
@@ -150,7 +281,6 @@ void MyService::modifyPort(::google::protobuf::RpcController* /*controller*/,
                 continue;
             }
 
-            portLock[id]->lockForWrite();
             portInfo[id]->modify(port);
             portLock[id]->unlock();
             notif->mutable_port_id_list()->add_port_id()->set_id(id);
@@ -225,12 +355,12 @@ void MyService::getStreamConfig(::google::protobuf::RpcController* controller,
 
     response->mutable_port_id()->set_id(portId);
     portLock[portId]->lockForRead();
-    for (int i = 0; i < request->stream_id_size(); i++)
+    for (int id : uniqueIds(request->stream_id()))
     {
         StreamBase          *stream;
         OstProto::Stream    *s;
 
-        stream = portInfo[portId]->stream(request->stream_id(i).id());
+        stream = portInfo[portId]->stream(id);
         if (!stream)
             continue;        //! XXX: no way to inform RPC caller of invalid stream id
 
@@ -263,7 +393,7 @@ void MyService::addStream(::google::protobuf::RpcController* controller,
     if ((portId < 0) || (portId >= portInfo.size()))
         goto _invalid_port;
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();
@@ -327,7 +457,7 @@ void MyService::deleteStream(::google::protobuf::RpcController* controller,
     if ((portId < 0) || (portId >= portInfo.size()))
         goto _invalid_port;
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();
@@ -376,7 +506,7 @@ void MyService::modifyStream(::google::protobuf::RpcController* controller,
     if ((portId < 0) || (portId >= portInfo.size()))
         goto _invalid_port;
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();
@@ -433,9 +563,9 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
     // Hence clear stream stats before Tx.
     // XXX: clear stream stats on ALL ports in user provided list before
     // starting Tx on any of them
-    for (int i = 0; i < request->port_id_size(); i++)
+    const QList<int> portIds = uniqueIds(request->port_id());
+    for (int portId : portIds)
     {
-        int portId = request->port_id(i).id();
         if ((portId < 0) || (portId >= portInfo.size())) {
             error = true;
             notes += QString("Port %1 start transmit: invalid port\n")
@@ -446,26 +576,44 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
         portLock[portId]->lockForWrite();
         portInfo[portId]->resetStreamStatsAll();
         portLock[portId]->unlock();
+        // Also what this port sent and others received
+        StreamTiming::instance()->newJob(uint(portId));
     }
 
-    for (int i = 0; i < request->port_id_size(); i++)
+    QList<int> starting;    // by this call, their engine not up yet
+    for (int portId : portIds)
     {
-        int frameError = 0;
-        int portId = request->port_id(i).id();
-
         if ((portId < 0) || (portId >= portInfo.size())) {
             continue;
         }
 
+        BackendResult result;
         portLock[portId]->lockForWrite();
-        if (portInfo[portId]->isDirty())
-            frameError = portInfo[portId]->updatePacketList();
-        portInfo[portId]->startTransmit();
-        portLock[portId]->unlock();
-        if (frameError) {
-            error = true;
-            notes += frameValueErrorNotes(portId, frameError);
+        TrafficBackend *backend = PortManager::instance()->backend(portId);
+        // A port that transmits is left alone: its packet list is in use
+        if (backend->state() != JobState::Running) {
+            result = backend->prepare();
+            if (result.ok) {
+                const BackendResult started = backend->start();
+                if (!started.ok)
+                    result = started;
+                else if (backend->isStarting())
+                    starting.append(portId);
+            }
         }
+        portLock[portId]->unlock();
+
+        const QString text = result.ok ? result.warning : result.error;
+        if (!text.isEmpty()) {
+            error = true;
+            notes += QString("Port %1: ").arg(portId) + text + "\n";
+        }
+    }
+
+    if (!starting.isEmpty()) {
+        const QString failed = waitForEngines(starting);
+        error = error || !failed.isEmpty();
+        notes += failed;
     }
 
     if (error) {
@@ -478,6 +626,48 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
     done->Run();
 }
 
+QString MyService::waitForEngines(const QList<int> &ports)
+{
+    PortManager *manager = PortManager::instance();
+    const auto isStarting = [this, manager](int portId) {
+        QReadLocker lock(portLock[portId]);
+        return manager->backend(portId)->isStarting();
+    };
+    const QDeadlineTimer deadline(engineStartTimeoutMs_);
+    while (std::any_of(ports.cbegin(), ports.cend(), isStarting)
+           && !deadline.hasExpired())
+        QThread::msleep(50);
+
+    // Give up on all of them first: their stops then run side by side
+    QList<int> late;
+    for (int portId : ports) {
+        QWriteLocker lock(portLock[portId]);
+        if (manager->backend(portId)->isStarting()) {
+            manager->backend(portId)->requestStop();
+            late.append(portId);
+        }
+    }
+
+    QString notes;
+    for (int portId : ports) {
+        QString text;
+        if (late.contains(portId)) {
+            QWriteLocker lock(portLock[portId]);
+            const BackendResult stopped = manager->backend(portId)->stop();
+            text = QString("the engine did not start in %1 s")
+                       .arg(engineStartTimeoutMs_ / 1000.0);
+            if (!stopped.ok)    // it may still be transmitting
+                text += "; " + stopped.error;
+        } else {
+            QReadLocker lock(portLock[portId]);
+            text = manager->backend(portId)->failure();
+        }
+        if (!text.isEmpty())
+            notes += QString("Port %1: ").arg(portId) + text + "\n";
+    }
+    return notes;
+}
+
 void MyService::stopTransmit(::google::protobuf::RpcController* /*controller*/,
     const ::OstProto::PortIdList* request,
     ::OstProto::Ack* response,
@@ -488,6 +678,8 @@ void MyService::stopTransmit(::google::protobuf::RpcController* /*controller*/,
 
     qDebug("In %s", Q_FUNC_INFO);
 
+    // All the ports are asked to stop first, so that they stop side by side
+    QList<int> ports;
     for (int i = 0; i < request->port_id_size(); i++)
     {
         int portId;
@@ -501,8 +693,21 @@ void MyService::stopTransmit(::google::protobuf::RpcController* /*controller*/,
         }
 
         portLock[portId]->lockForWrite();
-        portInfo[portId]->stopTransmit();
+        PortManager::instance()->backend(portId)->requestStop();
         portLock[portId]->unlock();
+        ports.append(portId);
+    }
+
+    for (int portId : std::as_const(ports))
+    {
+        portLock[portId]->lockForWrite();
+        const BackendResult result =
+            PortManager::instance()->backend(portId)->stop();
+        portLock[portId]->unlock();
+        if (!result.ok) {
+            error = true;
+            notes += QString("Port %1: ").arg(portId) + result.error + "\n";
+        }
     }
 
     if (error) {
@@ -521,11 +726,19 @@ int MyService::stopTransmitOnAllPorts()
     for (int i = 0; i < portInfo.size(); i++)
     {
         portLock[i]->lockForWrite();
-        if (portInfo[i]->isTransmitOn()) {
-            portInfo[i]->stopTransmit();
+        if (portInfo[i]->isTransmitOn())
             stopped++;
-        }
+        PortManager::instance()->backend(i)->requestStop();
         portLock[i]->unlock();
+    }
+
+    for (int i = 0; i < portInfo.size(); i++)
+    {
+        portLock[i]->lockForWrite();
+        const BackendResult result = PortManager::instance()->backend(i)->stop();
+        portLock[i]->unlock();
+        if (!result.ok)
+            qWarning("Port %d: %s", i, qPrintable(result.error));
     }
 
     return stopped;
@@ -638,19 +851,17 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
 {
     //qDebug("In %s", Q_FUNC_INFO);
 
-    for (int i = 0; i < request->port_id_size(); i++)
+    for (int portId : uniqueIds(request->port_id()))
     {
-        int     portId;
         AbstractPort::PortStats stats;
         OstProto::PortStats     *s;
         OstProto::PortState     *st;
 
-        portId = request->port_id(i).id();
         if ((portId < 0) || (portId >= portInfo.size()))
             continue; // XXX: no way to inform RPC caller of invalid port
 
         s = response->add_port_stats();
-        s->mutable_port_id()->set_id(request->port_id(i).id());
+        s->mutable_port_id()->set_id(portId);
 
         st = s->mutable_state(); 
         portLock[portId]->lockForRead();
@@ -659,6 +870,12 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
         st->set_is_capture_on(portInfo[portId]->isCaptureOn()); 
 
         portInfo[portId]->stats(&stats);
+        // None while it transmits: the TX thread writes it when it ends
+        const double txDuration = st->is_transmit_on() ?
+                0 : portInfo[portId]->lastTransmitDuration();
+        const TxWindowStats windows = portInfo[portId]->txWindows();
+        const QString txError =
+            PortManager::instance()->backend(portId)->failure();
         portLock[portId]->unlock();
 
 #if 0
@@ -675,6 +892,17 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
         s->set_tx_bytes(stats.txBytes);
         s->set_tx_pps(stats.txPps);
         s->set_tx_bps(stats.txBps);
+        s->set_tx_attempts(stats.txAttempts);
+        s->set_tx_failures(stats.txFailures);
+        if (txDuration > 0)
+            s->set_tx_duration(txDuration);
+        if (windows.count > 0) {
+            s->set_tx_windows(windows.count);
+            s->set_tx_window_pps_min(windows.minPps);
+            s->set_tx_window_pps_max(windows.maxPps);
+        }
+        if (!txError.isEmpty())
+            s->set_tx_error(txError.toStdString());
 
         s->set_rx_drops(stats.rxDrops);
         s->set_rx_errors(stats.rxErrors);
@@ -729,19 +957,16 @@ void MyService::getStreamStats(
 {
     qDebug("In %s", Q_FUNC_INFO);
 
-    for (int i = 0; i < request->port_id_list().port_id_size(); i++)
+    const QList<int> guids = uniqueIds(request->stream_guid());
+    for (int portId : uniqueIds(request->port_id_list().port_id()))
     {
-        int portId;
-
-        portId = request->port_id_list().port_id(i).id();
         if ((portId < 0) || (portId >= portInfo.size()))
             continue; // XXX: no way to inform RPC caller of invalid port
 
         portLock[portId]->lockForRead();
-        if (request->stream_guid_size())
-            for (int j = 0; j < request->stream_guid_size(); j++)
-                portInfo[portId]->streamStats(request->stream_guid(j).id(),
-                                              response);
+        if (!guids.isEmpty())
+            for (int guid : guids)
+                portInfo[portId]->streamStats(uint(guid), response);
         else
             portInfo[portId]->streamStatsAll(response);
         portLock[portId]->unlock();
@@ -821,7 +1046,7 @@ void MyService::build(::google::protobuf::RpcController* controller,
     if ((portId < 0) || (portId >= portInfo.size()))
         goto _invalid_port;
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();
@@ -917,11 +1142,11 @@ void MyService::getDeviceGroupConfig(
 
     response->mutable_port_id()->set_id(portId);
     portLock[portId]->lockForRead();
-    for (int i = 0; i < request->device_group_id_size(); i++)
+    for (int id : uniqueIds(request->device_group_id()))
     {
         const OstProto::DeviceGroup *dg;
 
-        dg = devMgr->deviceGroup(request->device_group_id(i).id());
+        dg = devMgr->deviceGroup(uint(id));
         if (!dg)
             continue; // XXX: no way to inform RPC caller of invalid dgid
 
@@ -957,7 +1182,7 @@ void MyService::addDeviceGroup(
 
     devMgr = portInfo[portId]->deviceManager();
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();
@@ -1021,7 +1246,7 @@ void MyService::deleteDeviceGroup(
 
     devMgr = portInfo[portId]->deviceManager();
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();
@@ -1075,7 +1300,7 @@ void MyService::modifyDeviceGroup(
 
     devMgr = portInfo[portId]->deviceManager();
 
-    if (portInfo[portId]->isTransmitOn())
+    if (isTransmitOn(portId))
         goto _port_busy;
 
     portLock[portId]->lockForWrite();
@@ -1252,34 +1477,12 @@ _invalid_port:
 
 QString MyService::frameValueErrorNotes(int portId, int error)
 {
-    if (!error)
+    const QString text = packetListErrorText(
+        error, portInfo[portId]->packetListMemoryLimit());
+    if (text.isEmpty())
         return QString();
 
-    QString pfx = QString("Port %1: ").arg(portId);
-    auto errorFlags = static_cast<FrameValueAttrib::ErrorFlags>(error);
-
-    if (errorFlags & FrameValueAttrib::MemoryLimitError)
-        return pfx + QString("Error building packet buffers - more than %1 MiB "
-                             "needed, the packet list memory limit "
-                             "(PacketList/MaxMemory in drone.ini)\n")
-                         .arg(portInfo[portId]->packetListMemoryLimit() >> 20);
-
-    if (errorFlags & FrameValueAttrib::OutOfMemoryError)
-        return pfx + "Error building packet buffers - out of buffer memory\n";
-
-    // If smac resolve fails, dmac will always fail - so check that first
-    // and report only that so as not to confuse users (they may not realize
-    // that without a source device, we have no ARP table to lookup for dmac)
-
-    if (errorFlags & FrameValueAttrib::UnresolvedSrcMacError)
-        return pfx + "Source mac resolve failed for one or more "
-                     "streams - Device matching stream's source IP not found\n";
-
-    if (errorFlags & FrameValueAttrib::UnresolvedDstMacError)
-        return pfx + "Destination mac resolve failed for one or more "
-                     "streams - possible ARP/ND failure\n";
-
-    return QString();
+    return QString("Port %1: ").arg(portId) + text + "\n";
 }
 
 /*

@@ -25,8 +25,9 @@ message VersionInfo {
     required string version = 1;
     optional string client_name = 2;
     optional string auth_token = 3;
-    // RPC features the client offers (bit 0: the v2 frame, with call ids; see
-    // rpc/rpcframe.h). Absent from 1.3.0 and python-ostinato clients.
+    // RPC features the client offers (bit 0: the v2 frame, with call ids;
+    // bit 1: getCapabilities; see rpc/rpcframe.h). Absent from 1.3.0 and
+    // python-ostinato clients.
     optional uint32 rpc_features = 4;
 }
 
@@ -55,8 +56,9 @@ message StreamCore {
         e_fl_dec = 2;
         e_fl_random = 3;
         e_fl_imix = 4;
+        e_fl_list = 5; // the lengths of length_list
     }
-    
+
     // Basics
     optional string name = 1;
     optional bool is_enabled = 2;
@@ -67,6 +69,18 @@ message StreamCore {
     optional uint32 frame_len = 15 [default = 64];
     optional uint32 frame_len_min = 16 [default = 64];
     optional uint32 frame_len_max = 17 [default = 1518];
+
+    // With a seed everything random in the frames of the stream repeats
+    // (common/streamrandom.h); without it, as in 1.3.0
+    optional uint64 random_seed = 18;
+    optional uint32 random_algorithm = 19 [default = 1]; // 1: SplitMix64 v1
+    // Used with e_fl_list
+    repeated LengthEntry length_list = 20;
+}
+
+message LengthEntry {
+    required uint32 length = 1; // FCS included
+    optional uint32 weight = 2 [default = 1];
 }
 
 message StreamControl {
@@ -113,6 +127,7 @@ message VariableField {
         kIncrement = 0;
         kDecrement = 1;
         kRandom = 2;
+        kList = 3; // the values of list_values
     }
 
     optional Type type = 1 [default = kCounter8];
@@ -122,6 +137,8 @@ message VariableField {
     optional Mode mode = 5 [default = kIncrement];
     optional uint32 count = 6 [default = 16];
     optional uint32 step = 7 [default = 1];
+    repeated uint32 list_values = 8; // used with kList
+    optional uint32 repeat = 9 [default = 1]; // frames each value is kept
 }
 
 message Protocol {
@@ -276,6 +293,19 @@ message PortStats {
     optional uint64 tx_bytes_nic = 24;
     optional uint64 tx_pps = 25;
     optional uint64 tx_bps = 26;
+    // Counted by drone since the last clearStats: the packets passed to the send
+    // call, and those of them that it did not send. tx_pkts is the counter of the
+    // interface on Linux and BSD, so there it can differ from their difference
+    optional uint64 tx_attempts = 27;
+    optional uint64 tx_failures = 28;
+    // Of the last transmit (clearStats keeps them): its duration in seconds,
+    // and the rate in windows of 1 s or a little more
+    optional double tx_duration = 29;
+    optional uint32 tx_windows = 30;
+    optional double tx_window_pps_min = 31;
+    optional double tx_window_pps_max = 32;
+    // Why the last transmit of an external engine broke; absent if it did not
+    optional string tx_error = 33;
 
     optional uint64 rx_drops = 100;
     optional uint64 rx_errors = 101;
@@ -308,6 +338,30 @@ message StreamStats {
     optional uint64 rx_bytes = 12;
     optional uint64 tx_pkts = 13;
     optional uint64 tx_bytes = 14;
+
+    // Only for a GUID whose packets have sequence numbers
+    optional uint64 rx_unique = 15;
+    optional uint64 rx_duplicates = 16;
+    optional uint64 rx_reordered = 17;
+    optional uint64 rx_max_reorder_depth = 18;
+    optional uint64 rx_late = 19;   // older than the window of drone
+    optional uint64 rx_stale = 20;  // of the transmit before
+    repeated uint64 rx_gap_histogram = 21; // 1, 2-3, 4-7, 8-15, 16 or more
+
+    // Latency of the samples of this port, in nanoseconds; only with samples.
+    // A percentile needs enough of them, IPDV (RFC 3393) needs two
+    optional uint64 latency_samples = 22;
+    optional sint64 latency_min = 23;
+    optional sint64 latency_max = 24;
+    optional uint64 latency_p50 = 25;
+    optional uint64 latency_p95 = 26;
+    optional uint64 latency_p99 = 27;
+    optional uint64 latency_p999 = 28;
+    optional double latency_stddev = 29;
+    optional sint64 ipdv_min = 30;
+    optional sint64 ipdv_max = 31;
+    optional uint64 ipdv_p99_abs = 32;
+    optional string timestamp_source = 33; // "software-pcap"
 }
 
 message StreamStatsList {
@@ -325,6 +379,18 @@ message Notification {
 
 message BuildConfig {
     required PortId port_id = 1;
+}
+
+message PortCapabilities {
+    required PortId port_id = 1;
+    // JSON document (common/enginecapabilities.h, ADR-0005)
+    optional string manifest_json = 2;
+}
+
+message PortCapabilitiesList {
+    repeated PortCapabilities port_capabilities = 1;
+    // JSON document about drone, only in the reply to an empty port list
+    optional string agent_json = 2;
 }
 
 /*
@@ -416,6 +482,9 @@ service OstService {
     rpc clearStreamStats(StreamGuidList) returns (Ack);
 
     rpc build(BuildConfig) returns (Ack);
+
+    // Capability manifest of each port (ADR-0005); kRpcFeatureCapabilities
+    rpc getCapabilities(PortIdList) returns (PortCapabilitiesList);
 
     // XXX: Add new RPCs at the end only to preserve backward compatibility
 }

@@ -546,7 +546,8 @@ bool DeviceManager::insertDevice(DeviceKey key, Device *device)
     deviceList_.insert(key, device);
     sortedDeviceList_.insert(key, device);
 
-    NullDevice bcastDevice = *(static_cast<NullDevice*>(device));
+    NullDevice bcastDevice(this);
+    static_cast<Device&>(bcastDevice) = *device;
     bcastDevice.setMac(kBcastMac);
 
     bcastList_.insert(bcastDevice.key(), device);
@@ -561,7 +562,8 @@ bool DeviceManager::deleteDevice(DeviceKey key)
         return false;
     sortedDeviceList_.take(key);
 
-    NullDevice bcastDevice = *(static_cast<NullDevice*>(device));
+    NullDevice bcastDevice(this);
+    static_cast<Device&>(bcastDevice) = *device;
     bcastDevice.setMac(kBcastMac);
     bcastList_.take(bcastDevice.key());
 

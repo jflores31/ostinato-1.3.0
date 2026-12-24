@@ -27,6 +27,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QString>
 #include <QTemporaryFile>
 
+#include "enginecapabilities.h"
 #include "stream.h"
 
 //class StreamModel;
@@ -51,6 +52,8 @@ class Port : public QObject {
     quint32        mPortGroupId;
     QString        mUserAlias;            // user defined
     bool           dirty_;
+    // Those of drone 1.3.0 until getCapabilities() answers, if it does
+    EngineCapabilities capabilities_ = legacyCapabilities();
 
     double avgPacketsPerSec_; 
     double avgBitsPerSec_;
@@ -158,6 +161,10 @@ public:
     }
 
     void protoDataCopyInto(OstProto::Port *data);
+
+    const EngineCapabilities &capabilities() const { return capabilities_; }
+    void setCapabilities(const EngineCapabilities &capabilities)
+        { capabilities_ = capabilities; }
 
     //! Used when config received from server
     // FIXME(MED): naming inconsistency - PortConfig/Stream; also retVal

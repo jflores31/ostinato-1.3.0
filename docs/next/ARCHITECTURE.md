@@ -1,6 +1,6 @@
 # Architecture of the current code
 
-Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04; "Build targets", "File formats", "Build and CI", "Tasks already applied" and "Target architecture" updated in OST-107 (Phase 2).
+Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04; "Build targets", "File formats", "Build and CI", "Tasks already applied" and "Target architecture" updated in OST-107 (Phase 2); the RPC, engine, statistics and agent sections and "Tasks already applied", in Phase 3 (OST-401 to OST-408).
 
 Evidence tags: **[observed]** checked in this repository with a `path:line`; **[documented]** from the Plan Maestro (section 16.2) or `CLAUDE.md`; **[not verified]**.
 
@@ -18,8 +18,9 @@ Evidence tags: **[observed]** checked in this repository with a `path:line`; **[
 | `ostinato` | GUI executable | `client/CMakeLists.txt:6` | link list at `client/CMakeLists.txt:76-87` |
 | `ostpcap` | INTERFACE library | `server/CMakeLists.txt:3` | libpcap or Npcap SDK |
 | `drone` | agent executable | `server/CMakeLists.txt:31` | link list at `server/CMakeLists.txt:62-70`; libnl on Linux at `server/CMakeLists.txt:80-83` |
+| `ostinato-cli` | console executable | `cli/CMakeLists.txt` | import, export, ports and run without the GUI (OST-401); links `ostprotogui` (and with it the Rust reader), `pbrpc`, `ostproto` |
 | launchers | executables | `launcher/CMakeLists.txt:5-6` | Windows only |
-| tests | one executable each | `tests/CMakeLists.txt:4-12` (`ost_add_test`) | 40 tests, run by CTest |
+| tests | one executable each | `tests/CMakeLists.txt:4-12` (`ost_add_test`) | run by CTest |
 | `captureimporttool` | executable | `tests/CMakeLists.txt` (last block) | compares the two PCAP importers and measures them; not a test, build tree only (OST-107) |
 
 The root `CMakeLists.txt:34-44,53` adds the subdirectories.
@@ -53,9 +54,13 @@ flowchart LR
 2. **Transport.** The channel connects with `connectToHost` (`rpc/pbrpcchannel.cpp:77`); the server listens at `rpc/rpcserver.cpp:45` and handles each connection in `rpc/rpcconn.cpp`.
 2b. **Frame (RPC v2, OST-303a).** A frame is a header and a body. v1 (1.3.0 and python-ostinato) has 8 bytes: type u16, method u16, length u32. v2 adds a call id u32 (12 bytes, `rpc/rpcframe.h`). The client offers `rpc_features` in `checkVersion`; drone answers the bits it supports; both switch to v2 right after that reply (`checkVersion` always travels alone, in v1) and go back to v1 on disconnection. In v2 the channel keeps up to 8 calls in flight and matches each reply by its id; in v1, one. The `done` of every call runs exactly once and deferred (a queued invocation), a call without a reply fails with `PbRpcController::ConnectionLost()`, and the deadline is absolute: only the first call in flight has one, from the moment it becomes first. drone reads exact bodies, serves every complete request in its buffer and stops reading while it holds more than 1 MiB of unsent replies (decisions in [ADR-0004](ADR-0004-rpc-v2.md)). **[observed]** `rpc/pbrpcchannel.cpp`, `rpc/rpcconn.cpp`.
 3. **Service.** `server/myservice.cpp` implements the calls: `startTransmit` (:419), `startCapture` (:516), `stopCapture` (:552), `getCaptureBuffer` (:587), `getStreamStats` (:706), `checkVersion` (:777). Port locks are taken at `server/myservice.cpp:56-66`.
+3b. **Capabilities (OST-402).** If drone granted `rpc_features` bit 1 in `checkVersion`, the client calls `getCapabilities`, which answers one JSON manifest per port (`common/enginecapabilities.*`); without it, or with a manifest it cannot read, a port has the manifest of 1.3.0. `server/trafficbackend.h` holds the contract of a traffic engine and the life cycle of its jobs ([ADR-0005](ADR-0005-traffic-backend.md)). **[observed]** `server/myservice.cpp`, `client/portgroup.cpp`, `cli/clicommands.cpp`.
+3c. **Engine (OST-403).** `server/pcapbackend.*` (`PcapBackend`) is the libpcap/Npcap engine of one port. `PortManager` creates one per port and destroys them before the ports, which stops a transmit in progress; `MyService` starts, stops and asks for the manifest through it, under the lock of the port. A packet list that fails for lack of memory ends the job in `Failed`, does not start the port and leaves it dirty; a start on a port that transmits does nothing.
+3d. **External engines (OST-407a, OST-407c).** With `Engines/TRex/…` or `Engines/MoonGen/…` in `drone.ini`, `createTrexPorts()` (`server/engines/trexstl.*`) and `createMoonGenPorts()` (`server/engines/moongen.*`) add one `EnginePort` per port of the engine after the pcap ones, each with a `ScriptBackend` (`server/engines/scriptbackend.*`). A transmission is a Python script (TRex) or a MoonGen process that `ExternalJob` (`server/externaljob.*`) runs without a shell and supervises **in a thread of its own**: its lines arrive in that thread, and the backend keeps what they say under its own mutex. What the process starts ends with it (a job object on Windows, a session on Linux), and `JobStore` (`server/jobstore.*`) keeps a file about it while it runs, so that the next drone can tell what a dead one left (OST-408). See [ENGINE_ADAPTERS.md](ENGINE_ADAPTERS.md).
+3e. **The agent (OST-408).** `getCapabilities` with no ports answers `agent_json`, one JSON document about drone and its computer: versions, engines and their ports, the network cards (`server/nicinventory.*`: sysfs and ethtool on Linux, the registry on Windows; read only), the interfaces left out, wrong settings and the transmissions cut by the death of a drone. `ostinato-cli agents` shows it.
 4. **Ports.** `server/portmanager.cpp:49-103` creates the ports; `server/abstractport.cpp` builds the packet list (`updatePacketList` :226, sequential :243, interleaved :480, `loopNextPacketSet` :344 and :367, `appendToPacketList` :375).
-5. **Transmit.** `server/pcaptransmitter.cpp` starts `PcapTxThread` (`server/pcaptxthread.cpp`: `run` :258, `sendQueueTransmit` :492, `stop` :468).
-6. **Receive and statistics.** `server/pcaprxstats.cpp:50-143` opens the interface (`pcap_open_live`) and reads with `pcap_next_ex`; latency and jitter are in `server/streamtiming.cpp`; T-Tag stats in `server/pcaptxttagstats.h`.
+5. **Transmit.** `server/pcaptransmitter.cpp` starts `PcapTxThread` (`server/pcaptxthread.cpp`: `run`, `sendQueueTransmit`, `stop`; its destructor stops and waits for the thread). The thread counts the packets sent, attempted and failed in `StatsTuple`; `PcapTxStats::sample()` copies them to the port once a second and when a transmit ends. `PortStats.tx_attempts` and `tx_failures` come from them on every platform, while `tx_pkts` is the counter of the interface on Linux and BSD.
+6. **Receive and statistics.** `server/pcaprxstats.cpp:50-143` opens the interface (`pcap_open_live`) and reads with `pcap_next_ex`; latency and IPDV are in `server/streamtiming.cpp` and `server/latencystats.h` (see [Latency and IPDV](#latency-and-ipdv)); T-Tag stats in `server/pcaptxttagstats.h`.
 
 The port classes are declared in `server/pcapport.h` (`PortMonitor` :100, `PortCapturer` :122, `EmulationTransceiver` :148) and created at `server/pcapport.cpp:32-38`. All the lines above are **[observed]**.
 
@@ -84,6 +89,74 @@ All are `QThread` subclasses **[observed]**:
 
 External processes used by the import are listed in [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
+## Packet signature
+
+A stream with the Sign protocol ends each frame with a trailer of TLVs before the FCS, read from the end (`common/sign.h`): value first, then one byte with its length (3 bits) and type (5 bits). A reader skips the types it does not know, 1.3.0 included.
+
+```
+End (1) | [job, sequence (4) | 0x85 (1)] | Tx port (2) | GUID (4) | T-Tag (2) | magic (4)
+```
+
+13 bytes, 18 with `sequence_numbers` (OST-405). The T-Tag and the sequence are written by drone as it sends (`server/txpacket.h`), and the bytes of the packet list are put back afterwards. `StreamBase` builds the sequence TLV as a placeholder, `0x86` with 4 zero bytes; drone turns it into `0x85` with the job (8 bits, another one for each transmit) and the sequence number (24 bits, one counter per GUID, advanced only when the send is done), and corrects the L4 checksum (RFC 1624). A list with numbered packets is sent packet by packet, also on Windows.
+
+## Loss, duplicates and reordering
+
+The drone that receives counts the numbered packets of a stream (OST-406a, `server/seqtracker.h`, fed by `server/pcaprxstats.cpp`); `getStreamStats` gives them in `rx_unique` to `rx_gap_histogram` of `StreamStats`, only for a GUID that has them. The GUI shows duplicates, reordered and late packets, and `ostinato-cli` all of them in `sequence`.
+
+- **One sequence per TX port and GUID:** the same GUID sent by two ports is two sequences, added up when they are read (the largest of the two for `rx_max_reorder_depth`).
+- **A window of 4096 packets** up to the highest number seen, compared with 24-bit serial arithmetic (RFC 1982), so that the wrap to 0 is not reordering. `rx_unique` arrived once, `rx_duplicates` again, `rx_reordered` after a higher number (the depth is the distance to the highest), and `rx_late` behind the window, where it can't be told whether it is new. `rx_gap_histogram` counts the runs of missing numbers of 1, 2-3, 4-7, 8-15 and 16 or more; a gap that fills up later no longer counts.
+- **The job:** another one starts the sequence from zero; a packet of the one before is `rx_stale` and changes nothing else. A job starts at 0, so losing the first packets is a gap; if the first number seen is 4096 or more, reception started late and it counts from there.
+- **Loss** is `Σ tx_pkts − Σ rx_unique`, with `rx_pkts` for a port that reports no sequence, so a duplicate does not make up for a lost packet. The receive thread updates these counters and those of 1.3.0 under one lock; where pcap gives no direction (Windows), packets with its own TX port are left out of the sequences.
+
+Limits:
+
+- A late packet counts as lost.
+- A port that only receives goes on adding up `rx_pkts` from one transmit to the next, while its sequence counters start from zero with each job.
+- On Windows, two drones with the same port number: the one that receives takes the packets of the other for its own and counts them without sequence.
+- The loss of a GUID is too high if only some of its packets have numbers: a numbered and an unnumbered stream sharing it, or TX ports past the cap.
+- Clearing the statistics while packets arrive, with numbers below 4096, shows those before as one gap.
+- The signature has no authentication: anyone on the network can forge packets and spoil the counters.
+- At most 16384 GUID and TX port pairs per RX port (about 12 MiB of memory); the rest are counted as in 1.3.0, and drone warns once in its log until all statistics are cleared.
+- The job is 8 bits and starts at random: 1 time in 128, the first transmit of a restarted drone takes one of the last two jobs that the receiver saw, and is counted wrong until the statistics are cleared.
+- ICMP does not pass the receive filter of drone, so ICMP streams are not counted.
+
+## Latency and IPDV
+
+drone marks one packet of each stream every second of its schedule (every 5 s in 1.3.0) with a T-Tag id, and measures the marked packets that it sends on one port and receives on another (OST-406b). `getStreamStats` gives the results in `latency` (4), `jitter` (5) and `latency_samples` to `timestamp_source` (22 to 33) of `StreamStats`, on the port that receives, all in nanoseconds. The GUI shows the mean, the jitter, the 99th percentile and the largest IPDV; `ostinato-cli` all of them, in `latency_stats`.
+
+- **The time** of a packet is the one pcap gives it (`timestamp_source` is `software-pcap`): the clock of the computer, with a resolution of 1 µs. It includes the time in the stack of the system. A step of that clock between the two moments is part of the latency.
+- **Latency** is the time received minus the time sent. `latency_min` and `latency_max` keep the sign; a negative one counts as 0 in the percentiles, and `latency` is 0 if the mean is negative.
+- **Percentiles** are the sample number `ceil(p * n)` of the sorted ones, from a histogram, within 0.8 %. One is given only with enough samples: 2 for p50, 20 for p95, 100 for p99 and 1000 for p99.9, that is 100 s and 17 minutes for the last two.
+- **IPDV** (RFC 3393) is the latency of a sample minus that of the one before in order of measurement, of the same TX port and GUID; with a sample a second, it is the change from one second to the next. `ipdv_min` and `ipdv_max` are signed; `ipdv_p99_abs` is the 99th percentile of the absolute value, and `jitter` its mean, as in 1.3.0.
+- **Pairing** (`server/streamtiming.cpp`). The key is the TX port, the GUID and the T-Tag id, all in the signature. Whichever record comes second makes the sample: a received one waits 2 s for its other half, a sent one 30 s, by a monotonic clock. Only the first copy of a packet counts.
+- **The id** has 8 bits and is one series per GUID (`TtagIds`, `server/txpacket.h`), with 125 ms or more between two marks, so that none repeats in 32 s. The series goes on from one transmit to the next: if it went back to 0, a packet still in flight would be paired with one of the new transmit.
+- **One transmit.** A start drops the pending records and the samples of what that TX port sent, on every port of the drone.
+
+Limits:
+
+- Both ports have to be of the same drone. Two drones have no common clock, and nothing is paired; if the TX port number, the GUID and the id are by chance the same, a packet of the other drone can be taken for one of this one.
+- A port that only receives goes on adding up `rx_pkts` from one transmit to the next, while its latency starts again with each one.
+- A packet received on two ports gives one sample, on the first that sees it.
+- Streams that share a GUID share its marks: about 8 samples a second for all of them. More than 8 streams have fewer than one each.
+- At most 1 048 576 marks in a turn of a sequential list, 12 days of schedule; the rest has none, with a warning in the log of drone.
+- At most 524 288 sent and 131 072 received packets waiting (36 MiB), and 16384 GUID and TX port pairs per RX port; the rest is not measured, and drone warns once in its log. Those 16384, with latencies spread between 1 and 10 ms, take 167 MiB per RX port after 1000 samples each and 296 MiB after 10000.
+- The signature has no authentication: anyone on the network can send back a copy of a marked packet and give a false sample.
+- ICMP does not pass the receive filter of drone, so ICMP streams are not measured.
+
+## Achieved rate
+
+`getStats` gives the duration of the last transmit of a port (`tx_duration`, only once it has stopped) and its rate by windows (`tx_windows`, `tx_window_pps_min`, `tx_window_pps_max`); `clearStats` keeps them. `ostinato-cli` compares them with the rate asked, in `rate` (OST-406c, [SCENARIO_FORMAT.md](SCENARIO_FORMAT.md)).
+
+- **Achieved packets per second** are `(tx_attempts − tx_failures) / tx_duration` of the transmit: what the send call took, not what left on the wire.
+- **Windows** (`TxWindows`, `server/txpacket.h`) are measured by the TX thread, each 1 s or a little more. One ends only just before a send, with the time of that send: on Windows a batch lasts up to 1 s and is counted whole when it ends, so a window cut anywhere else would take in or leave out a whole batch. The window left open at the end does not count. On Linux the clock is `CLOCK_MONOTONIC`: a step of the system clock does not change the duration or the gaps.
+- **Layers** (`common/ratelayers.h`): drone counts bytes without the FCS. L2 adds 4 per packet, the FCS; L1 adds another 20, the preamble, the start of frame delimiter and the inter-frame gap; L3 takes away the Ethernet II header with its VLAN tags, and is given only if every enabled stream has the same one.
+
+Limits:
+
+- On Linux `tx_pkts` and `tx_bytes`, and with them the rates in bits, are the counters of the interface: they include any other traffic that leaves through it.
+- Bursts over 1 s apart, or streams at different rates, pull the minimum and the maximum apart even when drone keeps to the schedule.
+- The interleaved schedule does not give every stream the rate asked (see [SCENARIO_FORMAT.md](SCENARIO_FORMAT.md#schedule)): the deviation shows it, nothing corrects it.
+
 ## Invariants of the GUI (from CLAUDE.md)
 
 - `statsDock` is created at `client/mainwindow.cpp:129-135` and found again by `client/portstatswindow.cpp:349-358` (`findChild` and `tabifyDockWidget`). **[observed]**
@@ -98,10 +171,11 @@ Linux presets `linux-release`, `linux-clang-release` and `linux-asan` are in `CM
 
 - [ADR-0001-base.md](ADR-0001-base.md): this repository is the base of the product.
 - [ADR-0002-stack.md](ADR-0002-stack.md): the technology stack.
+- [ADR-0005-traffic-backend.md](ADR-0005-traffic-backend.md): the traffic backend contract and the engine capability manifest.
 
 ## Tasks already applied
 
-OST-002 `6be5dab`, OST-003 `7d77fde`, OST-004 `474157d`, OST-005 `7ffd90f`, OST-005b `4dec910`, OST-006 `d57e307`, OST-007 `5ba6842`, OST-008 `33a34e5`, OST-009 `6dfbddb`, OST-011 `8c924fe`, QJSEngine port `907649e`; Phase 2: OST-102 `159674b` (capture corpus), OST-101 `7317a68` (Rust toolchain, workspace, CXX smoke test), OST-103 `7a3a83b` (`ost-capture` reader), OST-104 `383af61` (fuzz harness), OST-105 `a212c69` (CXX bridge, C++ adapter), OST-106 `9c6ab43` (Preview import with comparison). See [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) for what each one fixed. **[observed]** in the git history.
+OST-002 `6be5dab`, OST-003 `7d77fde`, OST-004 `474157d`, OST-005 `7ffd90f`, OST-005b `4dec910`, OST-006 `d57e307`, OST-007 `5ba6842`, OST-008 `33a34e5`, OST-009 `6dfbddb`, OST-011 `8c924fe`, QJSEngine port `907649e`; Phase 2: OST-102 `159674b` (capture corpus), OST-101 `7317a68` (Rust toolchain, workspace, CXX smoke test), OST-103 `7a3a83b` (`ost-capture` reader), OST-104 `383af61` (fuzz harness), OST-105 `a212c69` (CXX bridge, C++ adapter), OST-106 `9c6ab43` (Preview import with comparison); Phase 3: OST-400 `c490abd` (TX baseline), OST-401 `125ed99` (`ostinato-cli`), OST-402 `f4846a2` (engine contract and capability manifest), OST-403 `1cba5c2` (PCAP engine), OST-404a `936c502` (scenarios), OST-404b `fdebbbb` (seeded generation), OST-404c `81c337b` (interleaved schedule report), OST-405 `c19c240` (sequence numbers), OST-406a `07624b5` (loss, duplicates, reordering), OST-406b `2e6ee27` (latency percentiles, IPDV), OST-406c `510d0ab` (achieved rate), OST-407a `117e632` (TRex STL), OST-407b `10aca07` (TRex ASTF), OST-407c `09e1a9b` (MoonGen), OST-408 `8710677` (agent, network cards, supervised jobs). See [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) for what each one fixed. **[observed]** in the git history.
 
 ## Target architecture
 

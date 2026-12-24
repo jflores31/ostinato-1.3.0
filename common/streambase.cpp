@@ -20,10 +20,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "streambase.h"
 
 #include "abstractprotocol.h"
+#include "enginecapabilities.h"
 #include "framevalueattrib.h"
 #include "protocollist.h"
 #include "protocollistiterator.h"
 #include "protocolmanager.h"
+#include "streamrandom.h"
 #include "uint128.h"
 
 #include <QDebug>
@@ -41,6 +43,35 @@ static quint16 saturateToQuint16(quint32 value)
 extern ProtocolManager *OstProtocolManager;
 extern quint64 getDeviceMacAddress(int portId, int streamId, int frameIndex);
 extern quint64 getNeighborMacAddress(int portId, int streamId, int frameIndex);
+
+// Smooth weighted round robin, as nginx does it: each turn every entry gains
+// its weight, and the one with the most (the first of equals) is sent and
+// gives the total back. Empty if the list cannot be used
+static QList<quint16> lengthSequence(const OstProto::StreamCore &core)
+{
+    QList<quint16> sequence;
+    if (!lengthListProblem(core).isEmpty())
+        return sequence;
+
+    QList<qint64> current(core.length_list_size(), 0);
+    qint64 total = 0;
+    for (const OstProto::LengthEntry &entry : core.length_list())
+        total += entry.weight();
+
+    sequence.reserve(total);
+    for (qint64 turn = 0; turn < total; turn++) {
+        qsizetype pick = 0;
+        for (qsizetype i = 0; i < current.size(); i++) {
+            current[i] += core.length_list(int(i)).weight();
+            if (current.at(i) > current.at(pick))
+                pick = i;
+        }
+        current[pick] -= total;
+        sequence.append(
+            saturateToQuint16(core.length_list(int(pick)).length()));
+    }
+    return sequence;
+}
 
 StreamBase::StreamBase(int portId) :
     portId_(portId),
@@ -104,6 +135,7 @@ void StreamBase::protoDataCopyFrom(const OstProto::Stream &stream)
     mStreamId->CopyFrom(stream.stream_id());
     mCore->CopyFrom(stream.core());
     mControl->CopyFrom(stream.control());
+    lengthSequence_ = lengthSequence(*mCore);
 
     currentFrameProtocols->destroy();
     iter = createProtocolListIterator();
@@ -252,12 +284,12 @@ quint16    StreamBase::frameLen(int streamIndex) const
         {
             // Repeatable for this stream and index, computed in O(1) with
             // a SplitMix64 finalizer of a per stream seed and the index;
-            // no global state is touched
-            quint64 x = quint64(reinterpret_cast<quintptr>(this))
-                    + (quint64(streamIndex) + 1) * 0x9E3779B97F4A7C15ull;
-            x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
-            x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
-            x ^= x >> 31;
+            // no global state is touched. Without a seed of the stream it
+            // is the address of this object, not repeatable across copies
+            const quint64 x = hasRandomSeed()
+                ? streamRandom(randomSeed(), 0, quint64(streamIndex))
+                : splitMix64(quint64(reinterpret_cast<quintptr>(this))
+                             + (quint64(streamIndex) + 1) * kGolden);
             const int range = frameLenMax() - frameLenMin() + 1;
             pktLen = (range > 0) ? frameLenMin() + int(x % quint64(range))
                                  : frameLenMin();
@@ -271,6 +303,11 @@ quint16    StreamBase::frameLen(int streamIndex) const
             pktLen = imixPattern[streamIndex % 12];
             break;
         }
+        case e_fl_list:
+            // A list that cannot be used: as an unknown mode
+            pktLen = lengthSequence_.isEmpty() ? 64
+                : lengthSequence_.at(streamIndex % lengthSequence_.size());
+            break;
         default:
             qWarning("Unhandled len mode %d. Using default 64", 
                     lenMode());
@@ -318,6 +355,13 @@ quint16 StreamBase::frameLenAvg() const
         avgFrameLen = frameLen();
     else if (lenMode() == e_fl_imix)
         avgFrameLen = (7*64 + 4*594 + 1*1518)/12; // 64,594,1518 in 7:4:1 ratio
+    else if (lenMode() == e_fl_list) {
+        quint64 sum = 0;
+        for (quint16 length : lengthSequence_)
+            sum += length;
+        avgFrameLen = lengthSequence_.isEmpty()
+            ? 64 : quint16(sum / lengthSequence_.size()); // weighted
+    }
     else if (frameLenMin() > frameLenMax())
         avgFrameLen = frameLenMin(); // the only length sent
     else
@@ -348,6 +392,14 @@ quint16 StreamBase::largestFrameLen(const OstProto::StreamCore &core)
                     saturateToQuint16(core.frame_len_max()));
     case OstProto::StreamCore::e_fl_imix:
         return 1518; // the largest of the pattern of frameLen()
+    case OstProto::StreamCore::e_fl_list: {
+        if (!lengthListProblem(core).isEmpty())
+            return 64;
+        quint32 largest = 0;
+        for (const OstProto::LengthEntry &entry : core.length_list())
+            largest = qMax(largest, entry.length());
+        return saturateToQuint16(largest);
+    }
     default:
         return 64; // what frameLen() gives for an unknown mode
     }
@@ -549,6 +601,9 @@ int StreamBase::frameSizeVariableCount() const
         }
         case e_fl_imix:
             count = 12; // 7:4:1 ratio, so 7+4+1
+            break;
+        case e_fl_list:
+            count = int(lengthSequence_.size()); // the sum of the weights
             break;
         default:
             qWarning("%s: Unhandled len mode %d",  __FUNCTION__, lenMode());

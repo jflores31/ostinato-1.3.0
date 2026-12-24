@@ -60,20 +60,25 @@ add_subdirectory(rpc)
 add_subdirectory(common)
 add_subdirectory(client)
 add_subdirectory(server)
+add_subdirectory(cli)
 
 enable_testing()
 add_subdirectory(tests)
 
 # Installation (cmake --install): the Windows distribution
 #   Ostinato.exe, Drone.exe   launchers of the programs in bin/ (launcher/)
-#   bin/                      ostinato.exe, drone.exe, themes/, fonts/, and
-#                             the Qt libraries and plugins and the MSVC
-#                             runtime they need
+#   bin/                      ostinato.exe, drone.exe, ostinato-cli.exe,
+#                             themes/, fonts/, and the Qt libraries and
+#                             plugins and the MSVC runtime they need
 # Npcap is not redistributable: drone needs it installed on the computer.
 if(WIN32)
     add_subdirectory(launcher)
 
-    install(TARGETS ostinato drone RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(TARGETS ostinato drone ostinato-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(FILES server/engines/trex/ost_trex_run.py
+            DESTINATION "${CMAKE_INSTALL_BINDIR}/engines/trex")
+    install(FILES server/engines/moongen/ost_moongen.lua.in
+            DESTINATION "${CMAKE_INSTALL_BINDIR}/engines/moongen")
     install(FILES COPYING rust/THIRD-PARTY-NOTICES.txt DESTINATION .)
     install(FILES ${OST_QUICKJS_LICENSE_FILE} DESTINATION .
             RENAME LICENSE-QuickJS-NG.txt)
@@ -97,6 +102,7 @@ if(WIN32)
 qt_deploy_runtime_dependencies(
     EXECUTABLE \"\${QT_DEPLOY_BIN_DIR}/$<TARGET_FILE_NAME:ostinato>\"
     ADDITIONAL_EXECUTABLES \"\${QT_DEPLOY_BIN_DIR}/$<TARGET_FILE_NAME:drone>\"
+        \"\${QT_DEPLOY_BIN_DIR}/$<TARGET_FILE_NAME:ostinato-cli>\"
     PLUGINS_DIR \"\${QT_DEPLOY_BIN_DIR}\"
     NO_TRANSLATIONS
     NO_COMPILER_RUNTIME

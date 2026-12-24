@@ -275,6 +275,7 @@ private slots:
     // v2
     void checkVersionAloneOnTheWire();
     void v1PeerStaysV1();
+    void capabilitiesBitAloneStaysV1();
     void responsesMatchedById();
     void unknownCallIdAborts_data();
     void unknownCallIdAborts();
@@ -973,6 +974,31 @@ void TestPbRpcChannel::v1PeerStaysV1()
     QCOMPARE(raw, frame(PB_MSG_TYPE_REQUEST, quint16(next.methodIndex()),
                         QByteArray()));
     QCOMPARE(int(channel_->framing()), int(RpcFraming::V1));
+}
+
+// The capabilities bit does not ask for the v2 frame
+void TestPbRpcChannel::capabilitiesBitAloneStaysV1()
+{
+    connectChannel();
+
+    Call cv("checkVersion", kRpcFeatureCallId | kRpcFeatureCapabilities);
+    cv.start(channel_);
+    QTRY_COMPARE(pollSeen(RpcFraming::V1), 1);
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       compatibleBody(QByteArray(), kRpcFeatureCapabilities)));
+    peer_->flush();
+    QTRY_COMPARE(cv.closure.runs, 1);
+    QVERIFY(!cv.controller.Failed());
+    QCOMPARE(int(channel_->framing()), int(RpcFraming::V1));
+
+    Call next("getPortIdList");
+    next.start(channel_);
+    QTRY_COMPARE(pollSeen(RpcFraming::V1), 2);
+    QCOMPARE(int(seen_[1].h.method), int(next.methodIndex()));
+    QCOMPARE(seen_[1].h.length, 0u);
+    QTest::qWait(100);
+    QCOMPARE(pollSeen(RpcFraming::V1), 2);
+    QVERIFY(peerBuf_.isEmpty());
 }
 
 void TestPbRpcChannel::responsesMatchedById()

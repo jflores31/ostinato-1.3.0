@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "rpctlsstore.h"
 #include "rpctokenstore.h"
 #include "settings.h"
+#include "streamchecks.h"
 
 #include "rpctls.h"
 
@@ -255,8 +256,9 @@ void PortGroup::on_rpcChannel_connected()
     qDebug("requesting version check ...");
     verInfo->set_client_name("ostinato");
     verInfo->set_version(version);
-    // The v2 frame (call ids): used if drone accepts it in its reply
-    verInfo->set_rpc_features(kRpcFeatureCallId);
+    // The v2 frame (call ids) and getCapabilities(): used if drone accepts
+    // them in its reply
+    verInfo->set_rpc_features(kRpcFeatureCallId | kRpcFeatureCapabilities);
     // Asked at each connection: the token may have changed since the last one
     const QByteArray authToken =
         rpcTokenMemory().token(serverName(), serverPort(), appSettings);
@@ -337,6 +339,8 @@ void PortGroup::processVersionCompatibility(PbRpcController *controller)
     }
 
     compat = kCompatible;
+    capabilitiesGranted_ =
+        verCompat->rpc_features() & kRpcFeatureCapabilities;
 
     {
         OstProto::Void *void_ = new OstProto::Void;
@@ -618,11 +622,46 @@ void PortGroup::processPortIdList(PbRpcController *controller)
         serviceStub->getPortConfig(controller2, portIdList2, portConfigList,
                 NewCallback(this, &PortGroup::processPortConfigList, controller2));
 
+        // Sent before the calls processPortConfigList() makes; the ports keep
+        // legacyCapabilities() until the reply
+        if (capabilitiesGranted_) {
+            auto *ids = new OstProto::PortIdList(*portIdList);
+            auto *list = new OstProto::PortCapabilitiesList;
+            auto *capabilities = new PbRpcController(ids, list);
+            serviceStub->getCapabilities(capabilities, ids, list,
+                    NewCallback(this, &PortGroup::processCapabilities,
+                                capabilities));
+        }
+
         goto _exit;
     }
 
 _error_exit:
 _exit:
+    delete controller;
+}
+
+void PortGroup::processCapabilities(PbRpcController *controller)
+{
+    if (droppedWithConnection(controller))
+        return;
+
+    if (controller->Failed()) {
+        logWarn(id(), QString("getCapabilities RPC failed: %1")
+                            .arg(controller->ErrorString()));
+    } else {
+        const auto *list = static_cast<OstProto::PortCapabilitiesList*>(
+                controller->response());
+        // By our ports: an id of the reply is never used as an index
+        for (Port *port : std::as_const(mPorts)) {
+            QString warning;
+            port->setCapabilities(
+                    portCapabilities(*list, port->id(), &warning));
+            if (!warning.isEmpty())
+                logWarn(id(), port->id(), warning);
+        }
+    }
+
     delete controller;
 }
 
@@ -733,6 +772,28 @@ void PortGroup::when_configApply(int portIndex)
         // Close the "applying" message of the ports window
         qWarning("%s: not connected, nothing applied", __FUNCTION__);
         emit applyFinished();
+        return;
+    }
+
+    // Before anything is sent: with one stream the port cannot send, none of
+    // the changes goes, and all stay pending
+    OstProto::StreamConfigList allStreams; // not only the modified ones
+    mPorts[portIndex]->getModifiedStreamsSinceLastSync(allStreams);
+    const QList<ValidationIssue> refused =
+        refusedStreams(mPorts[portIndex]->capabilities(), allStreams);
+    if (!refused.isEmpty()) {
+        const QString reasons = refusedApplyText(allStreams, refused);
+        logError(id(), mPorts[portIndex]->id(), tr("Nothing applied: %1")
+                 .arg(QString(reasons).replace('\n', "; ")));
+        emit applyFinished();
+        // Last: the connection may drop, and mPorts empty, while it is open
+        QMessageBox box(QMessageBox::Warning, tr("Apply"),
+                tr("Nothing was applied: the port cannot send these "
+                   "streams. Delete them, or use a newer drone.\n\n%1")
+                    .arg(reasons),
+                QMessageBox::Ok, mainWindow);
+        box.setTextFormat(Qt::PlainText); // the names come from files
+        box.exec();
         return;
     }
 

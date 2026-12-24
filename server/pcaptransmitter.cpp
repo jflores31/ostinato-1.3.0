@@ -20,16 +20,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pcaptransmitter.h"
 
 PcapTransmitter::PcapTransmitter(
-        const char *device)
+        const char *device, AbstractPort::PortStats *portStats)
     : txThread_(device)
 {
     adjustRxStreamStats_ = false;
     txStats_.setObjectName(QString("TxStats:%1").arg(device));
-    memset(&stats_, 0, sizeof(stats_));
     txStats_.setTxThreadStats(&stats_);
+    txStats_.setPortStats(portStats);
     txStats_.start(); // TODO: alongwith user transmit start
 
-    txThread_.setStats(&stats_);
+    txThread_.setStats(&stats_, &txStats_);
     connect(&txThread_, SIGNAL(finished()), SLOT(updateTxThreadStreamStats()));
 }
 

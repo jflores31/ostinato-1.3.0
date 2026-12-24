@@ -1,0 +1,39 @@
+{
+  "format": "ostinato-scenario",
+  "version": 1,
+  "seed": 42,
+  "ports": [
+    {
+      "agent": "127.0.0.1:7878",
+      "port": "eth1",
+      "streams": [
+        {
+          "stream": {
+            "stream_id": {"id": 1},
+            "core": {"name": "mix", "is_enabled": true, "len_mode": "e_fl_list",
+                     "length_list": [{"length": 64, "weight": 7},
+                                     {"length": 570, "weight": 4},
+                                     {"length": 1518}]},
+            "protocol": [
+              {"protocol_id": {"id": 100},
+               "[OstProto.mac]": {"dst_mac": "2199023255553",
+                                  "src_mac": "2199023255554"}},
+              {"protocol_id": {"id": 200}, "[OstProto.eth2]": {}},
+              {"protocol_id": {"id": 301},
+               "[OstProto.ip4]": {"src_ip": 3221225985, "dst_ip": 3221225986,
+                                  "src_ip_mode": "e_im_random_host"}},
+              {"protocol_id": {"id": 401}, "[OstProto.udp]": {},
+               "variable_field": [{"type": "kCounter16", "offset": 2,
+                                   "mode": "kList",
+                                   "list_values": [53, 123, 161],
+                                   "repeat": 4}]},
+              {"protocol_id": {"id": 101}, "[OstProto.payload]": {}}
+            ]
+          },
+          "rate": {"value": 100000000, "unit": "bps_l2"},
+          "duration_sec": 1
+        }
+      ]
+    }
+  ]
+}

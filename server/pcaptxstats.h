@@ -22,6 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "abstractport.h"
 
+#include <QMutex>
 #include <QThread>
 
 struct StatsTuple;
@@ -36,6 +37,12 @@ public:
 
     void useExternalStats(AbstractPort::PortStats *stats);
 
+    // Gets the attempts and the failures, on every platform; set before start()
+    void setPortStats(AbstractPort::PortStats *stats);
+
+    // Copies the counters of the TX thread now
+    void sample();
+
     void start();
     void stop();
 private:
@@ -43,8 +50,10 @@ private:
 
     StatsTuple *txThreadStats_;
 
+    QMutex lock_; // sample() runs in two threads, and stats_ can change
     bool usingInternalStats_;
     AbstractPort::PortStats *stats_;
+    AbstractPort::PortStats *portStats_{nullptr};
 
     volatile bool stop_;
 };

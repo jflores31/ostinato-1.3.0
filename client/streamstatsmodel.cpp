@@ -27,6 +27,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QFont>
 #include <QPalette>
 
+#include <limits>
+
 // XXX: Keep the enum in sync with it's string
 enum {
     kTxPkts,
@@ -42,10 +44,15 @@ static QStringList statTitles = QStringList()
     << "Rx Bytes";
 
 // XXX: Keep the enum in sync with it's string
+// The sequence columns are shown only if a stream has sequence numbers, and the
+// last two only if one has latency samples
 enum {
     kAggrTxPkts,
     kAggrRxPkts,
     kAggrPktLoss,
+    kAggrDuplicates,
+    kAggrReordered,
+    kAggrLate,
     kTxDuration,
     kAvgTxFrameRate,
     kAvgRxFrameRate,
@@ -53,21 +60,43 @@ enum {
     kAvgRxBitRate,
     kAvgLatency,
     kAvgJitter,
+    kP99Latency,
+    kMaxIpdv,
     kMaxAggrStreamStats
 };
 static QStringList aggrStatTitles = QStringList()
     << "Total\nTx Pkts"
     << "Total\nRx Pkts"
     << "Total\nPkt Loss"
+    << "Total\nDuplicates"
+    << "Total\nReordered"
+    << "Total\nLate"
     << "Duration\n(secs)"
     << "Avg\nTx PktRate"
     << "Avg\nRx PktRate"
     << "Avg\nTx BitRate"
     << "Avg\nRx BitRate"
     << "Avg\nLatency"
-    << "Avg\nJitter";
+    << "Avg\nJitter"
+    << "p99\nLatency"
+    << "Max\nIPDV";
 
 static const uint kAggrGuid = 0xffffffff;
+static const int kSequenceStats = kAggrLate - kAggrDuplicates + 1;
+static const int kLatencyStats = kMaxIpdv - kP99Latency + 1;
+
+// Times of the network may not fit in qint64
+static QString timeString(double ns)
+{
+    return XLocale().toTimeIntervalString(
+        ns < 0x1p63 ? qint64(ns) : std::numeric_limits<qint64>::max());
+}
+
+// Also of INT64_MIN, which has no qint64 opposite
+static quint64 magnitude(qint64 value)
+{
+    return value < 0 ? 0 - quint64(value) : quint64(value);
+}
 
 StreamStatsModel::StreamStatsModel(QObject *parent)
     : QAbstractTableModel(parent)
@@ -85,21 +114,49 @@ int StreamStatsModel::columnCount(const QModelIndex &/*parent*/) const
     if (!portList_.size())
         return 0;
 
-    return kMaxAggrStreamStats + portList_.size() * kMaxStreamStats;
+    return aggrColumns() + portList_.size() * kMaxStreamStats;
+}
+
+bool StreamStatsModel::hasSequence() const
+{
+    return aggrGuidStats_.value(kAggrGuid).hasSequence;
+}
+
+bool StreamStatsModel::hasLatency() const
+{
+    return aggrGuidStats_.value(kAggrGuid).hasLatency;
+}
+
+int StreamStatsModel::aggrColumns() const
+{
+    return kMaxAggrStreamStats - (hasSequence() ? 0 : kSequenceStats)
+        - (hasLatency() ? 0 : kLatencyStats);
+}
+
+int StreamStatsModel::aggrStat(int column) const
+{
+    return !hasSequence() && column >= kAggrDuplicates
+        ? column + kSequenceStats : column;
 }
 
 QVariant StreamStatsModel::headerData(
         int section, Qt::Orientation orientation, int role) const
 {
+    if (role == Qt::ToolTipRole && orientation == Qt::Horizontal
+            && section < aggrColumns() && aggrStat(section) == kP99Latency)
+        return tr("99% of the latency samples are within this time "
+                  "(worst port).\n"
+                  "Needs 100 samples, taken one per second.");
+
     if (role != Qt::DisplayRole)
         return QVariant();
 
     switch (orientation) {
     case Qt::Horizontal: // Column Header
-        if (section < kMaxAggrStreamStats)
-            return aggrStatTitles.at(section % kMaxAggrStreamStats);
+        if (section < aggrColumns())
+            return aggrStatTitles.at(aggrStat(section));
 
-        section -= kMaxAggrStreamStats;
+        section -= aggrColumns();
         return QString("Port %1-%2\n%3")
                         .arg(portList_.at(section/kMaxStreamStats).first)
                         .arg(portList_.at(section/kMaxStreamStats).second)
@@ -120,7 +177,7 @@ QVariant StreamStatsModel::data(const QModelIndex &index, int role) const
     if (role == Qt::TextAlignmentRole)
         return Qt::AlignRight;
 
-    int portColumn = index.column() - kMaxAggrStreamStats;
+    int portColumn = index.column() - aggrColumns();
 
     // Stylesheets typically don't use or set palette colors, so if
     // using one, don't use palette colors
@@ -155,8 +212,8 @@ QVariant StreamStatsModel::data(const QModelIndex &index, int role) const
     if (role != Qt::DisplayRole)
         return QVariant();
 
-    if (index.column() < kMaxAggrStreamStats) {
-        int stat = index.column() % kMaxAggrStreamStats;
+    if (portColumn < 0) {
+        int stat = aggrStat(index.column());
         switch (stat) {
         case kAggrRxPkts:
             return QString("%L1").arg(aggrGuidStats_.value(guid).rxPkts);
@@ -164,6 +221,15 @@ QVariant StreamStatsModel::data(const QModelIndex &index, int role) const
             return QString("%L1").arg(aggrGuidStats_.value(guid).txPkts);
         case kAggrPktLoss:
             return QString("%L1").arg(aggrGuidStats_.value(guid).pktLoss);
+        case kAggrDuplicates:
+        case kAggrReordered:
+        case kAggrLate: {
+            const AggrGuidStats stats = aggrGuidStats_.value(guid);
+            if (!stats.hasSequence)
+                return QString("--");
+            return QString("%L1").arg(stat == kAggrDuplicates ? stats.duplicates
+                    : stat == kAggrReordered ? stats.reordered : stats.late);
+        }
         case kTxDuration:
             return QString("%L1").arg(aggrGuidStats_.value(guid).txDuration);
         case kAvgTxFrameRate:
@@ -189,17 +255,31 @@ QVariant StreamStatsModel::data(const QModelIndex &index, int role) const
                             + 24 * aggrGuidStats_.value(guid).rxPkts) * 8
                         / aggrGuidStats_.value(guid).txDuration);
         case kAvgLatency:
-            return aggrGuidStats_.value(guid).latencyCount <= 0
-                        || aggrGuidStats_.value(guid).latencySum <= 0 ? QString("-") :
-                XLocale().toTimeIntervalString(
-                    aggrGuidStats_.value(guid).latencySum
-                        / aggrGuidStats_.value(guid).latencyCount);
-        case kAvgJitter:
-            return aggrGuidStats_.value(guid).latencyCount <= 0
-                        || aggrGuidStats_.value(guid).latencySum <= 0 ? QString("-") :
-                XLocale().toTimeIntervalString(
-                    aggrGuidStats_.value(guid).jitterSum
-                        / aggrGuidStats_.value(guid).latencyCount);
+        case kAvgJitter: {
+            const AggrGuidStats stats = aggrGuidStats_.value(guid);
+            const bool latency = stat == kAvgLatency;
+            if (!stats.unweighted && stats.samples > 0) {
+                const double weight = latency ? stats.samples : stats.pairs;
+                const double sum = latency ? stats.weightedLatency
+                                           : stats.weightedJitter;
+                if (weight <= 0 || (latency && sum <= 0))
+                    return QString("-");
+                return timeString(sum / weight);
+            }
+            // As 1.3.0: every port with latency counts the same
+            if (stats.latencyCount <= 0 || stats.latencySum <= 0)
+                return QString("-");
+            return XLocale().toTimeIntervalString(
+                (latency ? stats.latencySum : stats.jitterSum)
+                    / stats.latencyCount);
+        }
+        case kP99Latency:
+        case kMaxIpdv: {
+            const AggrGuidStats stats = aggrGuidStats_.value(guid);
+            const std::optional<quint64> ns =
+                stat == kP99Latency ? stats.p99Latency : stats.maxIpdv;
+            return ns ? timeString(double(*ns)) : QString("--");
+        }
         default:
             break;
         };
@@ -284,7 +364,38 @@ void StreamStatsModel::appendStreamStatsList(
 
         aggrGuid.rxPkts += ss.rxPkts;
         aggrGuid.txPkts += ss.txPkts;
-        aggrGuid.pktLoss += ss.txPkts - ss.rxPkts;
+        // With sequence numbers, a duplicate does not make up for a loss
+        const quint64 received = s.has_rx_unique() ? s.rx_unique() : ss.rxPkts;
+        aggrGuid.pktLoss += ss.txPkts - received;
+        if (s.has_rx_unique()) {
+            for (AggrGuidStats *aggr : {&aggrGuid, &aggrAggr}) {
+                aggr->hasSequence = true;
+                aggr->duplicates += s.rx_duplicates();
+                aggr->reordered += s.rx_reordered();
+                aggr->late += s.rx_late();
+            }
+        }
+        const double samples = double(s.latency_samples());
+        const double pairs = s.has_ipdv_min() && samples > 0 ? samples - 1 : 0;
+        for (AggrGuidStats *aggr : {&aggrGuid, &aggrAggr}) {
+            if (s.has_latency_samples()) {
+                aggr->hasLatency = true;
+                aggr->samples += samples;
+                aggr->weightedLatency += samples * ss.rxLatency;
+                aggr->pairs += pairs;
+                aggr->weightedJitter += pairs * ss.rxJitter;
+            } else if (ss.rxLatency) {
+                aggr->unweighted = true;
+            }
+            if (s.has_latency_p99())
+                aggr->p99Latency = std::max(aggr->p99Latency,
+                        std::optional<quint64>(s.latency_p99()));
+            if (s.has_ipdv_min())
+                aggr->maxIpdv = std::max(aggr->maxIpdv,
+                        std::optional<quint64>(std::max(
+                            magnitude(s.ipdv_min()),
+                            magnitude(s.ipdv_max()))));
+        }
         aggrGuid.rxBytes += ss.rxBytes;
         aggrGuid.txBytes += ss.txBytes;
         if (s.tx_duration() > aggrGuid.txDuration)
@@ -297,7 +408,7 @@ void StreamStatsModel::appendStreamStatsList(
 
         aggrAggr.rxPkts += ss.rxPkts;
         aggrAggr.txPkts += ss.txPkts;
-        aggrAggr.pktLoss += ss.txPkts - ss.rxPkts;
+        aggrAggr.pktLoss += ss.txPkts - received;
         aggrAggr.rxBytes += ss.rxBytes;
         aggrAggr.txBytes += ss.txBytes;
         if (aggrGuid.txDuration > aggrAggr.txDuration)

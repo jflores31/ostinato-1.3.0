@@ -66,7 +66,11 @@ private:
     bool ok_{false};
 };
 
-quint16 l4ChecksumOffset(const uchar *pktData, int pktLen);
+// Offset of the TCP, UDP, ICMP, IGMP or ICMPv6 checksum, 0 if the packet has
+// none that can be found; 'protocol' (if asked for) gets the IP protocol of a
+// found one
+quint16 l4ChecksumOffset(const uchar *pktData, int pktLen,
+                         quint8 *protocol = nullptr);
 
 //
 // Constants
@@ -88,6 +92,8 @@ const quint16 kMplsTagSize = 4;
 
 // IPv4
 const quint16 kIp4ProtocolOffset = 9;
+const quint16 kIp4FragmentOffset = 6;
+const quint16 kIp4FragmentOffsetMask = 0x1fff;
 
 // IPv6
 const quint16 kIp6HeaderSize = 40;
@@ -96,18 +102,28 @@ const quint16 kIp6NextHeaderOffset = 6;
 // IPv6 Extension Header
 const quint16 kIp6ExtNextHeaderOffset = 0;
 const quint16 kIp6ExtLengthOffset = 1;
+const quint16 kIp6FragmentOffset = 2;
+const quint16 kIp6FragmentOffsetMask = 0xfff8;
 
 // IPv4/IPv6 Proto/NextHeader values
+const quint8 kIpProtoIcmp = 1;
+const quint8 kIpProtoIgmp = 2;
 const quint8 kIpProtoTcp = 6;
 const quint8 kIpProtoUdp = 17;
+const quint8 kIpProtoIp6Fragment = 44;
+const quint8 kIpProtoIcmp6 = 58;
 
-const QSet<quint8> kIp6ExtensionHeaders = {0, 60, 43, 44, 51, 50, 60, 135}; // FIXME: use names
+// Without AH (51) and ESP (50): what follows them is not walked
+const QSet<quint8> kIp6ExtensionHeaders = {0, 60, 43, 44, 135}; // FIXME: use names
 
 // TCP
 const quint16 kTcpChecksumOffset = 16;
 
 // UDP
 const quint16 kUdpChecksumOffset = 6;
+
+// ICMP, IGMP and ICMPv6
+const quint16 kIcmpChecksumOffset = 2;
 };
 
 #endif
