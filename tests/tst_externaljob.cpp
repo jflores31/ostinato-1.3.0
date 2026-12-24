@@ -100,11 +100,13 @@ bool processExists(qint64 pid)
     CloseHandle(process);
     return running;
 #else
-    // a zombie is dead: only its parent has not asked yet
+    // a zombie (Z) is dead: only its parent has not asked yet. So is one that
+    // goes away now (X), or between open() and read(), which then reads nothing
     QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
     if (stat.open(QIODevice::ReadOnly)) {
         const QByteArray line = stat.readAll();
-        return line.mid(line.lastIndexOf(')') + 2, 1) != "Z";
+        const QByteArray state = line.mid(line.lastIndexOf(')') + 2, 1);
+        return !state.isEmpty() && state != "Z" && state != "X";
     }
     return ::kill(pid_t(pid), 0) == 0;
 #endif
