@@ -155,7 +155,7 @@ Limits:
 
 - On Linux `tx_pkts` and `tx_bytes`, and with them the rates in bits, are the counters of the interface: they include any other traffic that leaves through it.
 - Bursts over 1 s apart, or streams at different rates, pull the minimum and the maximum apart even when drone keeps to the schedule.
-- The interleaved schedule does not give every stream the rate asked (see [SCENARIO_FORMAT.md](SCENARIO_FORMAT.md#schedule)): the deviation shows it, nothing corrects it.
+- The interleaved schedule does not give every stream the rate asked (see [SCENARIO_FORMAT.md](SCENARIO_FORMAT.md#schedule)): the deviation shows it, and `Port.exact_interleaved_rates` (off by default) corrects it with a longer turn (`interleavedPlan()`, `server/packetlistcount.h`).
 
 ## Invariants of the GUI (from CLAUDE.md)
 

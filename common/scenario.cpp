@@ -194,7 +194,8 @@ ScenarioPort readPort(const QJsonObject &object, const QString &at,
 {
     ScenarioPort port;
     checkKeys(object, at,
-              {"agent", "port", "transmit_mode", "streams", "stream_stats"},
+              {"agent", "port", "transmit_mode", "exact_rates", "streams",
+               "stream_stats"},
               issues);
     const QJsonValue agent = member(object, at, "agent", QJsonValue::String,
                                     true, issues);
@@ -215,6 +216,12 @@ ScenarioPort readPort(const QJsonObject &object, const QString &at,
     else if (mode.isString() && mode.toString() != QLatin1String(kModes[0]))
         add(issues, "invalid_value", at + "transmit_mode",
             "not a transmit mode", "use sequential or interleaved");
+    port.exactRates = member(object, at, "exact_rates", QJsonValue::Bool,
+                             false, issues).toBool();
+    if (object.contains("exact_rates")
+            && port.mode != OstProto::kInterleavedTransmit)
+        add(issues, "invalid_value", at + "exact_rates",
+            "only an interleaved port has it", "remove it");
 
     port.streamStats = member(object, at, "stream_stats", QJsonValue::Bool,
                               false, issues).toBool();
@@ -553,6 +560,8 @@ QByteArray scenarioToJson(const Scenario &scenario)
             object["stream_stats"] = true;
         if (!port.receiveOnly()) {
             object["transmit_mode"] = QLatin1String(kModes[port.mode]);
+            if (port.exactRates)
+                object["exact_rates"] = true;
             object["streams"] = streams;
         }
         ports.append(object);

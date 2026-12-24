@@ -1469,6 +1469,13 @@ void PortGroup::processStreamIdList(int portIndex, PbRpcController *controller)
         }
 
         OstProto::Port portCfg = newPortContent->port_config();
+        if (portCfg.exact_interleaved_rates()
+                && !mPorts[portIndex]->hasExactRates())
+        {
+            portCfg.clear_exact_interleaved_rates();
+            logWarn(id(), portId, tr("This drone does not have Exact rates: "
+                                     "left out of the port configuration"));
+        }
         if (mPorts[portIndex]->modifiablePortConfig(portCfg))
         {
             OstProto::PortConfigList *portConfigList =

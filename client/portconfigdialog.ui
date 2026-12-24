@@ -10,12 +10,6 @@
     <height>340</height>
    </rect>
   </property>
-  <property name="minimumSize">
-   <size>
-    <width>300</width>
-    <height>320</height>
-   </size>
-  </property>
   <property name="windowTitle">
    <string>Port Configuration</string>
   </property>
@@ -90,6 +84,26 @@
        <widget class="QRadioButton" name="interleavedStreamsButton">
         <property name="text">
          <string>Interleaved Streams</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="exactRatesButton">
+        <property name="text">
+         <string>Exact rates</string>
+        </property>
+        <property name="accessibleName">
+         <string>Exact rates</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QLabel" name="deviationLabel">
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+        <property name="visible">
+         <bool>false</bool>
         </property>
        </widget>
       </item>
@@ -177,6 +191,7 @@
   <tabstop>description</tabstop>
   <tabstop>sequentialStreamsButton</tabstop>
   <tabstop>interleavedStreamsButton</tabstop>
+  <tabstop>exactRatesButton</tabstop>
   <tabstop>reserveButton</tabstop>
   <tabstop>exclusiveControlButton</tabstop>
   <tabstop>streamStatsButton</tabstop>

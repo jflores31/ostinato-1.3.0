@@ -112,6 +112,12 @@ public:
         { return d.transmit_mode(); }
     bool trackStreamStats() const
         { return d.is_tracking_stream_stats(); }
+    bool exactRates() const
+        { return d.exact_interleaved_rates(); }
+    // Its drone has the schedule with exact interleaved rates
+    bool hasExactRates() const
+        { return capabilities_.features.contains(
+                QStringLiteral("exact_interleaved_rates")); }
     double speed() const
         { return d.speed(); }
     double averageLoadRate() const

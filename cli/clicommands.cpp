@@ -62,6 +62,7 @@ const int kMaxStopMs = 5000;
 const int kSettleMs = 1200;
 const int kSettleTries = 10;
 const size_t kMaxAgentBytes = 256 * 1024;   // of agent_json
+const QString kExactRatesFeature = QStringLiteral("exact_interleaved_rates");
 
 const char kUsage[] =
     "Usage:\n"
@@ -360,7 +361,7 @@ CliExit portsCommand(const QCommandLineParser &parser, QJsonObject &doc)
         if (!warning.isEmpty())
             addWarning(doc, QStringLiteral("port %1: %2")
                                 .arg(port.port_id().id()).arg(warning));
-        list.append(QJsonObject{
+        QJsonObject entry{
             {"id", qint64(port.port_id().id())},
             {"name", QString::fromStdString(port.name())},
             {"description", QString::fromStdString(port.description())},
@@ -368,7 +369,10 @@ CliExit portsCommand(const QCommandLineParser &parser, QJsonObject &doc)
             {"mtu", qint64(port.mtu())},
             {"transmit_mode", transmitMode(port)},
             {"link", link},
-            {"capabilities", engine.toJson()}});
+            {"capabilities", engine.toJson()}};
+        if (engine.features.contains(kExactRatesFeature))
+            entry["exact_interleaved_rates"] = port.exact_interleaved_rates();
+        list.append(entry);
     }
     doc["ports"] = list;
     return CliExit::Ok;
@@ -461,6 +465,7 @@ struct Target
     QString wanted;             // the id or the name of the port
     OstProto::Port port;        // as drone has it
     OstProto::TransmitMode mode = OstProto::kSequentialTransmit; // to set
+    bool exactRates = false;    // to set, as the mode
     OstProto::StreamConfigList streams;
     OstProto::StreamIdList old; // the streams it has
     OstProto::PortStats before, stats;
@@ -505,6 +510,7 @@ CliExit findPort(Target &t, QJsonObject &doc)
                  : QString::fromStdString(port.name()) == t.wanted) {
             t.port = port;
             t.mode = port.transmit_mode();
+            t.exactRates = port.exact_interleaved_rates();
             return CliExit::Ok;
         }
     }
@@ -542,12 +548,15 @@ CliExit setUp(Target &t, QJsonObject &doc)
     CliExit exit = CliExit::Ok;
     const bool newMode = t.mode != t.port.transmit_mode();
     const bool turnOn = t.streamStats && !t.port.is_tracking_stream_stats();
-    if (newMode || turnOn) {
+    const bool newExact = t.exactRates != t.port.exact_interleaved_rates();
+    if (newMode || newExact || turnOn) {
         OstProto::PortConfigList config;
         OstProto::Port *port = config.add_port();
         *port->mutable_port_id() = t.port.port_id();
         if (newMode)
             port->set_transmit_mode(t.mode);
+        if (newExact)
+            port->set_exact_interleaved_rates(t.exactRates);
         if (turnOn)
             port->set_is_tracking_stream_stats(true);
         exit = ackCall(client, &Stub::modifyPort, config, doc);
@@ -1068,6 +1077,15 @@ CliExit checkFit(Target &t, const ScenarioPort &wanted, qsizetype index,
         found.append({"unsupported_feature", at + "transmit_mode",
                       "the engine of the port does not have the mode",
                       "use another transmit_mode"});
+    // A drone without it is not sent the field
+    if (engine.features.contains(kExactRatesFeature)) {
+        if (wanted.mode == OstProto::kInterleavedTransmit)
+            t.exactRates = wanted.exactRates;
+    } else if (wanted.exactRates) {
+        found.append({"unsupported_feature", at + "exact_rates",
+                      "the engine of the port does not have exact rates",
+                      "remove exact_rates"});
+    }
     for (ValidationIssue issue : validateStreams(engine, t.streams)) {
         // "stream[i].x" of the list is "streams[i].stream.x" of the document
         const qsizetype end = issue.field.indexOf(']');
@@ -1272,7 +1290,8 @@ CliExit scheduleCommand(const QCommandLineParser &parser, QJsonObject &doc)
             ids.append(stream.stream_id().id());
         }
 
-        const auto report = interleavedScheduleReport(rates, wireNs);
+        const auto report =
+            interleavedScheduleReport(rates, wireNs, port.exactRates);
         if (!report)
             return fail(
                 doc, CliExit::Input, "schedule_too_long",
@@ -1302,6 +1321,7 @@ CliExit scheduleCommand(const QCommandLineParser &parser, QJsonObject &doc)
         ports.append(QJsonObject{
             {"agent", port.agent},
             {"port", port.port},
+            {"exact_rates", port.exactRates},
             {"turn_ns", double(report->turnNs)},
             {"fairness", report->fairness},
             {"line_load_pct",

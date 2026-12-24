@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // A client PortGroup against FakeDrone (ports with ids 1 and 2): the port of a
 // reply is found by its id, never used as a position (client/portgroup.cpp)
 #include "fakedrone.h"
+#include "fileformat.pb.h"
 #include "log.h"
 #include "portgroup.h"
 #include "protocolmanager.h"
@@ -49,9 +50,12 @@ private slots:
     void unknownPortIdIgnored_data();
     void unknownPortIdIgnored();
     void updatedConfigSignalsTheIndex();
+    void sessionOnAnOldDroneDropsExactRates_data();
+    void sessionOnAnOldDroneDropsExactRates();
 
 private:
     static int unknownPortWarnings();
+    static int logged(const QString &text);
 
     QTemporaryDir dir_;
 };
@@ -85,11 +89,15 @@ void TestPortGroup::init()
 
 int TestPortGroup::unknownPortWarnings()
 {
+    return logged("unknown port id");
+}
+
+int TestPortGroup::logged(const QString &text)
+{
     int count = 0;
     const int message = appLogs->columnCount() - 1;
     for (int row = 0; row < appLogs->rowCount(); row++) {
-        if (appLogs->index(row, message).data().toString()
-                .contains("unknown port id"))
+        if (appLogs->index(row, message).data().toString().contains(text))
             count++;
     }
     return count;
@@ -197,6 +205,46 @@ void TestPortGroup::updatedConfigSignalsTheIndex()
             ports << arguments.at(1).toInt();
     }
     QCOMPARE(ports, (QList<int>{0, 1}));
+}
+
+void TestPortGroup::sessionOnAnOldDroneDropsExactRates_data()
+{
+    QTest::addColumn<bool>("hasExactRates");
+
+    QTest::newRow("old drone") << false;
+    QTest::newRow("drone with exact rates") << true;
+}
+
+void TestPortGroup::sessionOnAnOldDroneDropsExactRates()
+{
+    QFETCH(bool, hasExactRates);
+
+    FakeDrone drone;
+    if (hasExactRates) {
+        EngineCapabilities caps = FakeDrone::capabilities();
+        caps.features = {QStringLiteral("exact_interleaved_rates")};
+        drone.manifests[1] = QJsonDocument(caps.toJson()).toJson();
+    }
+    drone.streamIds = {5}; // shows when the port has been reconfigured
+    QVERIFY(drone.start());
+
+    OstProto::PortGroupContent session;
+    OstProto::Port *config = session.add_ports()->mutable_port_config();
+    config->mutable_port_id()->set_id(1);
+    config->set_name("eth-fake0");
+    config->set_transmit_mode(OstProto::kInterleavedTransmit);
+    config->set_exact_interleaved_rates(true);
+
+    PortGroup group("127.0.0.1", tcpPort(drone));
+    group.setConfigAtConnect(&session);
+    group.connectToHost();
+    // The stream list is read after the replies to the reconfiguration
+    QTRY_VERIFY(configured(group) && group.mPorts[0]->numStreams() == 1);
+
+    QCOMPARE(drone.modes.value(1), int(OstProto::kInterleavedTransmit));
+    QCOMPARE(drone.exactRates.contains(1), hasExactRates);
+    QCOMPARE(drone.exactRates.value(1), hasExactRates);
+    QCOMPARE(logged("Exact rates"), hasExactRates ? 0 : 1);
 }
 
 int main(int argc, char *argv[])

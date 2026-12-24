@@ -227,7 +227,8 @@ EngineCapabilities pcapCapabilities()
     EngineCapabilities c = legacyCapabilities();
     c.lengthModes.append("list");
     c.fieldModifiers.append("list");
-    c.features = {"repeat", "seed"}; // as fromJson() reads them: sorted
+    // as fromJson() reads them: sorted
+    c.features = {"exact_interleaved_rates", "repeat", "seed"};
     c.signatures.append("sequence");
     return c;
 }

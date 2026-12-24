@@ -280,6 +280,47 @@ void addStream(MyService &service, uint port,
                          google::protobuf::NewCallback(&nothing));
 }
 
+// Port 0, interleaved, gets one stream of 64 bytes at each packet rate
+void addRatedStreams(MyService &service, const QList<double> &rates)
+{
+    OstProto::StreamIdList ids;
+    ids.mutable_port_id()->set_id(0);
+    OstProto::StreamConfigList streams;
+    streams.mutable_port_id()->set_id(0);
+    for (double rate : rates) {
+        const uint id = uint(streams.stream_size() + 1);
+        ids.add_stream_id()->set_id(id);
+        OstProto::Stream *stream = streams.add_stream();
+        stream->mutable_stream_id()->set_id(id);
+        stream->mutable_core()->set_is_enabled(true);
+        stream->mutable_core()->set_ordinal(id);
+        stream->mutable_control()->set_packets_per_sec(rate);
+    }
+    OstProto::Ack ack;
+    service.addStream(nullptr, &ids, &ack,
+                      google::protobuf::NewCallback(&nothing));
+    service.modifyStream(nullptr, &streams, &ack,
+                         google::protobuf::NewCallback(&nothing));
+    OstProto::PortConfigList config;
+    OstProto::Port *port = config.add_port();
+    port->mutable_port_id()->set_id(0);
+    port->set_transmit_mode(OstProto::kInterleavedTransmit);
+    service.modifyPort(nullptr, &config, &ack,
+                       google::protobuf::NewCallback(&nothing));
+}
+
+OstProto::Ack setExactRates(MyService &service, bool on)
+{
+    OstProto::PortConfigList config;
+    OstProto::Port *port = config.add_port();
+    port->mutable_port_id()->set_id(0);
+    port->set_exact_interleaved_rates(on);
+    OstProto::Ack ack;
+    service.modifyPort(nullptr, &config, &ack,
+                       google::protobuf::NewCallback(&nothing));
+    return ack;
+}
+
 OstProto::Ack startTransmit(MyService &service, const QList<uint> &ports)
 {
     OstProto::PortIdList request;
@@ -872,6 +913,43 @@ private slots:
                                  google::protobuf::NewCallback(&nothing));
         QCOMPARE(benchPort(0)->stopCalls(), 1);
         QCOMPARE(service.stopTransmitOnAllPorts(), 0);
+    }
+
+    void exactRatesBuildALongerList()
+    {
+        MyService service;
+        addRatedStreams(service, {1000, 7, 5});
+        QCOMPARE(setExactRates(service, false).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QCOMPARE(benchPort(0)->appendedPackets(), quint64(203)); // 200 ms
+
+        QCOMPARE(setExactRates(service, true).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY(portConfig(service, {0}).port(0).exact_interleaved_rates());
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QCOMPARE(benchPort(0)->appendedPackets(), quint64(1012)); // 1 s
+
+        // The same value again leaves the list as it is
+        QVERIFY(!benchPort(0)->isDirty());
+        QCOMPARE(setExactRates(service, true).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY(!benchPort(0)->isDirty());
+    }
+
+    void exactRatesAreRefusedWhileTransmitting()
+    {
+        MyService service;
+        benchPort(0)->keepTransmitting(true);
+        addRatedStreams(service, {1000});
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        QCOMPARE(setExactRates(service, true).status(),
+                 OstProto::Ack::kRpcError);
+        QVERIFY(!portConfig(service, {0}).port(0).exact_interleaved_rates());
     }
 
     void stopTransmitOnAllPortsCountsThoseThatTransmit()

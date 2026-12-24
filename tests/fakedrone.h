@@ -156,6 +156,8 @@ public:
             port->set_is_tracking_stream_stats(
                 trackingPorts.contains(id.id())
                 || (tracking.value(id.id()) && !trackingFails));
+            if (exactPorts.contains(id.id()))
+                port->set_exact_interleaved_rates(true);
         }
         done->Run();
     }
@@ -265,6 +267,8 @@ public:
                 modes[id] = port.transmit_mode();
             if (port.has_is_tracking_stream_stats())
                 tracking[id] = port.is_tracking_stream_stats();
+            if (port.has_exact_interleaved_rates())
+                exactRates[id] = port.exact_interleaved_rates();
         }
         ack(response, done);
     }
@@ -400,6 +404,7 @@ public:
     QList<quint32> trackingPorts; // with stream statistics already on
     bool trackingFails{false};  // they do not start; the answer is the same
     bool rxGrows{false};        // the stream stats never stop growing
+    QList<quint32> exactPorts;  // with exact interleaved rates already on
 
     // What a test reads: the calls that change the port, in order
     QStringList changes;
@@ -413,6 +418,7 @@ public:
     QMap<quint32, int> modes;   // of modifyPort
     QList<int> startedPorts;
     QMap<quint32, bool> tracking; // of modifyPort
+    QMap<quint32, bool> exactRates; // of modifyPort
     QList<quint32> clearedPorts;  // of clearStreamStats
     int clearedGuids{0};
     QMap<quint32, int> streamStatsReads;

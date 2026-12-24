@@ -525,6 +525,10 @@ bool Port::modifiablePortConfig(OstProto::Port &config) const
         modCfg.set_is_tracking_stream_stats(config.is_tracking_stream_stats());
         change = true;
     }
+    if (config.exact_interleaved_rates() != d.exact_interleaved_rates()) {
+        modCfg.set_exact_interleaved_rates(config.exact_interleaved_rates());
+        change = true;
+    }
 
 
     if (change) {

@@ -947,10 +947,11 @@ void PortsWindow::when_actionPort_Configuration_triggered(
     config.set_user_description(port.userDescription().toStdString());
     config.set_transmit_mode(port.transmitMode());
     config.set_is_tracking_stream_stats(port.trackStreamStats());
+    config.set_exact_interleaved_rates(port.exactRates());
     config.set_is_exclusive_control(port.hasExclusiveControl());
     config.set_user_name(port.userName().toStdString());
 
-    PortConfigDialog dialog(config, port.getStats().state(), this);
+    PortConfigDialog dialog(config, port.getStats().state(), port, this);
 
     if (dialog.exec() == QDialog::Accepted)
         plm->portGroup(current.parent()).modifyPort(current.row(), config);

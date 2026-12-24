@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // list of drone.
 #include "packetlistcount.h"
 
+#include <QRandomGenerator>
 #include <QtTest>
 
 #include <cmath>
@@ -60,6 +61,12 @@ private slots:
     void interleavedPlanAsToday_data();
     void interleavedPlanAsToday();
     void streamThatSendsNothingIsLeftOut();
+    void defaultPlanUnchanged_data() { interleavedPlanAsToday_data(); }
+    void defaultPlanUnchanged();
+    void usualPlanDeviation();
+    void exactPlanCountsAsTheWalk();
+    void exactPlan_data();
+    void exactPlan();
 };
 
 namespace {
@@ -78,6 +85,24 @@ InterleavedStream perPacket(quint64 ipg)
     InterleavedStream s;
     s.ipg1 = s.ipg2 = ipg;
     return s;
+}
+
+// The deviation from its rate of what the walk of a turn takes from a stream
+double walkedDeviationPct(const InterleavedRate &rate,
+                          const InterleavedPlan &plan, int stream)
+{
+    quint64 packets = 0;
+    forEachInterleavedPacket(plan.streams, plan.minGap,
+        plan.durationNs / 1000000000, plan.durationNs % 1000000000,
+        [&](int i, quint64, quint64, quint64, quint64, quint64) {
+            if (i == stream)
+                packets++;
+            return InterleavedVisit::Added;
+        });
+    const double sends =
+        double(packets) / double(plan.streams.at(stream).burstSize);
+    return std::abs(sends * 1e9 / double(plan.durationNs) / rate.rate - 1)
+        * 100;
 }
 
 } // namespace
@@ -582,6 +607,141 @@ void TestPacketListCount::streamThatSendsNothingIsLeftOut()
     QVERIFY(forEachInterleavedPacket(none.streams, none.minGap,
         none.durationNs / 1000000000, none.durationNs % 1000000000, count));
     QCOMPARE(visits[0] + visits[1], 0);
+}
+
+void TestPacketListCount::defaultPlanUnchanged()
+{
+    QFETCH(QList<InterleavedRate>, rates);
+    QFETCH(quint64, minGap);
+    QFETCH(quint64, durationNs);
+
+    const InterleavedPlan plan = interleavedPlan(rates, false);
+    QCOMPARE(plan.minGap, minGap);
+    QCOMPARE(plan.durationNs, durationNs);
+    // With no stream that has a rate, exact rates change nothing
+    if (qstrcmp(QTest::currentDataTag(), "top speed") == 0
+            || qstrcmp(QTest::currentDataTag(), "not a rate") == 0) {
+        const InterleavedPlan exact = interleavedPlan(rates, true);
+        QCOMPARE(exact.minGap, minGap);
+        QCOMPARE(exact.durationNs, durationNs);
+    }
+}
+
+void TestPacketListCount::usualPlanDeviation()
+{
+    const QList<InterleavedRate> rates{{false, 1000}, {false, 7}, {false, 5}};
+    const double pct =
+        interleavedDeviationPct(rates, interleavedPlan(rates));
+    QVERIFY2(std::abs(pct - 42.8571) < 1e-4, qPrintable(QString::number(pct)));
+}
+
+// The closed count against the walk, which is what drone builds
+void TestPacketListCount::exactPlanCountsAsTheWalk()
+{
+    QRandomGenerator random(500);
+    for (int c = 0; c < 200; c++) {
+        QList<InterleavedRate> rates;
+        const int n = 1 + random.bounded(4);
+        for (int i = 0; i < n; i++) {
+            InterleavedRate r;
+            r.bursts = random.bounded(4) == 0;
+            if (r.bursts)
+                r.burstSize = 1 + random.bounded(8);
+            r.rate = 2 * std::pow(1000.0, random.generateDouble());
+            if (random.bounded(10) == 0)
+                r.rate = 0; // top speed
+            else if (random.bounded(20) == 0)
+                r.rate = 2e9; // no whole ns in its gap
+            rates.append(r);
+        }
+        const InterleavedPlan plan = interleavedPlan(rates, c % 2);
+
+        for (int i = 0; i < n; i++) {
+            if (rates.at(i).rate == 0)
+                continue;
+            InterleavedPlan alone = plan; // the step and the turn of them all
+            alone.streams = {plan.streams.at(i)};
+            const double counted =
+                interleavedDeviationPct({rates.at(i)}, alone);
+            const double walked = walkedDeviationPct(rates.at(i), plan, i);
+            QVERIFY2(std::abs(counted - walked) < 1e-9,
+                     qPrintable(QStringLiteral("case %1 stream %2: %3, not %4")
+                                    .arg(c).arg(i).arg(counted).arg(walked)));
+        }
+    }
+}
+
+void TestPacketListCount::exactPlan_data()
+{
+    QTest::addColumn<QList<InterleavedRate>>("rates");
+    // The longest gap, at least 1000 ns; 0: exact rates change nothing
+    QTest::addColumn<quint64>("longestNs");
+    QTest::addColumn<bool>("within"); // 1 % of every rate
+
+    QTest::newRow("1000, 7 and 5 pps")
+        << QList<InterleavedRate>{{false, 1000}, {false, 7}, {false, 5}}
+        << quint64(200000000) << true;
+    QTest::newRow("1009, 503 and 7 pps")
+        << QList<InterleavedRate>{{false, 1009}, {false, 503}, {false, 7}}
+        << quint64(142857143) << true;
+    QTest::newRow("1000 and 0.1 pps")
+        << QList<InterleavedRate>{{false, 1000}, {false, 0.1}}
+        << quint64(10000000000) << true;
+    QTest::newRow("bursts of 5 and packets")
+        << QList<InterleavedRate>{{true, 30, 5}, {false, 7}}
+        << quint64(142857143) << true;
+    // Its usual turn is 100 gaps: one packet would lose its rate
+    QTest::newRow("one stream of 148809 pps")
+        << QList<InterleavedRate>{{false, 1e9 / 6720}}
+        << quint64(6720) << true;
+    // Its gap is of 6.72 ns, sent as whole ns
+    QTest::newRow("148809523 pps")
+        << QList<InterleavedRate>{{false, 148809523}}
+        << quint64(1000) << false;
+    QTest::newRow("1e-9 pps")
+        << QList<InterleavedRate>{{false, 1e-9}}
+        << quint64(1000000000000000000) << true;
+    QTest::newRow("only top speed")
+        << QList<InterleavedRate>{{false, 0}, {false, 0}}
+        << quint64(0) << true;
+    QTest::newRow("a stream that sends nothing")
+        << QList<InterleavedRate>{{true, 1e6, 0}, {false, 10}}
+        << quint64(100000000) << true;
+}
+
+void TestPacketListCount::exactPlan()
+{
+    QFETCH(QList<InterleavedRate>, rates);
+    QFETCH(quint64, longestNs);
+    QFETCH(bool, within);
+
+    const InterleavedPlan usual = interleavedPlan(rates);
+    const InterleavedPlan plan = interleavedPlan(rates, true);
+    QCOMPARE(plan.minGap, usual.minGap);
+    const double pct = interleavedDeviationPct(rates, plan);
+    if (longestNs == 0) {
+        QCOMPARE(plan.durationNs, usual.durationNs);
+        QCOMPARE(pct, 0.0);
+        return;
+    }
+
+    // 1 to 100 whole longest gaps, and no shorter than the usual turn
+    QCOMPARE(plan.durationNs % longestNs, quint64(0));
+    const quint64 k = plan.durationNs / longestNs;
+    QVERIFY2(k >= 1 && k <= 100, qPrintable(QString::number(k)));
+    QVERIFY(plan.durationNs >= usual.durationNs);
+    QVERIFY2((pct <= 1) == within, qPrintable(QString::number(pct)));
+    // The smallest one within 1 %, or else the closest one
+    const quint64 last = within ? k - 1 : 100;
+    for (quint64 other = 1; other <= last; other++) {
+        InterleavedPlan turn = plan;
+        turn.durationNs = other * longestNs;
+        if (turn.durationNs < usual.durationNs)
+            continue;
+        const double its = interleavedDeviationPct(rates, turn);
+        QVERIFY2(within ? its > 1 : its >= pct,
+                 qPrintable(QStringLiteral("%1 gaps: %2").arg(other).arg(its)));
+    }
 }
 
 QTEST_APPLESS_MAIN(TestPacketListCount)

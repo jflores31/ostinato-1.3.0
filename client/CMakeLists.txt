@@ -76,7 +76,8 @@ set_target_properties(ostinato PROPERTIES AUTORCC ON)
 # modeltest.h is always included; the checker is only instantiated in Debug
 target_include_directories(ostinato PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${PROJECT_SOURCE_DIR}/extra/modeltest)
+    ${PROJECT_SOURCE_DIR}/extra/modeltest
+    ${PROJECT_SOURCE_DIR}/server) # packetlistcount.h, header only
 
 target_link_libraries(ostinato PRIVATE
     ostprotogui

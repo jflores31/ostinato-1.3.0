@@ -100,6 +100,13 @@ bool AbstractPort::canModify(const OstProto::Port &port, bool *dirty)
         *dirty = true;
         allow = !isTransmitOn();
     }
+
+    if (port.has_exact_interleaved_rates()
+            && (port.exact_interleaved_rates()
+                    != data_.exact_interleaved_rates())) {
+        *dirty = true;
+        allow = !isTransmitOn();
+    }
     if (*dirty)
         isSendQueueDirty_ = true;
 
@@ -126,6 +133,9 @@ bool AbstractPort::modify(const OstProto::Port &port)
 
     if (port.has_transmit_mode())
         data_.set_transmit_mode(port.transmit_mode());
+
+    if (port.has_exact_interleaved_rates())
+        data_.set_exact_interleaved_rates(port.exact_interleaved_rates());
 
     if (port.has_is_tracking_stream_stats())
         ret |= setTrackStreamStats(port.is_tracking_stream_stats());
@@ -616,7 +626,8 @@ int AbstractPort::updatePacketListInterleaved()
         numStreams++;
     } // for i
 
-    const InterleavedPlan plan = interleavedPlan(rates);
+    const InterleavedPlan plan =
+        interleavedPlan(rates, data_.exact_interleaved_rates());
     const QList<InterleavedStream> &sched = plan.streams;
     const quint64 minGap = plan.minGap;
     const quint64 duration = plan.durationNs;

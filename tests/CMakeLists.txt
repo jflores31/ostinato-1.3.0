@@ -346,6 +346,32 @@ ost_add_test(tst_portgroup
 target_compile_definitions(tst_portgroup PRIVATE
     OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
 
+# Port Configuration: the Exact rates box and the deviation of the schedule of the port's streams (client/portconfigdialog.*)
+ost_add_test(tst_portconfigdialog
+    SOURCES
+        ${OST_PORT_LOG_SOURCES}
+        ${PROJECT_SOURCE_DIR}/client/findreplace.h
+        ${PROJECT_SOURCE_DIR}/client/findreplace.cpp
+        ${PROJECT_SOURCE_DIR}/client/findreplace.ui
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.h
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.cpp
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.h
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.cpp
+        ${PROJECT_SOURCE_DIR}/client/stream.h
+        ${PROJECT_SOURCE_DIR}/client/stream.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.h
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.ui
+        ${PROJECT_SOURCE_DIR}/client/port.h
+        ${PROJECT_SOURCE_DIR}/client/port.cpp
+        ${PROJECT_SOURCE_DIR}/client/portconfigdialog.h
+        ${PROJECT_SOURCE_DIR}/client/portconfigdialog.cpp
+        ${PROJECT_SOURCE_DIR}/client/portconfigdialog.ui
+    INCLUDES ${PROJECT_SOURCE_DIR}/client ${PROJECT_SOURCE_DIR}/server
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
+set_target_properties(tst_portconfigdialog PROPERTIES AUTOUIC_SEARCH_PATHS ${PROJECT_SOURCE_DIR}/client)
+
 # Sources the Ui::StreamConfigDialog based tests share (the uic headers pull
 # in DumpView and VariableFieldsWidget, which pull in Stream and Port)
 set(OST_STREAMDIALOG_UI_SOURCES

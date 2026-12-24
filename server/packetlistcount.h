@@ -21,7 +21,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QList>
 #include <QtGlobal>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 // Packet counts of the sequential packet list of a port (AbstractPort::
 // updatePacketListSequential()): the split of a stream sent in bursts and the
@@ -238,13 +240,53 @@ inline double interleavedUsableRate(double rate)
     return std::isfinite(rate) && rate > 0 ? rate : 0;
 }
 
+// The bursts that forEachInterleavedPacket() takes from a stream in a turn,
+// without walking it
+inline quint64 interleavedTurnBursts(quint64 gap1, quint64 gap2, quint64 n1,
+                                     quint64 step, quint64 turnNs)
+{
+    const quint64 last = (turnNs - 1) / step * step;
+    if (gap2 == 0) // top speed, or over 1e9 a second: one at each step
+        return last / step + 1;
+    const quint64 m = n1 > 0 ? n1 - 1 : 0; // gaps of gap1
+    if (m > last / gap1)   // not m * gap1, which may not fit in 64 bits
+        return last / gap1 + 1;
+    return m + (last - m * gap1) / gap2 + 1;
+}
+
+// Largest deviation, in %, of what a turn of the plan sends from the rates; 0
+// with no stream that has a rate
+inline double interleavedDeviationPct(const QList<InterleavedRate> &rates,
+                                      const InterleavedPlan &plan)
+{
+    double worst = 0;
+    const quint64 step = qMax<quint64>(plan.minGap, 1);
+    for (qsizetype i = 0; i < plan.streams.size(); i++) {
+        const InterleavedStream &s = plan.streams.at(i);
+        const double rate = interleavedUsableRate(rates.at(i).rate);
+        if (rate == 0 || s.burstSize == 0)
+            continue;
+        const quint64 sent = rates.at(i).bursts
+            ? interleavedTurnBursts(s.ibg1, s.ibg2, s.nb1, step,
+                                    plan.durationNs)
+            : interleavedTurnBursts(s.ipg1, s.ipg2, s.np1, step,
+                                    plan.durationNs);
+        const double perSec = double(sent) * 1e9 / double(plan.durationNs);
+        worst = qMax(worst, std::abs(perSec / rate - 1) * 100);
+    }
+    return worst;
+}
+
 // The gaps of each stream, the step (the shortest gap) and the turn: the
 // longest gap, at least 1000 ns and at least 100 steps. A stream with a burst
-// size of 0 sends nothing and takes no part in them
+// size of 0 sends nothing and takes no part in them. With exactRates the turn is
+// 1 to 100 longest gaps: the fewest that keep every stream within 1 % of its
+// rate, or else the closest
 // FIXME: the gaps add up over a duration of 1 sec (np1, nb1); this was fine
 // when the actual packet list duration was also 1sec. But in the current code
 // (post Turbo changes), the latter can be different!
-inline InterleavedPlan interleavedPlan(const QList<InterleavedRate> &rates)
+inline InterleavedPlan interleavedPlan(const QList<InterleavedRate> &rates,
+                                       bool exactRates = false)
 {
     constexpr quint64 kNoGap = ~quint64(0);
     constexpr double kMaxGapNs = 1e18; // so that it fits in 64 bits
@@ -288,6 +330,8 @@ inline InterleavedPlan interleavedPlan(const QList<InterleavedRate> &rates)
         plan.streams.append(st);
     }
 
+    const quint64 longestGap = duration;
+
     // handle burst/packet rate = 0
     // i.e. send all streams "simultaneously" as fast as possible
     // as a result all streams will be at the same rate e.g. for 2 streams,
@@ -304,6 +348,31 @@ inline InterleavedPlan interleavedPlan(const QList<InterleavedRate> &rates)
 
     plan.minGap = minGap;
     plan.durationNs = duration;
+
+    const bool rated = std::any_of(
+        rates.cbegin(), rates.cend(), [](const InterleavedRate &r) {
+            return r.burstSize && interleavedUsableRate(r.rate) > 0;
+        });
+    if (!exactRates || !rated)
+        return plan;
+
+    quint64 best = duration;
+    double bestPct = std::numeric_limits<double>::infinity();
+    for (quint64 k = 1; k <= 100 && longestGap <= kNoGap / k; k++) {
+        plan.durationNs = k * longestGap;
+        // Never under the usual turn: the delay of a list of a few packets is
+        // sent in whole us, and its rate would be lost
+        if (plan.durationNs < duration)
+            continue;
+        const double pct = interleavedDeviationPct(rates, plan);
+        if (pct < bestPct) {
+            best = plan.durationNs;
+            bestPct = pct;
+        }
+        if (pct <= 1)
+            break;
+    }
+    plan.durationNs = best;
     return plan;
 }
 

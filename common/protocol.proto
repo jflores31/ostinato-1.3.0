@@ -243,6 +243,7 @@ message Port {
     optional double speed = 10; // in Mbps
     optional uint32 mtu = 11;
     optional string user_description = 12;
+    optional bool exact_interleaved_rates = 13;  // off by default: the schedule of 1.3.0
 }
 
 message PortConfigList {

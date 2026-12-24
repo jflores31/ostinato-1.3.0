@@ -152,6 +152,20 @@ void addRejectRows()
         document(port(entry(),
                       R"("agent":"a","port":"1","transmit_mode":"x")")),
         "invalid_value ports[0].transmit_mode");
+    row("exact rates when sequential",
+        document(port(entry(),
+                      R"("agent":"a","port":"1","exact_rates":true)")),
+        "invalid_value ports[0].exact_rates");
+    row("exact rates off when sequential",
+        document(port(entry(),
+                      R"("agent":"a","port":"1","transmit_mode":"sequential",)"
+                      R"("exact_rates":false)")),
+        "invalid_value ports[0].exact_rates");
+    row("exact rates of another type",
+        document(port(entry(),
+                      R"("agent":"a","port":"1",)"
+                      R"("transmit_mode":"interleaved","exact_rates":1)")),
+        "invalid_value ports[0].exact_rates");
     row("bad unit",
         document(port(entry(R"("rate":{"value":1,"unit":"mbps"})"))),
         "invalid_value ports[0].streams[0].rate.unit");
@@ -711,6 +725,31 @@ private slots:
 
         for (const auto &row : receiveRows())
             QTest::newRow(row.name) << row.json << QString(row.expected);
+    }
+
+    void exactRatesAreRead()
+    {
+        const QByteArray json =
+            R"({"format":"ostinato-scenario","version":1,"ports":[)"
+            R"({"agent":"a","port":"1","transmit_mode":"interleaved",)"
+            R"("exact_rates":true,"streams":[)"
+            R"({"stream":{"stream_id":{"id":1},)"
+            R"("core":{"is_enabled":true}}}]}]})";
+
+        QList<ValidationIssue> issues;
+        const auto scenario = scenarioFromJson(json, &issues);
+        QCOMPARE(codes(issues), QString());
+        QVERIFY(scenario);
+        const auto back = scenarioFromJson(scenarioToJson(*scenario), &issues);
+        QVERIFY(back);
+        QVERIFY(scenarioToJson(*back).contains("\"exact_rates\": true"));
+
+        // Without the key, the document is written as it always was
+        QByteArray plain = json;
+        plain.replace(R"("exact_rates":true,)", "");
+        const auto without = scenarioFromJson(plain, &issues);
+        QVERIFY(without);
+        QVERIFY(!scenarioToJson(*without).contains("exact_rates"));
     }
 
     void receiveOnlyPort()

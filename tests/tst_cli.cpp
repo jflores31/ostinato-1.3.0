@@ -284,6 +284,21 @@ QStringList issuesOf(const Run &run)
     return list;
 }
 
+// The manifest of a port that has exact interleaved rates
+QByteArray exactManifest()
+{
+    EngineCapabilities caps = FakeDrone::capabilities();
+    caps.features = {QStringLiteral("exact_interleaved_rates")};
+    return QJsonDocument(caps.toJson()).toJson(QJsonDocument::Compact);
+}
+
+// 'port' of a scenario, with its exact_rates
+QJsonObject withExactRates(QJsonObject port, bool on)
+{
+    port["exact_rates"] = on;
+    return port;
+}
+
 } // namespace
 
 class TestCli : public QObject
@@ -1797,6 +1812,118 @@ private slots:
             report.value("streams").toArray()[1].toObject();
         QCOMPARE(unsent.value("packets").toInt(), 0);
         QCOMPARE(unsent.value("target_pps").toDouble(), 0.0);
+    }
+
+    void scheduleWithExactRates()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        const QJsonObject port = interleavedPort("127.0.0.1:1", "1", {
+            scenarioEntry(1, 1000), scenarioEntry(2, 7),
+            scenarioEntry(3, 5)});
+        for (bool exact : {false, true}) {
+            QVERIFY(writeScenario(file, {withExactRates(port, exact)}));
+            const Run run = runCli({"schedule", file});
+            CLI_COMPARE(run, "0 ok");
+            const QJsonObject report =
+                run.doc.value("ports").toArray()[0].toObject();
+            QCOMPARE(report.value("exact_rates"), QJsonValue(exact));
+            QCOMPARE(report.value("turn_ns").toInteger(),
+                     qint64(exact ? 1000000000 : 200000000));
+            QCOMPARE(report.value("streams").toArray()[1].toObject()
+                         .value("scheduled_pps").toDouble(),
+                     exact ? 7.0 : 10.0);
+        }
+    }
+
+    void portsShowsExactRates()
+    {
+        FakeDrone drone;
+        drone.manifests[1] = exactManifest();
+        drone.manifests[2] = exactManifest();
+        drone.exactPorts = {2};
+        QVERIFY(drone.start());
+        const Run run = runCli({"ports", "--drone", drone.address()});
+        CLI_COMPARE(run, "0 ok");
+        const QJsonArray ports = run.doc.value("ports").toArray();
+        QCOMPARE(ports.at(0).toObject().value("exact_interleaved_rates"),
+                 QJsonValue(false));
+        QCOMPARE(ports.at(1).toObject().value("exact_interleaved_rates"),
+                 QJsonValue(true));
+
+        // Not of a port that does not have it
+        drone.manifests.clear();
+        const Run old = runCli({"ports", "--drone", drone.address()});
+        CLI_COMPARE(old, "0 ok");
+        QVERIFY(!old.doc.value("ports").toArray().at(1).toObject()
+                     .contains("exact_interleaved_rates"));
+    }
+
+    void oldDroneRefusesExactRates()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        const QJsonObject port = interleavedPort(drone.address(), "1",
+                                                 {scenarioEntry(1, 1000)});
+        QVERIFY(writeScenario(file, {withExactRates(port, true)}));
+
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, "2 invalid_scenario");
+        QCOMPARE(issuesOf(run), QStringList(
+                     "unsupported_feature ports[0].exact_rates"));
+        QVERIFY(drone.changes.isEmpty());
+
+        // Without asking for them it runs, and the field is not sent
+        for (const QJsonObject &plain : {port, withExactRates(port, false)}) {
+            QVERIFY(writeScenario(file, {plain}));
+            const Run some = runCli({"run", "--scenario", file});
+            CLI_COMPARE(some, "0 ok");
+            QVERIFY(drone.exactRates.isEmpty());
+        }
+    }
+
+    void exactRatesReachTheDrone()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone drone;
+        drone.manifests[1] = exactManifest();
+        QVERIFY(drone.start());
+        QVERIFY(writeScenario(file, {withExactRates(
+            interleavedPort(drone.address(), "1", {scenarioEntry(1, 1000)}),
+            true)}));
+
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, "0 ok");
+        QCOMPARE(drone.changes.first(), "modifyPort");
+        QCOMPARE(drone.exactRates, (QMap<quint32, bool>{{1, true}}));
+        QCOMPARE(drone.modes.value(1), int(OstProto::kInterleavedTransmit));
+    }
+
+    void scenarioWithoutTheKeyTurnsItOff()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.manifests[2] = exactManifest();
+        drone.exactPorts = {2}; // port 2 is interleaved already
+        QVERIFY(drone.start());
+
+        // --streams leaves the port as it is, as it does with its mode
+        const Run streams = runCli({"run", "--drone", drone.address(),
+                                    "--port", "2", "--streams", ostm});
+        CLI_COMPARE(streams, "0 ok");
+        QVERIFY(!drone.changes.contains("modifyPort"));
+
+        QVERIFY(writeScenario(file, {interleavedPort(
+            drone.address(), "2", {scenarioEntry(1, 1000)})}));
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, "0 ok");
+        QCOMPARE(drone.exactRates, (QMap<quint32, bool>{{2, false}}));
     }
 
     void scheduleRefuses_data()
