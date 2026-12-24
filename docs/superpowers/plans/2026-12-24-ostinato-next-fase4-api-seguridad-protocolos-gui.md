@@ -284,7 +284,7 @@ UInt128 inline ip6PrefixMask(int prefix);
 **Produce:** `inline InterleavedPlan interleavedPlan(const QList<InterleavedRate> &rates, bool exactRates = false);`, el campo `exact_interleaved_rates` y la función `exact_interleaved_rates` del manifiesto.
 
 **Decisiones:**
-- La vuelta pasa a ser `k` veces el hueco más largo, con el menor `k` de 1 a 100 que deje todos los streams al 1 % o menos. Con `k = 100` siempre se cumple, porque el stream más lento ya envía 100 paquetes por vuelta. Con 1000, 7 y 5 pps basta `k = 5` (1 s), y el error es 0.
+- La vuelta pasa a ser `k` veces el hueco más largo, con el menor `k` de 1 a 100 que deje todos los streams al 1 % o menos. Hasta unos 100 Mpps siempre hay uno. Por encima, el redondeo de los huecos a ns enteros ya cuesta más del 1 %: se usa el mejor `k` y el informe dice cuánto queda. Con 1000, 7 y 5 pps basta `k = 5` (1 s), y el error es 0.
 - Si no cabe en memoria, el mismo error de hoy: nunca vuelve al horario viejo en silencio.
 - La GUI muestra la desviación máxima en el diálogo del puerto y sugiere la opción por encima del 1 %.
 
