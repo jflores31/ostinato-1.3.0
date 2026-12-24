@@ -93,6 +93,12 @@ Where the file lives (`server/drone_main.cpp:106-118`): if `drone.ini` exists ne
 | `Engines/MoonGen/Path`, `Ports` | the ports that MoonGen drives; without them there are none | the same |
 | `PortList/Include`, `PortList/Exclude` | which interfaces drone uses: shell wildcards, case sensitive, against the name or (Windows) the description of the interface | `server/portmanager.cpp:244-262`, `server/portlistfilter.h:36-72`; keys at `server/settings.h:45-46` |
 
+### What drone tells about its computer
+
+`ostinato-cli agents` asks drone for one JSON document (`agent_json`, OST-408): versions of drone and of the operating system, engines, driver, firmware and queues of each network card, **the interfaces that the administrator excluded** with the reason, wrong settings, and the transmissions that a dead drone left cut. Whoever can connect gets it: with a token, only who has it. It has no host name, user name or path of a program; the names of the interfaces are as the system gives them. The client takes at most 256 KiB of it, and only a JSON object.
+
+The folder `jobs/`, next to `drone.ini`, has a record of each engine process that runs (port, path of the program, process number, time). drone creates it with the first transmission of an engine and reads at most 1000 records of 4 KiB when it starts. It deletes only what it made (`<uuid>/<number>.json` and `<uuid>/lock`; any other file or folder there stays), and never kills a process because of a record.
+
 ### Privileges
 
 - **Linux:** drone needs `CAP_NET_RAW` to capture and send, and `CAP_NET_ADMIN` where it changes the interface state (`SIOCSIFFLAGS`, `server/linuxport.cpp:945-971`). The README says so in "Building from source". **[observed]** The capability names are **[documented]** Linux; **[not verified]** by running drone as non-root.

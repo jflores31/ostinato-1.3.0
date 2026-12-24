@@ -14,8 +14,8 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 # A stand-in for TRex's trex.stl.api in tst_trexstl. It writes each call, as a
-# JSON line, to the file of OST_FAKE_TREX_LOG. The server name says how it
-# behaves:
+# JSON line, to the file of OST_FAKE_TREX_LOG, and the pid of the script to that
+# of OST_FAKE_TREX_PID, if there is one. The server name says how it behaves:
 #   fake-ok       traffic ends after one reading of the counters
 #   fake-noisy    like fake-ok, and writes to stdout
 #   fake-endless  traffic goes on until stop()
@@ -26,6 +26,8 @@
 #   fake-hang     connect() never returns
 #   fake-stuck    like fake-endless, and wait_on_traffic() never returns
 #   fake-negative a counter below zero
+#   fake-slow-stop  like fake-endless, and stop() takes a second, as a call to
+#                   a server takes its time
 import json
 import os
 import time
@@ -65,6 +67,9 @@ class STLClient:
         self.active = False
         self.readings = 0
         _log('STLClient', dict(username=username, server=server))
+        if 'OST_FAKE_TREX_PID' in os.environ:
+            with open(os.environ['OST_FAKE_TREX_PID'], 'w') as pid:
+                pid.write(str(os.getpid()))
 
     def _call(self, name, **args):
         _log(name, args)
@@ -101,11 +106,15 @@ class STLClient:
 
     def is_traffic_active(self, ports):
         if self.server in ('fake-endless', 'fake-dies', 'fake-stuck',
-                           'fake-negative'):
+                           'fake-negative', 'fake-slow-stop'):
             return self.active
         return self.active and self.readings == 0
 
     def stop(self, ports):
+        if self.server == 'fake-slow-stop':
+            # the real client writes while it stops
+            print('stopping the traffic', flush=True)
+            time.sleep(1)
         self._call('stop', ports=ports)
         self.active = False
 

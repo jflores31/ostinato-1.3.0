@@ -33,6 +33,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QStringList>
 #include <QTest>
 
+#include <optional>
+
 namespace {
 
 // The methods run in the thread of the connection, under 'mutex_'; set the
@@ -95,6 +97,8 @@ public:
     {
         QMutexLocker lock(&mutex_);
         capabilityCalls++;
+        if (request->port_id().empty() && agent)
+            response->set_agent_json(agent->toStdString());
         const QByteArray usual = QJsonDocument(capabilities().toJson())
                                      .toJson(QJsonDocument::Compact);
         for (const auto &id : request->port_id()) {
@@ -363,6 +367,7 @@ public:
     bool dropAtBuild{false};
     bool grantsCapabilities{true};
     QMap<quint32, QByteArray> manifests; // by port id
+    std::optional<QByteArray> agent;    // agent_json; unset: not sent
     bool noSpeed{false};        // the ports do not know their speed
     bool dropWhileTransmitting{false}; // closes the connection during the TX
     OstProto::PortStats rateStats; // more fields, of a port that does not send

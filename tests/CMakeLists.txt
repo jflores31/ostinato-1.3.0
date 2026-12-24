@@ -467,13 +467,29 @@ endif()
 # Not a test: an external engine process for tst_externaljob (its argument says what it does)
 add_executable(fakeengine fakeengine.cpp)
 
+# Not a test: stands in for drone in the tests that kill it
+add_executable(jobsupervisor jobsupervisor.cpp
+    ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+    ${PROJECT_SOURCE_DIR}/server/jobstore.cpp)
+target_include_directories(jobsupervisor PRIVATE ${PROJECT_SOURCE_DIR}/server)
+target_link_libraries(jobsupervisor PRIVATE Qt6::Core)
+
 # A process of drone supervised by its own thread (server/externaljob.*)
 ost_add_test(tst_externaljob
     SOURCES ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+        ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/server
     LIBS Qt6::Core)
-target_compile_definitions(tst_externaljob PRIVATE FAKE_ENGINE="$<TARGET_FILE:fakeengine>")
-add_dependencies(tst_externaljob fakeengine)
+target_compile_definitions(tst_externaljob PRIVATE FAKE_ENGINE="$<TARGET_FILE:fakeengine>"
+    JOB_SUPERVISOR="$<TARGET_FILE:jobsupervisor>")
+add_dependencies(tst_externaljob fakeengine jobsupervisor)
+
+# What drone reads of a network card (server/nicinventory.*): a sysfs tree and a registry that the
+# test makes, and the cards of this computer
+ost_add_test(tst_nicinventory
+    SOURCES ${PROJECT_SOURCE_DIR}/server/nicinventory.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
 
 # drone's AbstractPort and device emulation, with no pcap port (tst_txbench,
 # tst_myservice). The host device files are all listed: each one is empty outside
@@ -500,13 +516,17 @@ ost_add_test(tst_trexstl
         ${PROJECT_SOURCE_DIR}/server/engines/scriptbackend.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/trexstl.cpp
         ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+        ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
+        ${PROJECT_SOURCE_DIR}/server/nicinventory.cpp
         ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
     INCLUDES ${PROJECT_SOURCE_DIR}/server
     LIBS pbrpc ostproto ostversion ostpcap Qt6::Network)
 target_compile_definitions(tst_trexstl PRIVATE
     OST_TREX_SCRIPT="${PROJECT_SOURCE_DIR}/server/engines/trex/ost_trex_run.py"
     OST_TREX_FAKE="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/fake"
-    OST_TREX_JOBS="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/jobs")
+    OST_TREX_JOBS="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/jobs"
+    JOB_SUPERVISOR="$<TARGET_FILE:jobsupervisor>")
+add_dependencies(tst_trexstl jobsupervisor)
 if(Python3_Interpreter_FOUND)
     target_compile_definitions(tst_trexstl PRIVATE OST_PYTHON3="${Python3_EXECUTABLE}")
 endif()
@@ -537,6 +557,7 @@ ost_add_test(tst_moongen
         ${PROJECT_SOURCE_DIR}/server/engines/moongen.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/scriptbackend.cpp
         ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+        ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
         ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
     INCLUDES ${PROJECT_SOURCE_DIR}/server
     LIBS pbrpc ostproto ostversion ostpcap Qt6::Network)
@@ -560,12 +581,14 @@ ost_add_test(tst_txbench
     ARGS -iterations 1
     LABELS benchmark)
 
-# getPortConfig(), getCapabilities() and modifyPort() of drone with port ids out of range
-# (server/myservice.cpp, which defines the hooks of linkstubs.cpp). The test has
+# getPortConfig(), getCapabilities() and modifyPort() of drone with port ids out of range, and
+# agent_json (server/myservice.cpp, which defines the hooks of linkstubs.cpp). The test has
 # its own PortManager; ostpcap is for the <pcap.h> of portmanager.h.
 ost_add_test(tst_myservice
     SOURCES ${PROJECT_SOURCE_DIR}/server/drone.h
         ${PROJECT_SOURCE_DIR}/server/myservice.cpp
+        ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
+        ${PROJECT_SOURCE_DIR}/server/nicinventory.cpp
         ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
     INCLUDES ${PROJECT_SOURCE_DIR}/server
     LIBS pbrpc ostproto ostversion ostpcap Qt6::Network)

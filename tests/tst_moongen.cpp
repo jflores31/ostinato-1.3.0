@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "corpusdump.h"
 #include "engines/enginescript.h"
 #include "engines/moongen.h"
+#include "jobstore.h"
 #include "settings.h"
 #include "hexdump.pb.h"
 #include "ip4.pb.h"
@@ -28,6 +29,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "streambase.h"
 #include "userscript.pb.h"
 
+#include <QDirIterator>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -288,6 +290,9 @@ struct Engine
     MoonGenBackend backend;
 };
 
+// scriptSpec() is not public
+struct SpecAccess : ScriptBackend { using ScriptBackend::scriptSpec; };
+
 #define NEEDS_TSHARK() \
     do { if (tshark().isEmpty()) QSKIP("no tshark"); } while (false)
 
@@ -312,6 +317,45 @@ private slots:
         OstProtocolManager = new ProtocolManager();
         QVERIFY(dir_.isValid());
         qputenv("FAKE_MOONGEN_SCRIPT_FILE", QFile::encodeName(seenFile()));
+    }
+
+    // MoonGen sends by itself: it must not outlive drone
+    void diesWithDrone()
+    {
+        const Engine engine(fakeSettings());
+        QVERIFY((engine.backend.*&SpecAccess::scriptSpec)().killWithDrone);
+    }
+
+    // a record while MoonGen runs, for the next drone should this one die
+    void recordsItsProcess()
+    {
+        QTemporaryDir dir;
+        const QString folder = dir.filePath("jobs");
+        const auto records = [&folder] {
+            QStringList files;
+            QDirIterator it(folder, {"*.json"}, QDir::Files,
+                            QDirIterator::Subdirectories);
+            while (it.hasNext())
+                files.append(it.next());
+            return files;
+        };
+        JobStore store(folder);
+        Engine engine(fakeSettings());
+        engine.backend.setJobStore(&store);
+        engine.add(frameStream());
+        qputenv("FAKE_MOONGEN_MODE", "endless");
+
+        QVERIFY(engine.backend.prepare().ok);
+        QVERIFY(engine.backend.start().ok);
+        QTRY_VERIFY_WITH_TIMEOUT(!engine.backend.isStarting(), 20000);
+        QCOMPARE(records().size(), 1);
+        const QByteArray data = readFile(records().at(0));
+        const QJsonObject json = QJsonDocument::fromJson(data).object();
+        QCOMPARE(json.value("port").toString(), "moongen:1");
+        QCOMPARE(json.value("program").toString(), QString(FAKE_ENGINE));
+
+        QVERIFY(engine.backend.stop().ok);
+        QCOMPARE(records(), QStringList());
     }
 
     void capabilities()

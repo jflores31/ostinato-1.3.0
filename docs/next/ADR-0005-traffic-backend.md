@@ -57,7 +57,7 @@ The Master Plan forbids this: a function that an engine does not support gives a
    - **Speed and MTU are not in it.** `Port.speed` and `Port.mtu` already travel in `getPortConfig` and change with the link; a copy could contradict them.
    - **No version number of its own.** A reader ignores the keys it does not know. A change that breaks readers takes a new bit of `rpc_features`.
 4. **Transport: a new method, `getCapabilities`, announced in `rpc_features`.**
-   - **Wire:** `rpc getCapabilities(PortIdList) returns (PortCapabilitiesList);` at the end of `OstService` (index 28), with `PortCapabilities { required PortId port_id = 1; optional string manifest_json = 2; }` and `PortCapabilitiesList { repeated PortCapabilities port_capabilities = 1; }`. Field 2 of the list is reserved for `agent_json` (OST-408).
+   - **Wire:** `rpc getCapabilities(PortIdList) returns (PortCapabilitiesList);` at the end of `OstService` (index 28), with `PortCapabilities { required PortId port_id = 1; optional string manifest_json = 2; }` and `PortCapabilitiesList { repeated PortCapabilities port_capabilities = 1; }`. Field 2 of the list is `optional string agent_json = 2;` (OST-408): what the agent is, one JSON object, only in the answer to an empty list of ports.
    - **Bit 1 is `kRpcFeatureCapabilities`.** The client offers it in `checkVersion`, and drone grants it. It does not depend on bit 0, the v2 frame.
    - **The client calls the method only if drone granted the bit.** drone does not check that: the method only reads, and a client that did not negotiate gets the same answer.
    - **`PortGroup` reads the granted bits in the reply of `checkVersion`**, which it already receives, and keeps only those it offered. `PbRpcChannel` does not change.

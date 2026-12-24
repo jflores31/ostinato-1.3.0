@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "scriptbackend.h"
 
 #include "framevalueattrib.h"
+#include "jobstore.h"
 #include "pcapbackend.h"    // packetListErrorText()
 #include "protocolmanager.h"
 #include "streambase.h"
@@ -137,7 +138,15 @@ BackendResult ScriptBackend::start()
         return {};
     }
 
-    auto run = std::make_shared<EngineScript>(scriptSpec(), kCounters);
+    EngineScriptSpec spec = scriptSpec();
+    if (jobStore_) {
+        spec.onStarted = [store = jobStore_,
+                          port = QString::fromUtf8(port_->name()),
+                          program = spec.program](qint64 pid) {
+            return store->add(port, program, pid);
+        };
+    }
+    auto run = std::make_shared<EngineScript>(spec, kCounters);
     const QString why = run->start(script_);
     if (!why.isEmpty()) {
         job_.moveTo(JobState::Failed, why);

@@ -17,19 +17,35 @@ TCP connections between the two ports of the server (ASTF, "astf" in the job).
 
 The job file is data (numbers, fixed names, frames in hex), never code. Each
 event is a JSON line on stdout: running, stats every second and end, or error
-(exit code 1). Closing stdin stops the traffic.
+(exit code 1). Closing stdin stops the traffic, and the script ends.
 """
 import argparse
 import contextlib
+import io
 import json
 import os
 import sys
 import threading
 import time
 
+
+class DroppingFile(io.FileIO):
+    """Of a pipe that may have no reader left once drone is dead: what cannot
+    be written is dropped, or a print of TRex's client would cut a stop."""
+
+    def write(self, data):
+        try:
+            return super().write(data)
+        except OSError:     # EINVAL on Windows, EPIPE elsewhere
+            return len(data)
+
+
 # TRex's client prints to stdout: the real one carries the events only
 events = sys.stdout
-sys.stdout = sys.stderr
+sys.stdout = sys.stderr = io.TextIOWrapper(
+    io.BufferedWriter(DroppingFile(2, 'w', closefd=False)),
+    encoding=sys.stderr.encoding, errors=sys.stderr.errors,
+    line_buffering=True)
 
 COUNTERS = ('opackets', 'obytes', 'ipackets', 'ibytes', 'oerrors', 'ierrors')
 
@@ -37,6 +53,9 @@ COUNTERS = ('opackets', 'obytes', 'ipackets', 'ibytes', 'oerrors', 'ierrors')
 FLOW_VAR_ARGS = (('init_value', 'init'), ('min_value', 'min'),
                  ('max_value', 'max'), ('step', 'step'),
                  ('value_list', 'values'))
+
+# after stdin closes; more than the 5 s that drone gives a stop
+EXIT_AFTER_CLOSE_S = 8
 
 
 def emit(event, **members):
@@ -102,6 +121,9 @@ def watch_stdin(closed):
             pass
     finally:
         closed.set()
+        # drone may be dead and TRex may not answer: nothing else would end this
+        time.sleep(EXIT_AFTER_CLOSE_S)
+        os._exit(1)
 
 
 def watch():

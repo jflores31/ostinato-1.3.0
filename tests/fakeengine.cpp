@@ -28,6 +28,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 //   longline  writes its pid, then a line of 70000 bytes
 //   echo      writes each of the other arguments as a line
 //   fd        writes if the file descriptor of its argument is open (Unix)
+//   tree      starts a child, writes its pid and that of the child, and sleeps
+//   leave     like tree, but exits at once with 0, leaving the child
+//   orphan    writes its pid, reads its stdin to the end, then writes "eof" to
+//             the file of its argument and exits
+//   sleep     what the child of tree does
 //
 // With a script (*.lua) as its argument it stands in for MoonGen in
 // tst_moongen, as FAKE_MOONGEN_MODE says, and writes the path of the script to
@@ -72,6 +77,34 @@ static void writePid()
     std::printf("pid %ld\n", long(getpid()));
 #endif
     std::fflush(stdout);
+}
+
+// A child of this process that runs "sleep", with the same stdin and stdout
+static long startChild()
+{
+    std::fflush(stdout);
+#ifdef _WIN32
+    wchar_t command[MAX_PATH + 16] = L"\"";
+    GetModuleFileNameW(nullptr, command + 1, MAX_PATH);
+    wcscat_s(command, L"\" sleep");
+    STARTUPINFOW startup = {sizeof startup};
+    PROCESS_INFORMATION child = {};
+    if (!CreateProcessW(nullptr, command, nullptr, nullptr, TRUE, 0, nullptr,
+                        nullptr, &startup, &child))
+        std::exit(2);
+    CloseHandle(child.hThread);
+    CloseHandle(child.hProcess);
+    return long(child.dwProcessId);
+#else
+    const pid_t child = fork();
+    if (child < 0)
+        std::exit(2);
+    if (child == 0) {
+        sleep(60);
+        _exit(0);
+    }
+    return long(child);
+#endif
 }
 
 static void crash()
@@ -235,6 +268,31 @@ int main(int argc, char **argv)
 #endif
         }
         sleepFor(60000);
+        return 0;
+    }
+    if (mode == "tree" || mode == "leave") {
+        const long child = startChild();
+        writePid();
+        std::printf("child %ld\n", child);
+        std::fflush(stdout);
+        if (mode == "tree")
+            sleepFor(60000);
+        return 0;
+    }
+    if (mode == "sleep") {
+        sleepFor(60000);
+        return 0;
+    }
+    if (mode == "orphan" && argc > 2) {
+        writePid();
+        // not for ever, should nobody close it
+        std::thread([] {
+            sleepFor(60000);
+            std::_Exit(2);
+        }).detach();
+        waitForStdin();
+        sleepFor(500);      // a kill that came with the closing is here by now
+        std::ofstream(argv[2]) << "eof";
         return 0;
     }
     if (mode == "eof") {

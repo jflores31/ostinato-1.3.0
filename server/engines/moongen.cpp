@@ -179,7 +179,8 @@ EngineScriptSpec MoonGenBackend::scriptSpec() const
 {
     return {"MoonGen", settings_.path, kMoonGenPathKey, {}, {},
             "ost_moongen.lua", "OSTSTATS ", {}, settings_.silenceTimeoutMs,
-            settings_.stopGraceMs};
+            settings_.stopGraceMs,
+            true};  // MoonGen itself sends: it must die with drone
 }
 
 QList<ScriptPort> createMoonGenPorts(const QSettings &settings,

@@ -1,6 +1,6 @@
 # External traffic engines of drone
 
-Status: Phase 3 (OST-407a, TRex stateless; OST-407b, TRex stateful; OST-407c, MoonGen), base commit `510d0ab`, 2026-12-23. Contract: [ADR-0005-traffic-backend.md](ADR-0005-traffic-backend.md).
+Status: Phase 3 (OST-407a, TRex stateless; OST-407b, TRex stateful; OST-407c, MoonGen; OST-408, processes), base commit `510d0ab`, 2026-12-23. Contract: [ADR-0005-traffic-backend.md](ADR-0005-traffic-backend.md).
 
 drone can offer the ports of a TRex server, or the network cards that MoonGen drives, as ports of its own: a client applies streams, starts, stops and reads counters as on any other port. Without the settings below, drone has no such port and nothing changes.
 
@@ -45,7 +45,7 @@ The script opens a connection to the TRex server, which has no authentication or
 1. `prepare()` turns the streams into a job, a JSON file with numbers, fixed names and frames in hexadecimal. Nothing the user typed, such as the name of a stream, is in it, and it is never code.
 2. `start()` runs `python -I -B ost_trex_run.py --client-path=… --server=… --port=N --job=<file>` without a shell (`server/externaljob.*`). Start waits until the traffic runs or fails.
 3. The script takes the port without force, so a port that somebody else owns is an error. It removes the streams of the port, adds its own, starts, and writes one JSON line per second with the counters.
-4. Stop closes the standard input of the script, which stops the traffic, reads the last counters and gives the port back. **If drone dies, that input closes too.**
+4. Stop closes the standard input of the script, which stops the traffic, reads the last counters and gives the port back. **If drone dies, that input closes too:** the server is what sends, so the script is not killed with drone but left to stop it. It ends by itself 8 s later, even if TRex does not answer; the traffic may then go on.
 
 | Limit | Value |
 |---|---|
@@ -102,6 +102,7 @@ A transmission that breaks half way gives `PortStats.tx_error`: `ostinato-cli ru
 - Whether `ibg` counts from the first or from the last packet of a burst, and what `ibg` 0 does.
 - Whether `obytes` includes the FCS.
 - Whether the traffic goes on when the client dies suddenly, that is, when the script is killed.
+- That the traffic stops when drone is killed in the middle of it: on Windows the GUI does that to its own drone when it closes.
 - The order of the values of a modifier with several cores, how it goes back to the first value with a step over 1, and whether it starts again when "goto first" repeats a stream.
 - The checksums that the card computes, also with an IP or UDP length set by hand.
 - Several interleaved streams at top speed: together they ask for more than 100 %.
@@ -180,7 +181,7 @@ As with TRex, **`Path` chooses a program that drone runs**, here almost always a
 1. `prepare()` writes a Lua script from the installed template. Into it go only numbers, `true` or `false`, and frames in hexadecimal: no text of the user, such as the name of a stream, is ever in it.
 2. `start()` runs `MoonGen <script>` without a shell, in a temporary folder of its own.
 3. The script waits up to 5 s for the link and sends from one worker, or from one per stream in interleaved mode. Each worker takes a CPU core, and the script itself another one.
-4. Stop closes the standard input of the script, which stops the workers and gives the last counters. **If drone dies, that input closes too.**
+4. Stop closes the standard input of the script, which stops the workers and gives the last counters. **If drone dies, the system kills MoonGen**, which is what sends.
 
 The limits of time are those of TRex STL. The start of DPDK and the link count in the 10 s of Start.
 
@@ -213,6 +214,19 @@ Sent packets and bytes (without the FCS) and send errors, from the counters of t
 - What each driver counts as sent bytes, and whether the card pads short frames.
 - What MoonGen says without root, without hugepages or with another DPDK process running.
 
+## When an engine or drone ends
+
+What a process of an engine starts ends with it: at a stop, when it is killed and when it ends by itself. On Windows each one runs in a job object; on Linux, in a session of its own.
+
+| | Windows | Linux |
+|---|---|---|
+| drone dies, TRex | the script stops the traffic and ends in 8 s at most | the same |
+| drone dies, MoonGen | killed, with what it started | killed; what it started is not |
+
+Limits on Linux: a process that opens a session of its own (`setsid()`) escapes the kill. The death of drone does not kill a program with `setuid` or file capabilities (`setcap`), which only sees its standard input close.
+
+**Records.** While a process of an engine runs, drone keeps a small file about it in `jobs/`, next to its `drone.ini`: port, program, process number and start time. If drone dies, the next one that starts reads and deletes them, and says on stderr which transmissions were cut (`trex:0: drone ended while /usr/bin/python3 was transmitting (…)`); `ostinato-cli agents` shows them too. It kills nothing: that process number may be of another program by then. If the folder cannot be written, drone says so on stderr and transmits all the same, without records. The records of a dead drone wait if its process number is that of another drone that runs now (usual in a container), or if a power cut damaged its `lock` file. The temporary folder of the job stays on the disk after such a death.
+
 ## A new engine
 
-One that runs a script or a program derives from `ScriptBackend` (`server/engines/scriptbackend.*`): it gives its manifest, turns the streams into a job, and says which program to run. Any other needs a `TrafficBackend`. Both need an `EnginePort` and a function like `createTrexPorts()` (`server/engines/trexstl.*`). `MyService`, the RPC and the clients do not change.
+One that runs a script or a program derives from `ScriptBackend` (`server/engines/scriptbackend.*`): it gives its manifest, turns the streams into a job, and says which program to run and whether the system kills it when drone dies (`killWithDrone`: only if that process is what sends). Any other needs a `TrafficBackend`. Both need an `EnginePort` and a function like `createTrexPorts()` (`server/engines/trexstl.*`). `MyService`, the RPC and the clients do not change.

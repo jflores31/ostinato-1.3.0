@@ -45,6 +45,8 @@ struct EngineScriptSpec
     QByteArray linePrefix;      // the other lines are not for drone
     QString afterBreak;         // of a run that broke; may be empty
     int silenceTimeoutMs = 10000, stopGraceMs = 5000;
+    bool killWithDrone = false; // as in ExternalJobSpec
+    std::function<std::shared_ptr<void>(qint64 pid)> onStarted;     // as there
 };
 
 // One line of the script

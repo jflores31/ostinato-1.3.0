@@ -60,6 +60,8 @@ qt_add_executable(drone
     pcapextra.cpp
     packetbuffer.cpp
     externaljob.cpp
+    jobstore.cpp
+    nicinventory.cpp
     engines/engineport.cpp
     engines/enginescript.cpp
     engines/moongen.cpp

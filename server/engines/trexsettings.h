@@ -34,7 +34,8 @@ struct TrexSettings
                             "--server=" + server} + arguments,
                 "--job=", "job.json", {},
                 "the TRex server may still be transmitting",
-                silenceTimeoutMs, stopGraceMs};
+                silenceTimeoutMs, stopGraceMs,
+                false};     // the server sends: the script must live to stop it
     }
 };
 

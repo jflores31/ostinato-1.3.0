@@ -34,6 +34,10 @@ struct ExternalJobSpec
     QStringList arguments;      // passed as they are, no shell
     QString workDir;
     int silenceTimeoutMs = 10000, stopGraceMs = 5000;
+    bool killWithDrone = false; // the system kills it if drone dies
+    // in the thread of the job, once the process runs; what it returns is let
+    // go when the process has ended
+    std::function<std::shared_ptr<void>(qint64 pid)> onStarted;
 };
 
 struct ExternalJobEnd
@@ -43,8 +47,8 @@ struct ExternalJobEnd
     QByteArray errorTail;       // the last 16 KiB of its stderr
 };
 
-// A process supervised by its own thread. One process per object.
-// start() once; the rest can be called from any thread.
+// A process supervised by its own thread. One process per object, and what it
+// starts ends with it. start() once; the rest can be called from any thread.
 class ExternalJob
 {
 public:

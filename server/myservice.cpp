@@ -37,17 +37,22 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "../rpc/pbrpccontroller.h"
 #include "device.h"
 #include "devicemanager.h"
+#include "nicinventory.h"
 #include "pcapbackend.h"
 #include "portmanager.h"
 #include "versioncheck.h"
 
 #include <QDeadlineTimer>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QSet>
 #include <QStringList>
+#include <QSysInfo>
 #include <QThread>
 
 #include <algorithm>
+#include <map>
 
 
 extern Drone *drone;
@@ -70,6 +75,70 @@ QList<int> uniqueIds(const Ids &ids)
         unique.append(id);
     }
     return unique;
+}
+
+// agent_json: what this drone is. No name of the computer or of a user, and no
+// path: any client may ask
+QByteArray agentJson(const QList<AbstractPort*> &ports,
+                     const QList<QReadWriteLock*> &locks)
+{
+    constexpr qsizetype kMaxInterrupted = 20;
+    PortManager *manager = PortManager::instance();
+
+    std::map<std::pair<QString, QString>, QJsonArray> enginePorts;
+    QJsonArray nics;
+    for (int id = 0; id < ports.size(); id++) {
+        locks[id]->lockForRead();
+        const EngineCapabilities caps = manager->backend(id)->capabilities();
+        const QString name = ports[id]->name();
+        locks[id]->unlock();
+        enginePorts[{caps.engineId, caps.engineVersion}].append(id);
+        QJsonObject nic = nicInfo(name).toJson();
+        if (!nic.isEmpty()) {
+            nic.insert("port_id", id);
+            nics.append(nic);
+        }
+    }
+    QJsonArray engines;
+    for (const auto &[engine, ids] : enginePorts)
+        engines.append(QJsonObject{{"engine_id", engine.first},
+            {"engine_version", engine.second}, {"ports", ids}});
+
+    QJsonArray excluded;
+    for (const ExcludedPort &port : manager->excludedPorts())
+        excluded.append(QJsonObject{{"name", port.name},
+            {"description", port.description}, {"reason", port.reason}});
+
+    const QList<InterruptedJob> &jobs = manager->interruptedJobs();
+    const qsizetype shown = std::min(jobs.size(), kMaxInterrupted);
+    QJsonArray interrupted;
+    for (const InterruptedJob &job : jobs.first(shown)) {
+        if (job.program.isEmpty()) {    // of a damaged record
+            interrupted.append(QJsonObject());
+            continue;
+        }
+        // only the name of the file: its folder often has that of the user
+        const qsizetype slash = std::max(job.program.lastIndexOf('/'),
+                                         job.program.lastIndexOf('\\'));
+        interrupted.append(QJsonObject{{"port", job.port},
+            {"program", job.program.mid(slash + 1)},
+            {"started_at", job.startedAt.toUTC().toString(Qt::ISODate)}});
+    }
+
+    QJsonObject agent{
+        {"drone_version", version},
+        {"drone_revision", revision},
+        {"os", QSysInfo::prettyProductName()},
+        {"kernel", QSysInfo::kernelVersion()},
+        {"arch", QSysInfo::currentCpuArchitecture()},
+        {"engines", engines},
+        {"nics", nics},
+        {"excluded_ports", excluded},
+        {"problems", QJsonArray::fromStringList(manager->problems())},
+        {"interrupted_jobs", interrupted}};
+    if (jobs.size() > shown)
+        agent.insert("interrupted_jobs_omitted", jobs.size() - shown);
+    return QJsonDocument(agent).toJson(QJsonDocument::Compact);
 }
 
 } // namespace
@@ -156,6 +225,9 @@ void MyService::getCapabilities(::google::protobuf::RpcController* /*controller*
     ::google::protobuf::Closure* done)
 {
     qDebug("In %s", Q_FUNC_INFO);
+
+    if (request->port_id().empty())
+        response->set_agent_json(agentJson(portInfo, portLock).toStdString());
 
     for (int id : uniqueIds(request->port_id()))
     {

@@ -61,6 +61,7 @@ const int kMaxStopMs = 5000;
 // later, is the same
 const int kSettleMs = 1200;
 const int kSettleTries = 10;
+const size_t kMaxAgentBytes = 256 * 1024;   // of agent_json
 
 const char kUsage[] =
     "Usage:\n"
@@ -68,6 +69,7 @@ const char kUsage[] =
     "[--via-pdml]\n"
     "  ostinato-cli export <file.ostm> -o <file.pcap|.pcapng>\n"
     "  ostinato-cli ports --drone host[:port] [connection]\n"
+    "  ostinato-cli agents --drone host[:port] [connection]\n"
     "  ostinato-cli run --drone host[:port] --port <id|name> "
     "--streams <file.ostm>\n"
     "               [--replace-streams] [--timeout s] "
@@ -301,7 +303,9 @@ QString transmitMode(const OstProto::Port &port)
         ? "interleaved" : "sequential";
 }
 
-CliExit portsCommand(const QCommandLineParser &parser, QJsonObject &doc)
+// The drone of --drone, connected
+CliExit openDrone(const QCommandLineParser &parser, QJsonObject &doc,
+                  DroneClient &client)
 {
     DroneAddress address;
     DroneAuth auth;
@@ -310,9 +314,13 @@ CliExit portsCommand(const QCommandLineParser &parser, QJsonObject &doc)
         exit = readToken(parser, doc, &auth.token);
     if (exit != CliExit::Ok)
         return exit;
+    return connectDrone(client, address, auth, doc);
+}
 
+CliExit portsCommand(const QCommandLineParser &parser, QJsonObject &doc)
+{
     DroneClient client;
-    exit = connectDrone(client, address, auth, doc);
+    const CliExit exit = openDrone(parser, doc, client);
     if (exit != CliExit::Ok)
         return exit;
 
@@ -363,6 +371,41 @@ CliExit portsCommand(const QCommandLineParser &parser, QJsonObject &doc)
             {"capabilities", engine.toJson()}});
     }
     doc["ports"] = list;
+    return CliExit::Ok;
+}
+
+// What drone says of itself (agent_json)
+CliExit agentsCommand(const QCommandLineParser &parser, QJsonObject &doc)
+{
+    DroneClient client;
+    const CliExit exit = openDrone(parser, doc, client);
+    if (exit != CliExit::Ok)
+        return exit;
+
+    OstProto::PortCapabilitiesList reply;
+    QString error;
+    if (client.grantedFeature(kRpcFeatureCapabilities)
+            && !client.call(&OstProto::OstService::Stub::getCapabilities,
+                            OstProto::PortIdList(), &reply, &error))
+        return droneFailure(client, doc, error);
+
+    doc["agent"] = QJsonValue::Null;
+    if (!reply.has_agent_json()) {
+        addWarning(doc, "drone is too old to say what it is");
+        return CliExit::Ok;
+    }
+    // from the network: nothing of it is trusted
+    const std::string &text = reply.agent_json();
+    if (text.size() > kMaxAgentBytes) {
+        addWarning(doc, "what drone says of itself is over 256 KiB");
+        return CliExit::Ok;
+    }
+    const QJsonDocument agent =
+        QJsonDocument::fromJson(QByteArray::fromStdString(text));
+    if (agent.isObject())
+        doc["agent"] = agent.object();
+    else
+        addWarning(doc, "what drone says of itself is not a JSON object");
     return CliExit::Ok;
 }
 
@@ -1423,6 +1466,7 @@ CliExit runCommand(const QStringList &arguments, QJsonObject &doc)
         {"import", 1, {"o", "legacy-importer", "via-pdml"}, importCommand},
         {"export", 1, {"o"}, exportCommand},
         {"ports", 0, {"drone", "token-file", "tls", "pin"}, portsCommand},
+        {"agents", 0, {"drone", "token-file", "tls", "pin"}, agentsCommand},
         {"run", 0, {"drone", "port", "streams", "scenario", "replace-streams",
                     "timeout", "report", "allow-agent", "token-file", "tls",
                     "pin"},

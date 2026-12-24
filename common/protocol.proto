@@ -389,7 +389,8 @@ message PortCapabilities {
 
 message PortCapabilitiesList {
     repeated PortCapabilities port_capabilities = 1;
-    // 2: agent_json (OST-408)
+    // JSON document about drone, only in the reply to an empty port list
+    optional string agent_json = 2;
 }
 
 /*

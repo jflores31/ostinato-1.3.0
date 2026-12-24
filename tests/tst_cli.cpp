@@ -490,6 +490,83 @@ private slots:
         QVERIFY2(!warnings.contains("port 1"), run.dump().constData());
     }
 
+    void agentsListsEnginesAndExcludedPorts()
+    {
+        // text of drone with control characters stays escaped
+        const QJsonObject agent{
+            {"drone_version", "1.3.0"},
+            {"engines", QJsonArray{QJsonObject{{"engine_id", "pcap"},
+                {"engine_version", "1.3.0"}, {"ports", QJsonArray{1, 2}}}}},
+            {"excluded_ports", QJsonArray{QJsonObject{{"name", "docker0"},
+                {"description", "\x1b[31mred\r\n"}, {"reason", "filtered"}}}}};
+        FakeDrone drone;
+        drone.agent = QJsonDocument(agent).toJson();
+        QVERIFY(drone.start());
+        const Run run = runCli({"agents", "--drone", drone.address()});
+        CLI_COMPARE(run, "0 ok");
+
+        QCOMPARE(run.doc.value("command").toString(), "agents");
+        QCOMPARE(run.doc.value("agent").toObject(), agent);
+        QVERIFY2(!run.doc.contains("warnings"), run.dump().constData());
+        QVERIFY(!(run.out + run.err).contains('\x1b'));
+        QCOMPARE(drone.capabilityCalls, 1);
+        QVERIFY(drone.changes.isEmpty());
+    }
+
+    void agentsOfAnOldDrone()
+    {
+        // without the capability bit it is not asked; with it, but from before
+        // agent_json, it answers with no such field
+        for (bool grants : {false, true}) {
+            FakeDrone drone;
+            drone.grantsCapabilities = grants;
+            QVERIFY(drone.start());
+            const Run run = runCli({"agents", "--drone", drone.address()});
+            CLI_COMPARE(run, "0 ok");
+
+            QVERIFY(run.doc.contains("agent"));
+            QVERIFY(run.doc.value("agent").isNull());
+            QCOMPARE(run.doc.value("warnings").toString(),
+                     "drone is too old to say what it is");
+            QCOMPARE(drone.capabilityCalls, grants ? 1 : 0);
+        }
+    }
+
+    void agentsDistrustsTheDrone_data()
+    {
+        QTest::addColumn<QByteArray>("agent");
+        QTest::addColumn<QString>("warning");  // empty: accepted
+        const QString notObject = "what drone says of itself is not a JSON "
+                                  "object";
+        const auto object = [](int size) {  // {"pad":"xxx..."}
+            return "{\"pad\":\"" + QByteArray(size - 10, 'x') + "\"}";
+        };
+
+        QTest::newRow("empty") << QByteArray() << notObject;
+        QTest::newRow("not JSON") << QByteArray("{broken") << notObject;
+        QTest::newRow("array") << QByteArray("[{}]") << notObject;
+        QTest::newRow("number") << QByteArray("7") << notObject;
+        QTest::newRow("256 KiB") << object(256 * 1024) << QString();
+        QTest::newRow("over 256 KiB") << object(256 * 1024 + 1)
+            << "what drone says of itself is over 256 KiB";
+    }
+
+    void agentsDistrustsTheDrone()
+    {
+        QFETCH(QByteArray, agent);
+        QFETCH(QString, warning);
+        FakeDrone drone;
+        drone.agent = agent;
+        QVERIFY(drone.start());
+        const Run run = runCli({"agents", "--drone", drone.address()});
+        CLI_COMPARE(run, "0 ok");
+
+        QCOMPARE(run.doc.value("warnings").toString(), warning);
+        QVERIFY(run.doc.contains("agent"));
+        QCOMPARE(run.doc.value("agent").isNull(), !warning.isEmpty());
+        QCOMPARE(run.doc.value("agent").isObject(), warning.isEmpty());
+    }
+
     // It may be ::1 first, where this drone does not listen
     void hostName()
     {
@@ -963,6 +1040,11 @@ private slots:
         QTest::newRow("pin with other text")
             << (ports + QStringList{"--tls", "--pin",
                                     QString(kPin).replace(0, 2, "zz")});
+        QTest::newRow("agents without --drone") << QStringList{"agents"};
+        QTest::newRow("agents with a file")
+            << QStringList{"agents", "x", "--drone", "127.0.0.1:1"};
+        QTest::newRow("agents unknown option")
+            << QStringList{"agents", "--drone", "127.0.0.1:1", "--port", "1"};
         QTest::newRow("--timeout 0") << (run + QStringList{"--timeout", "0"});
         QTest::newRow("--timeout too long")
             << (run + QStringList{"--timeout", "86401"});

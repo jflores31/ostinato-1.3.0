@@ -31,8 +31,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "version.h"
 
 #include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QScopeGuard>
 #include <QSysInfo>
 #include <QTest>
+#include <QTimeZone>
 
 #include <algorithm>
 
@@ -49,11 +54,41 @@ void Drone::onLastClientDisconnected() {}
 
 PortManager *PortManager::instance_ = nullptr;
 
+namespace {
+
+// What the next PortManager says a dead drone left running
+int interruptedCount = 30;
+
+// A BenchPort named as an interface of this computer, for its nics entry
+struct NamedPort : BenchPort
+{
+    NamedPort(int id, const char *name) : BenchPort(id)
+    {
+        data_.set_name(name);
+    }
+};
+
+} // namespace
+
 PortManager::PortManager()
 {
-    portList_ << new BenchPort(0) << new BenchPort(1);
+    portList_ << new BenchPort(0) << new NamedPort(1, "lo");
     for (AbstractPort *port : std::as_const(portList_))
         backendList_ << new PcapBackend(port);
+
+    // what the start of drone would have found, for agent_json
+    excluded_ = {{"docker0", "", "filtered"},
+                 {"eth9", "a card", "cannot_be_opened"}};
+    problems_ = {"No TRex ports: Engines/TRex/Server is not a host name"};
+    const QStringList programs{R"(C:\Users\ana\trex\python.exe)",
+        "C:/Users/ana/MoonGen/moongen", "/home/ana/bin/python3"};
+    const QDateTime at(QDate(2026, 12, 23), QTime(22, 40), QTimeZone::UTC);
+    for (int i = 0; i < interruptedCount; i++) {
+        if (i == 0)
+            interrupted_.append(InterruptedJob());  // a damaged record
+        else
+            interrupted_.append({"trex:0", programs.at((i - 1) % 3), at});
+    }
 }
 
 // ~MyService() deletes the instance: the next service gets new ports
@@ -258,6 +293,40 @@ OstProto::Ack startTransmit(MyService &service, uint port)
     return startTransmit(service, QList<uint>{port});
 }
 
+OstProto::PortCapabilitiesList portCapabilitiesOf(MyService &service,
+                                                  const QList<uint> &ports)
+{
+    OstProto::PortIdList request;
+    for (uint port : ports)
+        request.add_port_id()->set_id(port);
+    OstProto::PortCapabilitiesList response;
+    service.getCapabilities(nullptr, &request, &response,
+                            google::protobuf::NewCallback(&nothing));
+    return response;
+}
+
+QJsonObject agentOf(MyService &service)
+{
+    return QJsonDocument::fromJson(QByteArray::fromStdString(
+        portCapabilitiesOf(service, {}).agent_json())).object();
+}
+
+// Whether a string of the document, at any depth, is 'text'
+bool hasValue(const QJsonValue &value, const QString &text)
+{
+    if (value.isString())
+        return value.toString().compare(text, Qt::CaseInsensitive) == 0;
+    const QJsonArray array = value.toArray();
+    const QJsonObject object = value.toObject();
+    return std::any_of(array.begin(), array.end(), [&](const QJsonValue &item) {
+               return hasValue(item, text);
+           })
+        || std::any_of(object.begin(), object.end(),
+                       [&](const QJsonValue &item) {
+                           return hasValue(item, text);
+                       });
+}
+
 OstProto::PortStats portStats(MyService &service, uint port)
 {
     OstProto::PortIdList request;
@@ -311,6 +380,90 @@ private slots:
                 QVERIFY(caps.protocols.contains(protocol));
             QCOMPARE(validateStreams(caps, streamsOf130()).size(), 0);
         }
+    }
+
+    void agentOnlyWithoutPorts()
+    {
+        {
+            MyService service;
+            for (const QList<uint> &ports :
+                    {QList<uint>{0}, QList<uint>{0, 1}, QList<uint>{9}})
+                QVERIFY(!portCapabilitiesOf(service, ports).has_agent_json());
+
+            const auto response = portCapabilitiesOf(service, {});
+            QVERIFY(response.has_agent_json());
+            QCOMPARE(response.port_capabilities_size(), 0);
+            const QJsonObject agent = agentOf(service);
+            QCOMPARE(agent.keys(), QStringList({"arch", "drone_revision",
+                "drone_version", "engines", "excluded_ports",
+                "interrupted_jobs", "interrupted_jobs_omitted", "kernel",
+                "nics", "os", "problems"}));
+            QCOMPARE(agent.value("drone_version").toString(),
+                     QString(version));
+            QCOMPARE(agent.value("drone_revision").toString(),
+                     QString(revision));
+            QCOMPARE(agent.value("os").toString(),
+                     QSysInfo::prettyProductName());
+            QCOMPARE(agent.value("kernel").toString(),
+                     QSysInfo::kernelVersion());
+            QCOMPARE(agent.value("arch").toString(),
+                     QSysInfo::currentCpuArchitecture());
+            QCOMPARE(agent.value("engines").toArray(),
+                     (QJsonArray{QJsonObject{{"engine_id", "pcap"},
+                         {"engine_version", version},
+                         {"ports", QJsonArray{0, 1}}}}));
+            QCOMPARE(agent.value("excluded_ports").toArray(), (QJsonArray{
+                QJsonObject{{"name", "docker0"}, {"description", ""},
+                            {"reason", "filtered"}},
+                QJsonObject{{"name", "eth9"}, {"description", "a card"},
+                            {"reason", "cannot_be_opened"}}}));
+            QCOMPARE(agent.value("problems").toArray(), (QJsonArray{
+                "No TRex ports: Engines/TRex/Server is not a host name"}));
+            // a port that nothing is known of is left out
+            const QJsonArray nics = agent.value("nics").toArray();
+#ifdef Q_OS_LINUX
+            QCOMPARE(nics.size(), 1);
+            QCOMPARE(nics.at(0).toObject().value("port_id").toInt(-1), 1);
+            QCOMPARE(nics.at(0).toObject().value("tx_queues").toInt(), 1);
+#else
+            QCOMPARE(nics, QJsonArray());
+#endif
+        }
+
+        // none left out: no count of them; the lists are there even empty
+        const auto restore = qScopeGuard([] { interruptedCount = 30; });
+        for (int count : {0, 20}) {
+            interruptedCount = count;
+            MyService service;
+            const QJsonObject agent = agentOf(service);
+            QVERIFY(agent.value("interrupted_jobs").isArray());
+            QCOMPARE(agent.value("interrupted_jobs").toArray().size(), count);
+            QVERIFY(!agent.contains("interrupted_jobs_omitted"));
+        }
+    }
+
+    void agentHasNoPaths()
+    {
+        MyService service;
+        const QByteArray text = QByteArray::fromStdString(
+            portCapabilitiesOf(service, {}).agent_json());
+        for (const char *part : {"ana", "Users", "/home", "\\"})
+            QVERIFY2(!text.contains(part), text.constData());
+
+        const QJsonObject agent = QJsonDocument::fromJson(text).object();
+        const QJsonArray jobs = agent.value("interrupted_jobs").toArray();
+        QCOMPARE(jobs.size(), 20);
+        QCOMPARE(agent.value("interrupted_jobs_omitted").toInt(), 10);
+        QCOMPARE(jobs.at(0).toObject(), QJsonObject());     // damaged
+        const QStringList names{"python.exe", "moongen", "python3"};
+        for (int i = 1; i < jobs.size(); i++)
+            QCOMPARE(jobs.at(i).toObject(), (QJsonObject{{"port", "trex:0"},
+                {"program", names.at((i - 1) % 3)},
+                {"started_at", "2026-12-23T22:40:00Z"}}));
+
+        const QString host = QSysInfo::machineHostName();
+        QVERIFY(!host.isEmpty());
+        QVERIFY2(!hasValue(agent, host), text.constData());
     }
 
     // A manifest is much longer than the id that asks for it

@@ -31,6 +31,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <memory>
 
+class JobStore;
 class QSettings;
 class StreamBase;
 
@@ -41,6 +42,9 @@ class ScriptBackend : public TrafficBackend, public EngineRun
 public:
     explicit ScriptBackend(EnginePort *port);
     ~ScriptBackend() override;      // cleanup()
+
+    // where each run is recorded while its process runs; it must outlive this
+    void setJobStore(JobStore *store) { jobStore_ = store; }
 
     QList<ValidationIssue> validate() const override;
     BackendResult prepare() override;
@@ -76,6 +80,7 @@ private:
     void retire();  // keeps what the last transmission counted
 
     EnginePort *port_;
+    JobStore *jobStore_ = nullptr;
     JobLifecycle job_;          // up to the launch of the script
     QByteArray script_;         // the job, made by prepare()
     EngineCounters total_;      // of the transmissions before run_

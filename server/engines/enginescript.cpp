@@ -90,6 +90,8 @@ QString EngineScript::start(const QByteArray &job)
     spec.workDir = dir_.path();
     spec.silenceTimeoutMs = spec_.silenceTimeoutMs;
     spec.stopGraceMs = spec_.stopGraceMs;
+    spec.killWithDrone = spec_.killWithDrone;
+    spec.onStarted = spec_.onStarted;
 
     job_.start(spec, [this](const QByteArray &line) { onLine(line); });
     return {};

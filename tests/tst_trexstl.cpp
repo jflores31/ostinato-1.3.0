@@ -32,13 +32,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "udp.pb.h"
 #include "userscript.pb.h"
 
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLoggingCategory>
+#include <QProcess>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
@@ -47,6 +50,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <atomic>
 #include <limits>
 #include <memory>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#else
+#include <signal.h>
+#endif
 
 extern ProtocolManager *OstProtocolManager;
 
@@ -167,6 +176,46 @@ bool writeFile(const QString &path, const QByteArray &data)
 {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+}
+
+// As in tst_externaljob: a zombie is dead
+bool processExists(qint64 pid)
+{
+#ifdef Q_OS_WIN
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, DWORD(pid));
+    if (!process)
+        return false;
+    const bool running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    CloseHandle(process);
+    return running;
+#else
+    QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
+    if (stat.open(QIODevice::ReadOnly)) {
+        const QByteArray line = stat.readAll();
+        return line.mid(line.lastIndexOf(')') + 2, 1) != "Z";
+    }
+    return ::kill(pid_t(pid), 0) == 0;
+#endif
+}
+
+QByteArray readFile(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// Reads 'process' until a line with 'part'; false after 20 s without one
+bool waitForLine(QProcess &process, const QByteArray &part)
+{
+    const QDeadlineTimer deadline(20000);
+    for (;;) {
+        while (process.canReadLine()) {
+            if (process.readLine().contains(part))
+                return true;
+        }
+        if (!process.waitForReadyRead(int(deadline.remainingTime())))
+            return false;
+    }
 }
 
 // ---- the adapter (server/engines/) ----
@@ -977,6 +1026,89 @@ private slots:
         QVERIFY2(result.ok, qPrintable(result.error));
         QVERIFY2(result.warning.contains("mac resolve failed"),
                  qPrintable(result.warning));
+    }
+
+    // TRex sends: its script has to live to stop it
+    void theScriptOutlivesDrone()
+    {
+        QVERIFY(!fakeSettings("fake-ok").scriptSpec().killWithDrone);
+    }
+
+    // drone dies at once, mid-transmission
+    void droneDeathStopsTheTraffic()
+    {
+        NEEDS_PYTHON();
+        const QString jobPath = logDir_.filePath("death.json");
+        const QString logPath = logDir_.filePath("death.log");
+        const QString pidPath = logDir_.filePath("death.pid");
+        QVERIFY(writeFile(jobPath, kJob));
+        qputenv("OST_FAKE_TREX_LOG", QFile::encodeName(logPath));
+        qputenv("OST_FAKE_TREX_PID", QFile::encodeName(pidPath));
+        const auto cleanup = qScopeGuard([] {
+            qunsetenv("OST_FAKE_TREX_PID");
+        });
+
+        // the script as drone runs it, by a process that stands in for drone.
+        // A stop that takes its time: a kill that came with drone's death
+        // would cut it
+        const EngineScriptSpec spec =
+            fakeSettings("fake-slow-stop").scriptSpec({"--port=1"});
+        QProcess drone;
+        drone.start(QStringLiteral(JOB_SUPERVISOR),
+            QStringList{spec.killWithDrone ? "1" : "0", spec.program}
+                + spec.arguments + QStringList{spec.jobPrefix + jobPath});
+        QVERIFY(waitForLine(drone, R"("event": "stats")"));
+        const qint64 pid = readFile(pidPath).toLongLong();
+        QVERIFY(pid > 0 && processExists(pid));
+
+        drone.kill();
+        QVERIFY(drone.waitForFinished(20000));
+        QTRY_VERIFY_WITH_TIMEOUT(!processExists(pid), 20000);
+        const QByteArray calls = readFile(logPath);
+        QVERIFY2(calls.contains(R"(["stop", {"ports": [1]}])"),
+                 calls.constData());
+        QVERIFY2(calls.contains(R"(["disconnect", {"stop_traffic": true, )"
+                                R"("release_ports": true}])"),
+                 calls.constData());
+    }
+
+    // TRex does not answer the stop and nobody is left to kill the script
+    void hungStopEndsByItself()
+    {
+        NEEDS_PYTHON();
+        const QString jobPath = logDir_.filePath("hung.json");
+        const QString logPath = logDir_.filePath("hung.log");
+        QVERIFY(writeFile(jobPath, kJob));
+        qputenv("OST_FAKE_TREX_LOG", QFile::encodeName(logPath));
+
+        const EngineScriptSpec script =
+            fakeSettings("fake-stuck").scriptSpec({"--port=1"});
+        ExternalJobSpec spec;
+        spec.program = script.program;
+        spec.arguments =
+            script.arguments + QStringList{script.jobPrefix + jobPath};
+        spec.silenceTimeoutMs = 20000;
+        spec.stopGraceMs = 60000;       // not this job
+
+        ExternalJob job;
+        std::atomic<bool> sending{false};
+        job.start(spec, [&sending](const QByteArray &line) {
+            if (line.contains("stats"))
+                sending = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(sending, 20000);
+
+        QElapsedTimer clock;
+        clock.start();
+        job.requestStop();
+        QVERIFY(job.waitForEnd(30000));
+        // not before the 5 s that drone gives it
+        QVERIFY2(clock.elapsed() > 5000,
+                 qPrintable(QString::number(clock.elapsed())));
+        QVERIFY(!job.end().killed);
+        QCOMPARE(job.end().exitCode, 1);
+        const QByteArray calls = readFile(logPath);
+        QVERIFY2(calls.contains("wait_on_traffic"), calls.constData());
     }
 
     void transmitAccumulates()

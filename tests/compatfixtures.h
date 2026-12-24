@@ -102,7 +102,8 @@ inline std::vector<std::string> compatFieldsAfterFixtures()
             "OstProto.StreamStats.ipdv_min",
             "OstProto.StreamStats.ipdv_max",
             "OstProto.StreamStats.ipdv_p99_abs",
-            "OstProto.StreamStats.timestamp_source"};
+            "OstProto.StreamStats.timestamp_source",
+            "OstProto.PortCapabilitiesList.agent_json"};
 }
 
 // The same for repeated fields, which are never required

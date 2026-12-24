@@ -849,6 +849,8 @@ class MoonGenBackend : public TrafficBackend { /* prepare writes the script, sta
 
 ### Tarea OST-408: descubrimiento del agente, inventario de NIC y supervisión de trabajos (ENG-009, AGT-001, AGT-002)
 
+> El diseño final está en el brief `docs/ai/implementation-briefs/OST-408-agente-nic-trabajos.md`, con sus firmas y los nombres de sus tests. Si drone muere, el script de TRex no muere con él: para el tráfico, que lo envía el servidor, y acaba en 8 s. El inventario del loopback por la CLI (paso 4) va en la comprobación en vivo del cierre.
+
 **Archivos:**
 - Crear `server/nicinventory.{h,cpp}`, `tests/tst_nicinventory.cpp`, `tests/data/sysfs/` (árboles falsos) y `server/jobstore.{h,cpp}`.
 - Modificar:
@@ -879,7 +881,7 @@ public:
 };
 ```
 
-- [ ] **Paso 1: tests que fallan:**
+- [x] **Paso 1: tests que fallan:**
   - **`tst_nicinventory`:**
     - `sysfsFull`: vendor, device, driver, colas, NUMA y velocidad;
     - `sysfsVirtualNoDevice`: `vendorId` vacío y sin error;
@@ -892,10 +894,10 @@ public:
     - `jobStoreRecoversRunningAsFailed`;
     - `jobStoreAtomicWrite`.
   - **`tst_cli`:** `agentsListsEnginesAndExcludedPorts`.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3:** implementar.
-- [ ] **Paso 4:** ctest en las cinco configuraciones; en Windows, el inventario del loopback por la CLI (solo lectura).
-- [ ] **Paso 5:** commit `feat: agent capability discovery, NIC inventory and supervised engine jobs`.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar.
+- [x] **Paso 4:** ctest en las cinco configuraciones; en Windows, el inventario del loopback por la CLI (solo lectura).
+- [x] **Paso 5:** commit `feat: agent capability discovery, NIC inventory and supervised engine jobs`.
 
 ---
 
