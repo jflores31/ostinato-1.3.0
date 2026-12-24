@@ -18,11 +18,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "trexstl.h"
 
 #include "abstractprotocol.h"
-#include "framevalueattrib.h"
 #include "ip4.pb.h"
-#include "pcapbackend.h"    // packetListErrorText()
 #include "protocollistiterator.h"
-#include "protocolmanager.h"
 #include "settings.h"
 #include "streambase.h"
 #include "tcp.pb.h"
@@ -36,8 +33,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <algorithm>
 #include <cmath>
 
-extern ProtocolManager *OstProtocolManager;
-
 namespace {
 
 constexpr int kMaxStreams = 10000;
@@ -48,16 +43,6 @@ const QString kUnsupported = QStringLiteral("unsupported_feature");
 const QString kOutOfRange = QStringLiteral("out_of_range");
 
 struct JobProblem { QString code, text; };
-
-// of the lines of the script, in the order of EngineCounters
-const QStringList kCounters{"opackets", "obytes", "ipackets", "ibytes",
-                            "oerrors", "ierrors"};
-
-EngineCounters countersOf(const QList<quint64> &values)
-{
-    return {values.value(0), values.value(1), values.value(2), values.value(3),
-            values.value(4), values.value(5)};
-}
 
 // What a modifier does to the template, as the job says it
 struct Field
@@ -340,41 +325,23 @@ QJsonValue rateOrNull(double rate)
 QJsonObject makeJob(const QList<const StreamBase*> &streams,
                     OstProto::TransmitMode mode, JobProblem *problem)
 {
-    QList<const StreamBase*> enabled;
-    for (const StreamBase *stream : streams) {
-        if (stream->isEnabled())
-            enabled.append(stream);
-    }
-    if (enabled.size() > kMaxStreams) {
+    const auto enabled = std::count_if(streams.begin(), streams.end(),
+        [](const StreamBase *stream) { return stream->isEnabled(); });
+    if (enabled > kMaxStreams) {
         *problem = {kOutOfRange,
                     QStringLiteral("more than %1 streams").arg(kMaxStreams)};
         return {};
     }
-    std::sort(enabled.begin(), enabled.end(),
-              [](const StreamBase *a, const StreamBase *b) {
-        return StreamBase::StreamLessThan(const_cast<StreamBase*>(a),
-                                          const_cast<StreamBase*>(b));
-    });
 
     const bool interleaved = mode == OstProto::kInterleavedTransmit;
-    QList<const StreamBase*> sent;
     bool loop = false;      // the last one goes back to the first
-    for (const StreamBase *stream : std::as_const(enabled)) {
-        if (interleaved) {
-            if (stream->sendUnit() == StreamBase::e_su_bursts) {
-                *problem = {kUnsupported, QStringLiteral("stream %1: TRex "
-                    "cannot send bursts in interleaved mode")
-                    .arg(stream->id())};
-                return {};
-            }
-            sent.append(stream);
-            continue;
+    const QList<const StreamBase*> sent = streamsToSend(streams, mode, &loop);
+    for (const StreamBase *stream : sent) {
+        if (interleaved && stream->sendUnit() == StreamBase::e_su_bursts) {
+            *problem = {kUnsupported, QStringLiteral("stream %1: TRex "
+                "cannot send bursts in interleaved mode").arg(stream->id())};
+            return {};
         }
-        if (stream->frameCount() > 0)
-            sent.append(stream);
-        loop = stream->nextWhat() == StreamBase::e_nw_goto_id;
-        if (loop || stream->nextWhat() == StreamBase::e_nw_stop)
-            break;
     }
 
     QJsonArray array;
@@ -433,12 +400,7 @@ EngineCapabilities trexStlCapabilities()
     caps.lengthModes = {"fixed"};
     caps.fieldModifiers = {"increment", "decrement", "random", "list"};
     caps.signatures = {"guid"};
-    const auto *protocols = OstProto::Protocol_k_descriptor();
-    for (int i = 0; i < protocols->value_count(); i++) {
-        const int number = protocols->value(i)->number();
-        if (OstProtocolManager->isRegisteredProtocol(number))
-            caps.protocols.append(number);
-    }
+    caps.protocols = registeredProtocols();
     caps.minFrameBytes = 64;
     caps.maxFrameBytes = 9216;
     caps.timestampSource = "none";
@@ -459,15 +421,8 @@ QJsonObject trexStlJob(const QList<const StreamBase*> &streams,
 
 TrexStlBackend::TrexStlBackend(EnginePort *port,
                                const TrexSettings &settings, int trexPort)
-    : port_(port), settings_(settings), trexPort_(trexPort)
+    : ScriptBackend(port), settings_(settings), trexPort_(trexPort)
 {
-    port_->setEngine(this);
-}
-
-TrexStlBackend::~TrexStlBackend()
-{
-    TrexStlBackend::cleanup();
-    port_->setEngine(nullptr);
 }
 
 EngineCapabilities TrexStlBackend::capabilities() const
@@ -475,188 +430,24 @@ EngineCapabilities TrexStlBackend::capabilities() const
     return trexStlCapabilities();
 }
 
-QList<const StreamBase*> TrexStlBackend::streams() const
+QByteArray TrexStlBackend::makeJob(const QList<const StreamBase*> &streams,
+                                   OstProto::TransmitMode mode,
+                                   QString *problem, QString *code) const
 {
-    QList<const StreamBase*> streams;
-    for (int i = 0; i < port_->streamCount(); i++)
-        streams.append(port_->streamAtIndex(i));
-    return streams;
-}
-
-QList<ValidationIssue> TrexStlBackend::validate() const
-{
-    OstProto::StreamConfigList config;
-    for (const StreamBase *stream : streams())
-        stream->protoDataCopyInto(*config.add_stream());
-    QList<ValidationIssue> issues = validateStreams(capabilities(), config);
-    if (!issues.isEmpty())
-        return issues;
-
-    OstProto::Port port;
-    port_->protoDataCopyInto(&port);
-    QString problem, code;
-    trexStlJob(streams(), port.transmit_mode(), &problem, &code);
-    if (!problem.isEmpty())
-        issues.append({code, {}, problem, {}});
-    return issues;
-}
-
-BackendResult TrexStlBackend::prepare()
-{
-    if (isTransmitting())
-        return {false, "the port is transmitting", {}};
-    stop();         // the script of a transmission that failed may still run
-    retire();
-    json_.clear();
-    job_ = JobLifecycle();
-    job_.moveTo(JobState::Validating);
-
-    const auto fail = [this](const QString &text) {
-        job_.moveTo(JobState::Failed, text);
-        return BackendResult{false, text, {}};
-    };
-    const EngineCapabilities engine = capabilities();
-    const QList<const StreamBase*> all = streams();
-    int errorFlags = 0;
-    QByteArray buf(kMaxDronePktSize, 0);
-    for (const StreamBase *stream : all) {
-        if (!stream->isEnabled())
-            continue;
-        OstProto::StreamConfigList one;
-        stream->protoDataCopyInto(*one.add_stream());
-        const QList<ValidationIssue> refused = validateStreams(engine, one);
-        if (!refused.isEmpty())
-            return fail(QStringLiteral("stream %1: %2")
-                        .arg(stream->id()).arg(refused.first().reason));
-        FrameValueAttrib attrib;
-        stream->frameValue(reinterpret_cast<uchar*>(buf.data()),
-                           int(buf.size()), 0, &attrib);
-        errorFlags |= int(attrib.errorFlags);
-    }
-    job_.moveTo(JobState::Preparing);
-
-    OstProto::Port port;
-    port_->protoDataCopyInto(&port);
-    QString problem;
-    const QJsonObject job = trexStlJob(all, port.transmit_mode(), &problem);
-    if (!problem.isEmpty())
-        return fail(problem);
-    if (!job.value("streams").toArray().isEmpty())
-        json_ = QJsonDocument(job).toJson(QJsonDocument::Compact);
-    port_->updatePacketList();      // nothing is left to apply
-    return {true, {}, packetListErrorText(errorFlags, 0)};
-}
-
-BackendResult TrexStlBackend::start()
-{
-    if (run_ || job_.state() != JobState::Preparing || port_->isDirty())
-        return {false, "the streams of the port are not prepared", {}};
-
-    if (json_.isEmpty()) {      // nothing to send: done at once
-        job_.moveTo(JobState::Running);
-        job_.moveTo(JobState::Completed);
+    const QJsonObject job = trexStlJob(streams, mode, problem, code);
+    if (job.value("streams").toArray().isEmpty())
         return {};
-    }
-
-    auto run = std::make_unique<TrexScript>(settings_, kCounters);
-    const QString why =
-        run->start(json_, {"--port=" + QString::number(trexPort_)});
-    if (!why.isEmpty()) {
-        job_.moveTo(JobState::Failed, why);
-        return {false, why, {}};
-    }
-    run_ = std::move(run);
-    return {};
+    return QJsonDocument(job).toJson(QJsonDocument::Compact);
 }
 
-void TrexStlBackend::requestStop()
+EngineScriptSpec TrexStlBackend::scriptSpec() const
 {
-    if (run_)
-        run_->requestStop();
+    return settings_.scriptSpec({"--port=" + QString::number(trexPort_)});
 }
 
-// Waits for the final counters. What broke is told by the call that stops
-BackendResult TrexStlBackend::stop()
-{
-    requestStop();
-    if (!run_ || !run_->stopRequested())
-        return {};
-    run_->waitForEnd();
-    const QString why = failure();
-    if (why.isEmpty())
-        return {};
-    return {false, why, {}};
-}
-
-QString TrexStlBackend::failure() const
-{
-    return run_ ? run_->failure() : QString();
-}
-
-JobState TrexStlBackend::state() const
-{
-    return run_ ? run_->state() : job_.state();
-}
-
-bool TrexStlBackend::isStarting() const
-{
-    return run_ && run_->isStarting();
-}
-
-bool TrexStlBackend::isTransmitting() const
-{
-    // only a script that was started is Preparing with a run_
-    const JobState now = state();
-    return run_ && (now == JobState::Preparing || now == JobState::Running);
-}
-
-EngineCounters TrexStlBackend::counters() const
-{
-    EngineCounters sum = total_;
-    if (run_) {
-        const EngineCounters c = countersOf(run_->counters());
-        sum = {sum.txPkts + c.txPkts, sum.txBytes + c.txBytes,
-               sum.rxPkts + c.rxPkts, sum.rxBytes + c.rxBytes,
-               sum.txFailures + c.txFailures, sum.rxErrors + c.rxErrors};
-    }
-    return sum;
-}
-
-double TrexStlBackend::lastDuration() const
-{
-    return run_ ? run_->seconds() : lastSeconds_;
-}
-
-EngineCounters TrexStlBackend::rates() const
-{
-    return run_ ? countersOf(run_->rates()) : EngineCounters();
-}
-
-void TrexStlBackend::retire()
-{
-    if (!run_)
-        return;
-    total_ = counters();
-    lastSeconds_ = lastDuration();
-    run_.reset();
-}
-
-BackendStats TrexStlBackend::snapshot() const
-{
-    AbstractPort::PortStats stats;
-    port_->stats(&stats);
-    return {stats.txAttempts, stats.txPkts, stats.txFailures, stats.txBytes,
-            stats.rxPkts, stats.rxBytes, "engine", "none"};
-}
-
-void TrexStlBackend::cleanup()
-{
-    stop();
-}
-
-QList<TrexPort> createTrexPorts(const QSettings &settings,
-                                const QString &scriptPath, int firstId,
-                                QString *problem)
+QList<ScriptPort> createTrexPorts(const QSettings &settings,
+                                  const QString &scriptPath, int firstId,
+                                  QString *problem)
 {
     problem->clear();
     if (!settings.contains(kTrexPythonKey) && !settings.contains(kTrexPortsKey))
@@ -670,7 +461,7 @@ QList<TrexPort> createTrexPorts(const QSettings &settings,
 
     const auto refuse = [problem](const char *why) {
         *problem = why;
-        return QList<TrexPort>();
+        return QList<ScriptPort>();
     };
     const QFileInfo python(trex.python), client(trex.clientPath);
     if (!python.isAbsolute() || !python.isFile())
@@ -687,21 +478,13 @@ QList<TrexPort> createTrexPorts(const QSettings &settings,
     if (!kHost.match(trex.server).hasMatch())
         return refuse("Engines/TRex/Server is not a host name or an address");
 
-    QList<int> numbers;
-    // "0,1" in the file is a list; in quotes, one text
-    const QStringList items = settings.value(kTrexPortsKey).toStringList()
-                                  .join(',').split(',');
-    for (const QString &item : items) {
-        bool ok = false;
-        const int number = item.trimmed().toInt(&ok);
-        if (!ok || number < 0 || number > 255 || numbers.contains(number))
-            return refuse("Engines/TRex/Ports is not a list of different "
-                          "numbers from 0 to 255");
-        numbers.append(number);
-    }
+    const QList<int> numbers = enginePorts(settings, kTrexPortsKey);
+    if (numbers.isEmpty())
+        return refuse("Engines/TRex/Ports is not a list of different "
+                      "numbers from 0 to 255");
 
-    QList<TrexPort> ports;
-    for (int number : std::as_const(numbers)) {
+    QList<ScriptPort> ports;
+    for (int number : numbers) {
         auto *port = new EnginePort(firstId + int(ports.size()),
                                     QStringLiteral("trex:%1").arg(number));
         ports.append({port, new TrexStlBackend(port, trex, number)});

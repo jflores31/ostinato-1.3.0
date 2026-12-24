@@ -59,6 +59,8 @@ const QString kTrexPythonKey("Engines/TRex/Python");
 const QString kTrexClientPathKey("Engines/TRex/ClientPath");
 const QString kTrexServerKey("Engines/TRex/Server");
 const QString kTrexPortsKey("Engines/TRex/Ports");
+const QString kMoonGenPathKey("Engines/MoonGen/Path");
+const QString kMoonGenPortsKey("Engines/MoonGen/Ports");
 
 //
 // Internal Section Keys

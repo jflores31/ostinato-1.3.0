@@ -28,8 +28,24 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 //   longline  writes its pid, then a line of 70000 bytes
 //   echo      writes each of the other arguments as a line
 //   fd        writes if the file descriptor of its argument is open (Unix)
+//
+// With a script (*.lua) as its argument it stands in for MoonGen in
+// tst_moongen, as FAKE_MOONGEN_MODE says, and writes the path of the script to
+// the file of FAKE_MOONGEN_SCRIPT_FILE:
+//   ok        writes lines of its own, "running", "stats" and "end"
+//   endless   writes "running", "stats" until its stdin is closed, then "end"
+//   slow      writes an error once its stdin is closed, before "running"
+//   silent    writes nothing
+//   stubborn  writes "running" and "stats" for ever, ignoring its stdin
+//   error, error-late         writes an error, before or after "running"
+//   noend, dies, crash        after "running": exits, fails or crashes
+//   garbage                   after "running": a line that cannot be read
+//   lingers, error-lingers    writes its last line and waits for its stdin
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <string>
 #include <thread>
 
@@ -58,10 +74,144 @@ static void writePid()
     std::fflush(stdout);
 }
 
+static void crash()
+{
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), 0xC0000005);
+#else
+    std::raise(SIGKILL);
+#endif
+}
+
+static void say(const std::string &line)
+{
+    std::puts(line.c_str());
+    std::fflush(stdout);
+}
+
+static void waitForStdin()      // drone only closes it
+{
+    while (std::getchar() != EOF) {}
+}
+
+// 'n' times the counters of a first reading
+static void reading(const char *event, int n, const char *more = "")
+{
+    say(std::string("OSTSTATS {\"event\": \"") + event
+        + "\", \"opackets\": " + std::to_string(100 * n)
+        + ", \"obytes\": " + std::to_string(6000 * n)
+        + ", \"ipackets\": 0, \"ibytes\": 0, \"oerrors\": "
+        + std::to_string(n) + ", \"ierrors\": 0, \"seconds\": "
+        + std::to_string(0.5 * n) + more + "}");
+}
+
+static void running()
+{
+    say("OSTSTATS {\"event\": \"running\"}");
+}
+
+static void error(const char *message)
+{
+    say(std::string("OSTSTATS {\"event\": \"error\", \"message\": \"")
+        + message + "\"}");
+}
+
+static int moonGen(const std::string &script)
+{
+    const char *env = std::getenv("FAKE_MOONGEN_MODE");
+    const std::string mode = env ? env : "";
+    if (const char *seen = std::getenv("FAKE_MOONGEN_SCRIPT_FILE"))
+        std::ofstream(seen) << script;
+    // drone runs it from the folder of the script
+    if (!std::ifstream("ost_moongen.lua"))
+        return 2;
+
+    if (mode == "slow") {
+        waitForStdin();
+        error("stdin was closed before the start");
+        return 0;
+    }
+    if (mode == "silent") {
+        sleepFor(60000);
+        return 0;
+    }
+    if (mode == "error") {
+        error("no link on port 1");
+        return 0;
+    }
+
+    // as libmoon and DPDK do: not for drone
+    say("[INFO] Initializing DPDK");
+    say("{broken");
+    say("{\"event\": \"error\", \"message\": \"without the prefix\"}");
+    sleepFor(100);
+    running();
+
+    if (mode == "endless") {
+        std::atomic<bool> closed{false};
+        std::thread reader([&closed] {
+            waitForStdin();
+            closed = true;
+        });
+        while (!closed) {
+            reading("stats", 1);
+            sleepFor(50);
+        }
+        reader.join();
+        reading("end", 2, ", \"stopped\": true");
+        return 0;
+    }
+    if (mode == "stubborn") {
+        for (int i = 0; i < 600; i++) {
+            reading("stats", 1);
+            sleepFor(100);
+        }
+        return 0;
+    }
+    if (mode == "lingers" || mode == "error-lingers") {
+        if (mode == "lingers")
+            reading("end", 2, ", \"stopped\": false");
+        else
+            error("no link on port 1");
+        waitForStdin();
+        return 0;
+    }
+
+    sleepFor(300);
+    if (mode == "error-late") {
+        error("a worker ended without saying why");
+        return 0;
+    }
+    if (mode == "garbage") {
+        say("OSTSTATS {");
+        waitForStdin();
+        return 0;
+    }
+    reading("stats", 1);
+    if (mode == "noend")
+        return 0;
+    if (mode == "dies") {
+        std::fputs("boom\n", stderr);
+        return 3;
+    }
+    if (mode == "crash")
+        crash();
+    if (mode != "ok")
+        return 2;
+    sleepFor(200);
+    reading("end", 2, ", \"stopped\": false");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const std::string mode = argc > 1 ? argv[1] : "";
 
+    // no mode ends in .lua
+    if (argc == 2 && mode.size() > 4
+            && mode.compare(mode.size() - 4, 4, ".lua") == 0
+            && std::ifstream(mode))
+        return moonGen(mode);
     if (mode == "ok") {
 #ifdef _WIN32
         _setmode(_fileno(stdout), _O_BINARY);
@@ -73,13 +223,8 @@ int main(int argc, char **argv)
         std::fputs((std::string(20000, 'a') + "boom").c_str(), stderr);
         return 3;
     }
-    if (mode == "crash") {
-#ifdef _WIN32
-        TerminateProcess(GetCurrentProcess(), 0xC0000005);
-#else
-        std::raise(SIGKILL);
-#endif
-    }
+    if (mode == "crash")
+        crash();
     if (mode == "silent" || mode == "closeout") {
         writePid();
         if (mode == "closeout") {

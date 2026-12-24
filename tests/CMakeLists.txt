@@ -496,7 +496,8 @@ ost_add_test(tst_trexstl
     SOURCES ${PROJECT_SOURCE_DIR}/server/drone.h
         ${PROJECT_SOURCE_DIR}/server/myservice.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/engineport.cpp
-        ${PROJECT_SOURCE_DIR}/server/engines/trexscript.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/enginescript.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/scriptbackend.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/trexstl.cpp
         ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
         ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
@@ -514,7 +515,7 @@ endif()
 # with the same fake TRex client; without Python 3 the tests that run it are skipped
 ost_add_test(tst_trexastf
     SOURCES ${PROJECT_SOURCE_DIR}/server/engines/trexastf.cpp
-        ${PROJECT_SOURCE_DIR}/server/engines/trexscript.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/enginescript.cpp
         ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/server
     LIBS ostproto)
@@ -525,6 +526,28 @@ target_compile_definitions(tst_trexastf PRIVATE
 if(Python3_Interpreter_FOUND)
     target_compile_definitions(tst_trexastf PRIVATE OST_PYTHON3="${Python3_EXECUTABLE}")
 endif()
+
+# The MoonGen adapter (server/engines/moongen.*): what it refuses, its script, the script on the Lua
+# of tshark with a fake libmoon (tests/data/moongen/fake; without tshark those are skipped), and its
+# backend and ports with fakeengine as MoonGen
+ost_add_test(tst_moongen
+    SOURCES linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/engineport.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/enginescript.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/moongen.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/scriptbackend.cpp
+        ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS pbrpc ostproto ostversion ostpcap Qt6::Network)
+target_compile_definitions(tst_moongen PRIVATE
+    OST_CMAKE="${CMAKE_COMMAND}"
+    OST_MOONGEN_TEMPLATE="${PROJECT_SOURCE_DIR}/server/engines/moongen/ost_moongen.lua.in"
+    OST_MOONGEN_FAKE="${CMAKE_CURRENT_SOURCE_DIR}/data/moongen/fake/libmoon.lua"
+    OST_MOONGEN_SCRIPTS="${CMAKE_CURRENT_SOURCE_DIR}/data/moongen/scripts"
+    OST_MOONGEN_COPY="$<TARGET_FILE_DIR:drone>/engines/moongen/ost_moongen.lua.in"
+    FAKE_ENGINE="$<TARGET_FILE:fakeengine>")
+add_dependencies(tst_moongen fakeengine)
 
 # TX baseline (OST-400): QBENCHMARK of the TX helpers and of the build of the packet
 # list of a port (server/abstractport.cpp, tests/benchport.h), no pcap, and
@@ -570,7 +593,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(OST_LIBNL REQUIRED IMPORTED_TARGET libnl-3.0 libnl-route-3.0)
 endif()
-foreach(test tst_txbench tst_myservice tst_pcapbackend tst_trexstl)
+foreach(test tst_txbench tst_myservice tst_pcapbackend tst_trexstl tst_moongen)
     target_compile_definitions(${test} PRIVATE WIN32_LEAN_AND_MEAN)
     if(WIN32)
         target_compile_definitions(${test} PRIVATE NTDDI_VERSION=0x0A000000 _WIN32_WINNT=0x0A00)

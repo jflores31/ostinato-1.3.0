@@ -66,9 +66,9 @@ PortManager::PortManager()
 {
     const QSettings settings(droneIni, QSettings::IniFormat);
     QString problem;
-    const QList<TrexPort> ports = createTrexPorts(settings,
+    const QList<ScriptPort> ports = createTrexPorts(settings,
         QStringLiteral(OST_TREX_SCRIPT), 0, &problem);
-    for (const TrexPort &trex : ports) {
+    for (const ScriptPort &trex : ports) {
         trex.port->init();
         portList_ << trex.port;
         backendList_ << trex.backend;
@@ -931,12 +931,12 @@ private slots:
         QFETCH(QByteArray, line);
         QFETCH(bool, good);
 
-        const std::optional<TrexEvent> event = parseTrexEvent(line,
+        const std::optional<EngineEvent> event = parseEngineEvent(line,
             {"opackets", "obytes", "ipackets", "ibytes", "oerrors",
              "ierrors"});
         QCOMPARE(event.has_value(), good);
-        if (event && (event->kind == TrexEvent::Stats
-                      || event->kind == TrexEvent::End)) {
+        if (event && (event->kind == EngineEvent::Stats
+                      || event->kind == EngineEvent::End)) {
             QCOMPARE(event->counters, (QList<quint64>{1, 2, 3, 4, 5, 6}));
             QCOMPARE(event->seconds, 1.5);
         }
@@ -1128,13 +1128,13 @@ private slots:
             "sys.stdout.flush()\n"
             "while os.read(0, 4096):\n"
             "    pass\n"));
-        TrexScript script(settings, {"opackets", "obytes", "ipackets",
-                                     "ibytes", "oerrors", "ierrors"});
+        EngineScript script(settings.scriptSpec(), {"opackets", "obytes",
+            "ipackets", "ibytes", "oerrors", "ierrors"});
         QByteArray job = lines;
         const bool ends = lines.contains("\"end\"");
         if (!ends)      // nothing is read after an end line
             job += "{\"event\": \"running\"}\n";
-        QCOMPARE(script.start(job, {}), QString());
+        QCOMPARE(script.start(job), QString());
         if (ends) {
             QTRY_COMPARE_WITH_TIMEOUT(script.seconds(), 3.0, 20000);
         } else {
@@ -1301,7 +1301,7 @@ private slots:
             OST_TREX_SCRIPT "\nTRex\\ClientPath=" OST_TREX_FAKE
             "\nTRex\\Ports=0,1\n"));
         QSettings settings(path, QSettings::IniFormat);
-        const QList<TrexPort> ports = createTrexPorts(settings,
+        const QList<ScriptPort> ports = createTrexPorts(settings,
             QStringLiteral(OST_TREX_SCRIPT), 3, &problem);
         QCOMPARE(problem, QString());
         QCOMPARE(ports.size(), 2);
@@ -1312,7 +1312,7 @@ private slots:
             QCOMPARE(ports.at(i).backend->capabilities().engineId,
                      "trex-stl");
         }
-        for (const TrexPort &port : ports) {
+        for (const ScriptPort &port : ports) {
             delete port.backend;
             delete port.port;
         }

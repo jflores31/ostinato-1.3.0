@@ -154,10 +154,10 @@ BackendResult TrexAstfRun::start(const AstfProfile &profile)
     if (!problems.isEmpty())
         return fail(problems.join("; "));
 
-    auto script = std::make_unique<TrexScript>(settings_, kCounters);
+    auto script = std::make_unique<EngineScript>(settings_.scriptSpec(),
+                                                 kCounters);
     const QString why = script->start(
-        QJsonDocument(trexAstfJob(profile)).toJson(QJsonDocument::Compact),
-        {});
+        QJsonDocument(trexAstfJob(profile)).toJson(QJsonDocument::Compact));
     if (!why.isEmpty())
         return fail(why);
     script_ = std::move(script);

@@ -15,7 +15,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
-#include "trexscript.h"
+#include "enginescript.h"
 
 #include <QFile>
 #include <QJsonDocument>
@@ -28,25 +28,25 @@ constexpr int kMaxMessage = 500;
 
 } // namespace
 
-std::optional<TrexEvent> parseTrexEvent(const QByteArray &line,
-                                        const QStringList &counterNames)
+std::optional<EngineEvent> parseEngineEvent(const QByteArray &line,
+                                            const QStringList &counterNames)
 {
     const QJsonObject json = QJsonDocument::fromJson(line).object();
     const QString name = json.value("event").toString();
-    TrexEvent event;
+    EngineEvent event;
     if (name == "running")
         return event;
     if (name == "error") {
         const QJsonValue message = json.value("message");
         if (!message.isString())
             return std::nullopt;
-        event.kind = TrexEvent::Error;
+        event.kind = EngineEvent::Error;
         event.message = message.toString().left(kMaxMessage);
         return event;
     }
     if (name != "stats" && name != "end")
         return std::nullopt;
-    event.kind = name == "end" ? TrexEvent::End : TrexEvent::Stats;
+    event.kind = name == "end" ? EngineEvent::End : EngineEvent::Stats;
 
     for (const QString &counter : counterNames) {
         // -1: missing, of another type or not a whole number of 64 bits
@@ -58,7 +58,7 @@ std::optional<TrexEvent> parseTrexEvent(const QByteArray &line,
     event.seconds = json.value("seconds").toDouble(-1);
     if (!(event.seconds >= 0 && event.seconds <= 1e9))
         return std::nullopt;
-    if (event.kind == TrexEvent::End && json.contains("message")) {
+    if (event.kind == EngineEvent::End && json.contains("message")) {
         const QJsonValue message = json.value("message");
         if (!message.isString())
             return std::nullopt;
@@ -67,59 +67,61 @@ std::optional<TrexEvent> parseTrexEvent(const QByteArray &line,
     return event;
 }
 
-TrexScript::TrexScript(const TrexSettings &settings,
-                       const QStringList &counterNames)
-    : settings_(settings), names_(counterNames),
+EngineScript::EngineScript(const EngineScriptSpec &spec,
+                           const QStringList &counterNames)
+    : spec_(spec), names_(counterNames),
       counters_(counterNames.size(), 0), previous_(counters_)
 {
 }
 
-QString TrexScript::start(const QByteArray &job, const QStringList &arguments)
+QString EngineScript::start(const QByteArray &job)
 {
-    const QString jobPath = dir_.filePath("job.json");
+    const QString jobPath = dir_.filePath(spec_.jobName);
     QFile file(jobPath);
     if (!dir_.isValid() || !file.open(QIODevice::WriteOnly)
             || file.write(job) != job.size() || !file.flush())
-        return "TRex: cannot write the job file";
+        return spec_.engine + ": cannot write the job file";
     file.close();
 
     ExternalJobSpec spec;
-    spec.program = settings_.python;
-    spec.arguments = QStringList{"-I", "-B", settings_.script,
-        "--client-path=" + settings_.clientPath,
-        "--server=" + settings_.server}
-        + arguments + QStringList{"--job=" + jobPath};
+    spec.program = spec_.program;
+    spec.arguments = spec_.arguments
+        + QStringList{spec_.jobPrefix + jobPath};
     spec.workDir = dir_.path();
-    spec.silenceTimeoutMs = settings_.silenceTimeoutMs;
-    spec.stopGraceMs = settings_.stopGraceMs;
+    spec.silenceTimeoutMs = spec_.silenceTimeoutMs;
+    spec.stopGraceMs = spec_.stopGraceMs;
 
     job_.start(spec, [this](const QByteArray &line) { onLine(line); });
     return {};
 }
 
-void TrexScript::onLine(const QByteArray &line)
+void EngineScript::onLine(const QByteArray &line)
 {
-    const std::optional<TrexEvent> event = parseTrexEvent(line, names_);
+    if (!line.startsWith(spec_.linePrefix))     // not for drone
+        return;
+    const std::optional<EngineEvent> event =
+        parseEngineEvent(line.mid(spec_.linePrefix.size()), names_);
 
     QMutexLocker lock(&mutex_);
     if (ended_ || !error_.isEmpty())
         return;
     if (!event) {
-        error_ = "TRex: the script wrote a line that cannot be read";
+        error_ = spec_.engine + ": the script wrote a line that cannot be read";
         qWarning("%s", qPrintable(error_));
         job_.requestStop();
         return;
     }
     switch (event->kind) {
-    case TrexEvent::Running:
+    case EngineEvent::Running:
         running_ = true;
-        QFile::remove(dir_.filePath("job.json"));   // read by now
         break;
-    case TrexEvent::End:
+    case EngineEvent::End:
         ended_ = true;
         message_ = event->message;
+        // not at "running": an engine may read it again while it runs
+        QFile::remove(dir_.filePath(spec_.jobName));
         [[fallthrough]];
-    case TrexEvent::Stats:
+    case EngineEvent::Stats:
         previous_ = counters_;
         previousSeconds_ = seconds_;
         // a process outside drone counts: they must not go down
@@ -127,16 +129,17 @@ void TrexScript::onLine(const QByteArray &line)
             counters_[i] = qMax(counters_.at(i), event->counters.at(i));
         seconds_ = event->seconds;
         break;
-    case TrexEvent::Error:
-        error_ = "TRex: " + event->message;
-        if (running_)
-            error_ += "; the TRex server may still be transmitting";
+    case EngineEvent::Error:
+        error_ = spec_.engine + ": " + event->message;
+        if (running_ && !spec_.afterBreak.isEmpty())
+            error_ += "; " + spec_.afterBreak;
         qWarning("%s", qPrintable(error_));
+        QFile::remove(dir_.filePath(spec_.jobName));
         break;
     }
 }
 
-void TrexScript::requestStop()
+void EngineScript::requestStop()
 {
     if (job_.isRunning()) {
         stopRequested_ = true;
@@ -144,13 +147,13 @@ void TrexScript::requestStop()
     }
 }
 
-void TrexScript::waitForEnd()
+void EngineScript::waitForEnd()
 {
     job_.waitForEnd(-1);
     stopRequested_ = false;
 }
 
-bool TrexScript::isStarting() const
+bool EngineScript::isStarting() const
 {
     if (!job_.isRunning())
         return false;
@@ -158,7 +161,7 @@ bool TrexScript::isStarting() const
     return !running_ && error_.isEmpty();
 }
 
-JobState TrexScript::state() const
+JobState EngineScript::state() const
 {
     const bool alive = job_.isRunning();
     QMutexLocker lock(&mutex_);
@@ -169,7 +172,7 @@ JobState TrexScript::state() const
     return ended_ ? JobState::Completed : JobState::Failed;
 }
 
-QString TrexScript::failure() const
+QString EngineScript::failure() const
 {
     const bool alive = job_.isRunning();    // false: all lines are in
     QMutexLocker lock(&mutex_);
@@ -180,11 +183,13 @@ QString TrexScript::failure() const
 
     const ExternalJobEnd end = job_.end();
     if (!end.started)
-        return "TRex: the Python of Engines/TRex/Python could not be run";
+        return QStringLiteral("%1: the %2 of %3 could not be run")
+            .arg(spec_.engine, spec_.programKey.section('/', -1),
+                 spec_.programKey);
     QString why;
     if (end.silent) {
         why = QStringLiteral("the script said nothing for %1 s")
-                  .arg(settings_.silenceTimeoutMs / 1000.0);
+                  .arg(spec_.silenceTimeoutMs / 1000.0);
     } else if (end.killed) {
         why = "the script had to be killed";
     } else {
@@ -196,22 +201,25 @@ QString TrexScript::failure() const
             why += ": " + QString::fromUtf8(
                 last.mid(last.lastIndexOf('\n') + 1).right(kMaxMessage));
     }
-    return "TRex: " + why + "; the TRex server may still be transmitting";
+    why = spec_.engine + ": " + why;
+    if (!spec_.afterBreak.isEmpty())
+        why += "; " + spec_.afterBreak;
+    return why;
 }
 
-QString TrexScript::message() const
+QString EngineScript::message() const
 {
     QMutexLocker lock(&mutex_);
     return message_;
 }
 
-QList<quint64> TrexScript::counters() const
+QList<quint64> EngineScript::counters() const
 {
     QMutexLocker lock(&mutex_);
     return counters_;
 }
 
-QList<quint64> TrexScript::rates() const
+QList<quint64> EngineScript::rates() const
 {
     const bool alive = job_.isRunning();
     QList<quint64> rates(names_.size(), 0);
@@ -227,7 +235,7 @@ QList<quint64> TrexScript::rates() const
     return rates;
 }
 
-double TrexScript::seconds() const
+double EngineScript::seconds() const
 {
     QMutexLocker lock(&mutex_);
     return seconds_;

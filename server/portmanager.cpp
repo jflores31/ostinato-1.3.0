@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QRegularExpression>
 
 #include "bsdport.h"
+#include "engines/moongen.h"
 #include "engines/trexstl.h"
 #include "interfaceinfo.h"
 #include "linuxport.h"
@@ -157,22 +158,28 @@ PortManager::PortManager()
         backendList_.append(new PcapBackend(port));
     }
 
-    // After the pcap ports, which keep their numbers
-    QString trexProblem;
-    const QList<TrexPort> trexPorts = createTrexPorts(*appSettings,
-        QCoreApplication::applicationDirPath()
-            + "/engines/trex/ost_trex_run.py", int(portList_.size()),
-        &trexProblem);
-    // not qWarning(): a Release drone without -d discards it
-    if (!trexProblem.isEmpty()) {
-        fprintf(stderr, "No TRex ports: %s\n", qPrintable(trexProblem));
-        fflush(stderr);
-    }
-    for (const TrexPort &trex : trexPorts) {
-        trex.port->init();
-        portList_.append(trex.port);
-        backendList_.append(trex.backend);
-    }
+    // After the pcap ports, which keep their numbers, those of the external
+    // engines
+    const auto addEnginePorts = [this](const char *engine, auto create,
+                                       const char *script) {
+        QString problem;
+        const QList<ScriptPort> ports = create(*appSettings,
+            QCoreApplication::applicationDirPath() + script,
+            int(portList_.size()), &problem);
+        // not qWarning(): a Release drone without -d discards it
+        if (!problem.isEmpty()) {
+            fprintf(stderr, "No %s ports: %s\n", engine, qPrintable(problem));
+            fflush(stderr);
+        }
+        for (const ScriptPort &made : ports) {
+            made.port->init();
+            portList_.append(made.port);
+            backendList_.append(made.backend);
+        }
+    };
+    addEnginePorts("TRex", createTrexPorts, "/engines/trex/ost_trex_run.py");
+    addEnginePorts("MoonGen", createMoonGenPorts,
+                   "/engines/moongen/ost_moongen.lua.in");
 
 #if defined(Q_OS_WIN32)
     WinPcapPort::freeHostNetworkInfo();

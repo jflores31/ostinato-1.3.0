@@ -814,6 +814,8 @@ std::optional<AstfStats> parseAstfStats(const QByteArray &json, QString *error);
 
 ### Tarea OST-407c: adaptador MoonGen (ENG-005)
 
+> El diseño final está en el brief `docs/ai/implementation-briefs/OST-407c-moongen.md`: un solo worker en modo secuencial, sin duración ni puerto de recepción, y los nombres de los tests son los del brief. Los procesos hijos (`cancelStopsMasterAndWorkers`) van en OST-408: los workers de MoonGen son hilos.
+
 **Archivos:** crear `server/engines/moongen.{h,cpp}`, `server/engines/moongen/ost_moongen.lua.in` (plantilla), `tests/tst_moongen.cpp` y referencias en `tests/data/moongen/`. Modificar `server/settings.h` (`Engines/MoonGen/Path`, `Engines/MoonGen/Ports`), `server/portmanager.cpp` (un `EnginePort` de OST-407a por puerto de `Engines/MoonGen/Ports`, solo si `Engines/MoonGen/Path` está puesto) y `ENGINE_ADAPTERS.md`.
 
 **Interfaces:**
@@ -832,16 +834,16 @@ class MoonGenBackend : public TrafficBackend { /* prepare writes the script, sta
 - El master lanza un worker por stream y para todo al acabar la duración, o al cancelar.
 - La validación del script comprueba la plantilla y sus parámetros. `luajit -bl` en el laboratorio, no aquí.
 
-- [ ] **Paso 1: tests que fallan:**
+- [x] **Paso 1: tests que fallan:**
   - `scriptMatchesReference`;
   - `scriptHasOnlyTemplateAndNumbers`: ninguna línea fuera de la plantilla;
   - `rejectsOutOfRange_data`;
   - `parseStats_data`;
   - `cancelStopsMasterAndWorkers` (motor falso con hijos).
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3:** implementar.
-- [ ] **Paso 4:** ctest en las cinco configuraciones.
-- [ ] **Paso 5:** commit `feat: MoonGen adapter with a generated Lua script and a fake engine`.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar.
+- [x] **Paso 4:** ctest en las cinco configuraciones.
+- [x] **Paso 5:** commit `feat: MoonGen adapter with a generated Lua script and a fake engine`.
 
 ---
 

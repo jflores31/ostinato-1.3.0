@@ -77,6 +77,8 @@ if(WIN32)
     install(TARGETS ostinato drone ostinato-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(FILES server/engines/trex/ost_trex_run.py
             DESTINATION "${CMAKE_INSTALL_BINDIR}/engines/trex")
+    install(FILES server/engines/moongen/ost_moongen.lua.in
+            DESTINATION "${CMAKE_INSTALL_BINDIR}/engines/moongen")
     install(FILES COPYING rust/THIRD-PARTY-NOTICES.txt DESTINATION .)
     install(FILES ${OST_QUICKJS_LICENSE_FILE} DESTINATION .
             RENAME LICENSE-QuickJS-NG.txt)

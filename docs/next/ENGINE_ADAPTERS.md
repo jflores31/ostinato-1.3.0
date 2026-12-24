@@ -1,12 +1,12 @@
 # External traffic engines of drone
 
-Status: Phase 3 (OST-407a, stateless; OST-407b, stateful), base commit `510d0ab`, 2026-12-23. Contract: [ADR-0005-traffic-backend.md](ADR-0005-traffic-backend.md).
+Status: Phase 3 (OST-407a, TRex stateless; OST-407b, TRex stateful; OST-407c, MoonGen), base commit `510d0ab`, 2026-12-23. Contract: [ADR-0005-traffic-backend.md](ADR-0005-traffic-backend.md).
 
-drone can offer the ports of a TRex server as ports of its own: a client applies streams, starts, stops and reads counters as on any other port. Without the settings below, drone has no such port and nothing changes.
+drone can offer the ports of a TRex server, or the network cards that MoonGen drives, as ports of its own: a client applies streams, starts, stops and reads counters as on any other port. Without the settings below, drone has no such port and nothing changes.
 
-**No real TRex has run this.** The adapter follows TRex's public documentation and source, read on 2026-12-23, and is tested with a fake TRex client (`tests/data/trex/fake`). The section "To check in the laboratory" is what that cannot tell.
+**No real TRex or MoonGen has run this.** The adapters follow the public documentation and source of both, read on 2026-12-23, and are tested with a fake TRex client (`tests/data/trex/fake`) and a fake libmoon (`tests/data/moongen/fake`). The sections "To check in the laboratory" are what that cannot tell.
 
-Evidence tags: **[observed]** checked in this repository; **[documented]** from TRex's documentation or source; **[not verified]**.
+Evidence tags: **[observed]** checked in this repository; **[documented]** from the documentation or source of the engine; **[not verified]**.
 
 ## TRex, stateless (STL)
 
@@ -149,6 +149,70 @@ Connections that fail are not a failure of the engine: the run is `Completed`, a
 - The largest request and response that the server takes.
 - Whether the statistics are ready in the first second.
 
+## MoonGen
+
+[MoonGen](https://github.com/emmericp/MoonGen) sends with DPDK from a Lua script (`server/engines/moongen.*`). It runs on Linux only, on the computer of drone.
+
+### Settings
+
+```ini
+[Engines]
+MoonGen\Path=/opt/MoonGen/build/MoonGen
+MoonGen\Ports=0,1
+```
+
+| Key | Value |
+|---|---|
+| `Engines/MoonGen/Path` | absolute path of the `MoonGen` program |
+| `Engines/MoonGen/Ports` | port numbers of DPDK, different numbers from 0 to 255 |
+
+- They become the ports `moongen:0`, `moongen:1`…, after those of TRex. A wrong value gives no MoonGen port, and drone says why on stderr (`No MoonGen ports: …`).
+- MoonGen, DPDK, the hugepages and the driver of the cards are yours to install and set up. The cards and cores that DPDK takes are in the `dpdk-conf.lua` next to MoonGen or in `/etc/libmoon`.
+- With most drivers, a card that DPDK drives is not an interface of the system any more, so drone does not show it among the pcap ports.
+- drone reads its script from `engines/moongen/` next to its own program. The build puts it there; `cmake --install` makes the Windows distribution only, so on Linux run drone from the build folder or copy `engines/` with it.
+
+### Who can write these files
+
+As with TRex, **`Path` chooses a program that drone runs**, here almost always as root, because DPDK needs it. Whoever can write `drone.ini`, the MoonGen folder, `/etc/libmoon` or the installed template (`engines/moongen/ost_moongen.lua.in`) runs code with those permissions. Let only the administrator of drone write there.
+
+### How it runs
+
+1. `prepare()` writes a Lua script from the installed template. Into it go only numbers, `true` or `false`, and frames in hexadecimal: no text of the user, such as the name of a stream, is ever in it.
+2. `start()` runs `MoonGen <script>` without a shell, in a temporary folder of its own.
+3. The script waits up to 5 s for the link and sends from one worker, or from one per stream in interleaved mode. Each worker takes a CPU core, and the script itself another one.
+4. Stop closes the standard input of the script, which stops the workers and gives the last counters. **If drone dies, that input closes too.**
+
+The limits of time are those of TRex STL. The start of DPDK and the link count in the 10 s of Start.
+
+**Only one MoonGen port transmits at a time**, because a DPDK process takes all the cards of the computer. A second Start is an error (`MoonGen: another port is transmitting, and only one can`).
+
+### What it sends
+
+Packets and bursts at a rate, one stream after another, "goto first", and interleaved streams. Rate 0 is top speed. The rate is kept by software, not by the card, so it works on any card and is less exact: after a delay, the packets that are due leave together.
+
+### What it refuses
+
+Each with an error that says so:
+
+- frames under 64 or over 1518 bytes (FCS included), more than 1000 streams, and more than 64 in interleaved mode;
+- **any stream whose frames are not all the same**: modifiers, incrementing addresses, variable length, IMIX, length lists, random payload and user scripts that vary;
+- a random seed and sequence numbers;
+- bursts in interleaved mode.
+
+### Counters
+
+Sent packets and bytes (without the FCS) and send errors, from the counters of the card. **It does not count what it receives**: the port says that it cannot receive, and those counters stay at 0.
+
+### To check in the laboratory
+
+- That LuaJIT compiles the script (`luajit -bl`), and that reading the standard input through FFI works inside MoonGen.
+- Whether the start of DPDK and the link fit in the 10 s of Start.
+- That `task:wait()` gives back the two values that a worker returns: the script tells with them why a worker failed.
+- The memory of the workers: each one has its own pool, about 4 MB of hugepages, so some 256 MB with 64 streams.
+- How exact the rate is, and how many packets leave together after a delay.
+- What each driver counts as sent bytes, and whether the card pads short frames.
+- What MoonGen says without root, without hugepages or with another DPDK process running.
+
 ## A new engine
 
-It needs a `TrafficBackend` with its manifest, an `EnginePort` and a function like `createTrexPorts()` (`server/engines/trexstl.*`). `MyService`, the RPC and the clients do not change.
+One that runs a script or a program derives from `ScriptBackend` (`server/engines/scriptbackend.*`): it gives its manifest, turns the streams into a job, and says which program to run. Any other needs a `TrafficBackend`. Both need an `EnginePort` and a function like `createTrexPorts()` (`server/engines/trexstl.*`). `MyService`, the RPC and the clients do not change.

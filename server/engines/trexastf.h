@@ -21,7 +21,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // Stateful TCP traffic with TRex ASTF: a client and a server profile. Nothing
 // of drone calls it yet
 
-#include "trexscript.h"
+#include "enginescript.h"
+#include "trexsettings.h"
 
 #include <QJsonObject>
 
@@ -66,7 +67,7 @@ private:
     Q_DISABLE_COPY_MOVE(TrexAstfRun)
 
     const TrexSettings settings_;
-    std::unique_ptr<TrexScript> script_;
+    std::unique_ptr<EngineScript> script_;
     JobState refused_ = JobState::Draft;    // while there is no script_
     bool stopped_ = false;                  // by us, not by itself
 };

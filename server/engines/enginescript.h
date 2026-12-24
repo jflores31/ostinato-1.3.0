@@ -15,11 +15,11 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
-#ifndef _SERVER_TREX_SCRIPT_H
-#define _SERVER_TREX_SCRIPT_H
+#ifndef _SERVER_ENGINE_SCRIPT_H
+#define _SERVER_ENGINE_SCRIPT_H
 
-// What the TRex adapters share: the settings, the lines of ost_trex_run.py and
-// the life of one run of that script
+// What the external engines share: the lines of their script and the life of
+// one run of it
 
 #include "externaljob.h"
 #include "trafficbackend.h"
@@ -33,14 +33,22 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <optional>
 
-struct TrexSettings
+// What an engine gives of its script
+struct EngineScriptSpec
 {
-    QString python, script, clientPath, server = QStringLiteral("127.0.0.1");
+    QString engine;             // "TRex": how the texts begin
+    QString program;
+    QString programKey;         // of drone.ini, when the program does not run
+    QStringList arguments;      // the job file goes last, behind jobPrefix
+    QString jobPrefix;          // "--job="
+    QString jobName;            // "job.json"
+    QByteArray linePrefix;      // the other lines are not for drone
+    QString afterBreak;         // of a run that broke; may be empty
     int silenceTimeoutMs = 10000, stopGraceMs = 5000;
 };
 
-// One line of ost_trex_run.py
-struct TrexEvent
+// One line of the script
+struct EngineEvent
 {
     enum Kind { Running, Stats, End, Error };
     Kind kind = Running;
@@ -50,22 +58,24 @@ struct TrexEvent
 };
 
 // nullopt for a line that cannot be trusted
-std::optional<TrexEvent> parseTrexEvent(const QByteArray &line,
-                                        const QStringList &counterNames);
+std::optional<EngineEvent> parseEngineEvent(const QByteArray &line,
+                                            const QStringList &counterNames);
 
 // One transmission: one object each. The const methods can be called from
 // several threads at once
-class TrexScript
+class EngineScript
 {
 public:
-    TrexScript(const TrexSettings &settings, const QStringList &counterNames);
+    EngineScript(const EngineScriptSpec &spec,
+                 const QStringList &counterNames);
 
     // Once. Empty, or why it was not started
-    QString start(const QByteArray &job, const QStringList &arguments);
+    QString start(const QByteArray &job);
     void requestStop();
     void waitForEnd();
     bool stopRequested() const { return stopRequested_; }
     bool isStarting() const;
+    bool isAlive() const { return job_.isRunning(); }   // the process
     JobState state() const;     // Preparing, Running, Completed or Failed
     QString failure() const;
     QString message() const;    // of the End line
@@ -78,7 +88,7 @@ public:
 private:
     void onLine(const QByteArray &line);    // in the thread of the job
 
-    const TrexSettings settings_;
+    const EngineScriptSpec spec_;
     const QStringList names_;
     QTemporaryDir dir_;         // the job file
     bool running_ = false, ended_ = false, stopRequested_ = false;

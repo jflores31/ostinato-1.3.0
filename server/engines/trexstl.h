@@ -18,19 +18,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _SERVER_TREX_STL_H
 #define _SERVER_TREX_STL_H
 
-#include "engineport.h"
-#include "trafficbackend.h"
-#include "trexscript.h"
+#include "scriptbackend.h"
+#include "trexsettings.h"
 
 #include <QByteArray>
 #include <QJsonObject>
 #include <QList>
 #include <QString>
-
-#include <memory>
-
-class QSettings;
-class StreamBase;
 
 EngineCapabilities trexStlCapabilities();
 
@@ -40,53 +34,30 @@ QJsonObject trexStlJob(const QList<const StreamBase*> &streams,
                        OstProto::TransmitMode mode, QString *problem,
                        QString *code = nullptr);
 
-// Port 'trexPort' of a TRex server. It does not own the EnginePort, which must
-// outlive it. Used under the lock of the port; the const methods can be called
-// from several threads at once
-class TrexStlBackend final : public TrafficBackend, public EngineRun
+// Port 'trexPort' of a TRex server
+class TrexStlBackend final : public ScriptBackend
 {
 public:
     TrexStlBackend(EnginePort *port, const TrexSettings &settings,
                    int trexPort);
-    ~TrexStlBackend() override;     // cleanup()
 
     EngineCapabilities capabilities() const override;
-    QList<ValidationIssue> validate() const override;
-    BackendResult prepare() override;
-    BackendResult start() override;
-    BackendResult stop() override;
-    BackendStats snapshot() const override;
-    JobState state() const override;
-    void cleanup() override;
-    bool isStarting() const override;
-    void requestStop() override;
-    QString failure() const override;
 
-    bool isTransmitting() const override;
-    EngineCounters counters() const override;
-    double lastDuration() const override;
-    EngineCounters rates() const override;
+protected:
+    QByteArray makeJob(const QList<const StreamBase*> &streams,
+                       OstProto::TransmitMode mode, QString *problem,
+                       QString *code) const override;
+    EngineScriptSpec scriptSpec() const override;
 
 private:
-    QList<const StreamBase*> streams() const;
-    void retire();  // keeps what the last transmission counted
-
-    EnginePort *port_;
     const TrexSettings settings_;
     const int trexPort_;
-    JobLifecycle job_;          // up to the launch of the script
-    QByteArray json_;           // made by prepare()
-    EngineCounters total_;      // of the transmissions before run_
-    double lastSeconds_ = 0;    // of the transmission before run_
-    std::unique_ptr<TrexScript> run_;   // one transmission
 };
-
-struct TrexPort { EnginePort *port; TrexStlBackend *backend; };
 
 // The ports of Engines/TRex/* in drone.ini, numbered from firstId; none, with
 // why in *problem, if a value is wrong. The caller deletes them, backends first
-QList<TrexPort> createTrexPorts(const QSettings &settings,
-                                const QString &scriptPath, int firstId,
-                                QString *problem);
+QList<ScriptPort> createTrexPorts(const QSettings &settings,
+                                  const QString &scriptPath, int firstId,
+                                  QString *problem);
 
 #endif
