@@ -24,6 +24,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QIcon>
 #include <QPainter>
 #include <QPixmapCache>
+#include <QTextDocument>
 
 #if 0
 #define DBG0(x)    qDebug(x)
@@ -176,9 +177,29 @@ QVariant PortModel::data(const QModelIndex &index, int role) const
                     port->isTransmitting(),
                     port->isCapturing());
         }
-        else if ((role == Qt::ForegroundRole) || (role == Qt::ToolTipRole))
+        else if (role == Qt::ForegroundRole)
         {
             return dirtyPortData(port->isDirty(), role, dirtyColor_);
+        }
+        else if ((role == Qt::ToolTipRole)
+                || (role == Qt::AccessibleDescriptionRole))
+        {
+            QStringList lines;
+            if (port->isDirty())
+                lines << dirtyPortData(true, Qt::ToolTipRole, dirtyColor_)
+                             .toString();
+            const QString owner = port->leaseOwner();
+            if (!owner.isEmpty())
+                lines << tr("Leased by %1").arg(owner);
+            if (lines.isEmpty())
+                return QVariant();
+
+            const QString text = lines.join('\n');
+            // The owner comes from the network, and Qt reads as rich text a
+            // tooltip that looks like it
+            if ((role == Qt::ToolTipRole) && !owner.isEmpty())
+                return Qt::convertFromPlainText(text);
+            return text;
         }
         else
         {

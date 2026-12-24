@@ -26,6 +26,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QByteArray>
 #include <QString>
+#include <QTimer>
 
 #include <memory>
 
@@ -76,18 +77,53 @@ public:
         return false;
     }
 
-    // Why the last connectTo() or call() failed, as error.code of the CLI
+    // One lease of ports (kRpcFeatureLeases), renewed by itself whenever an
+    // event loop runs, so also while another drone is waited for
+    bool acquireLease(const OstProto::PortIdList &ports, const QString &owner,
+                      QString *error);
+    bool holdsLease() const { return bool(lease_); }
+    bool leaseLost() const { return lease_ && lease_->lost; }
+    void setLeaseLost();    // an Ack said so
+    // Renews and waits: false if drone did not confirm it
+    bool renewLease(int timeoutMs, QString *error);
+    // Not given back: drone's expiry stops what may still be sending
+    void keepLease();
+    // False if it had ended before (lease_expired) or drone did not answer
+    bool releaseLease(QString *error);
+    // The error.code of a refusal by lease, empty for any other text of drone
+    static QString leaseCode(const std::string &code);
+
+    // Why the last connectTo(), call() or lease operation failed, as
+    // error.code of the CLI
     QString errorCode() const { return errorCode_; }
     // The certificate drone showed, when it was not the pinned one
     QByteArray presentedSha256() const { return presented_; }
 
 private:
+    // Shared with the done of a renewal, which may run while the channel is
+    // destroyed: it touches nothing else
+    struct Lease
+    {
+        std::string id;
+        bool lost{false};
+        bool renewing{false};   // no second one waits behind a long call
+        bool kept{false};
+    };
+    struct Renewal;
+
+    OstProto::LeaseRequest renewalRequest() const;
+    void renewInBackground();
+    bool refuseLease(const std::string &code, const QString &notes,
+                     QString *error);
+
     // The channel goes first when both are destroyed
     std::unique_ptr<OstProto::OstService::Stub> stub_;
     std::unique_ptr<PbRpcChannel> channel_;
     quint32 features_{0};
     QString errorCode_;
     QByteArray presented_;
+    std::shared_ptr<Lease> lease_;
+    QTimer renewTimer_;
 };
 
 #endif

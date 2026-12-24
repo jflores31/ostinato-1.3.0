@@ -16,11 +16,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
 // A client PortGroup against FakeDrone (ports with ids 1 and 2): the port of a
-// reply is found by its id, never used as a position (client/portgroup.cpp)
+// reply is found by its id, never used as a position (client/portgroup.cpp).
+// Port leases (ADR-0006): breaking one, and what the port models say of it
 #include "fakedrone.h"
 #include "fileformat.pb.h"
 #include "log.h"
 #include "portgroup.h"
+#include "portgrouplist.h"
 #include "protocolmanager.h"
 #include "settings.h"
 #include "sharedprotobufmessage.h"
@@ -30,6 +32,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTextDocument>
+#include <QTextDocumentFragment>
 #include <QtTest>
 
 extern ProtocolManager *OstProtocolManager;
@@ -52,6 +56,13 @@ private slots:
     void updatedConfigSignalsTheIndex();
     void sessionOnAnOldDroneDropsExactRates_data();
     void sessionOnAnOldDroneDropsExactRates();
+    void breakLeaseOnlyWithTheBit_data();
+    void breakLeaseOnlyWithTheBit();
+    void refusedBreakIsLogged();
+    void endedLeaseIsForgotten();
+    void leaseOwnerIsPlainText();
+    void applyOnLeasedPortStaysPending_data();
+    void applyOnLeasedPortStaysPending();
 
 private:
     static int unknownPortWarnings();
@@ -245,6 +256,201 @@ void TestPortGroup::sessionOnAnOldDroneDropsExactRates()
     QCOMPARE(drone.exactRates.contains(1), hasExactRates);
     QCOMPARE(drone.exactRates.value(1), hasExactRates);
     QCOMPARE(logged("Exact rates"), hasExactRates ? 0 : 1);
+}
+
+// One reading of the statistics, waited for
+static bool readStats(PortGroup &group)
+{
+    QSignalSpy stats(&group, &PortGroup::statsChanged);
+    group.getPortStats();
+    return QTest::qWaitFor([&stats]() { return stats.count() > 0; }, 5000);
+}
+
+void TestPortGroup::breakLeaseOnlyWithTheBit_data()
+{
+    QTest::addColumn<bool>("granted");
+    QTest::addColumn<QString>("confirmed"); // the owner the user was asked about
+    QTest::addColumn<bool>("broken");
+
+    QTest::newRow("with the bit") << true << "ana" << true;
+    QTest::newRow("without the bit") << false << "ana" << false;
+    QTest::newRow("leased by another meanwhile") << true << "bob" << false;
+}
+
+void TestPortGroup::breakLeaseOnlyWithTheBit()
+{
+    QFETCH(bool, granted);
+    QFETCH(QString, confirmed);
+    QFETCH(bool, broken);
+
+    FakeDrone drone;
+    drone.grantsLeases = granted;
+    drone.holders[2] = "ana";
+    QVERIFY(drone.start());
+    PortGroup group("127.0.0.1", tcpPort(drone));
+    group.connectToHost();
+    QTRY_VERIFY(configured(group));
+    QCOMPARE(group.hasLeases(), granted);
+    QVERIFY(readStats(group));
+    QCOMPARE(group.mPorts[1]->leaseOwner(), QString("ana"));
+
+    group.breakLease(2, confirmed);
+    QVERIFY(readStats(group)); // the calls before it have been answered
+
+    QCOMPARE(drone.takenAwayPorts,
+             broken ? QList<quint32>{2} : QList<quint32>{});
+    QCOMPARE(group.mPorts[1]->leaseOwner(), broken ? QString() : QString("ana"));
+}
+
+void TestPortGroup::refusedBreakIsLogged()
+{
+    FakeDrone drone;
+    drone.holders[2] = "ana";
+    drone.takeAwayRefusal = "Port 2: fake refusal";
+    QVERIFY(drone.start());
+    PortGroup group("127.0.0.1", tcpPort(drone));
+    group.connectToHost();
+    QTRY_VERIFY(configured(group));
+    QVERIFY(readStats(group));
+
+    group.breakLease(2, "ana");
+
+    QTRY_COMPARE(logged("Port 2: fake refusal"), 1);
+}
+
+void TestPortGroup::endedLeaseIsForgotten()
+{
+    FakeDrone drone;
+    drone.holders[1] = "ana";
+    QVERIFY(drone.start());
+    PortGroup group("127.0.0.1", tcpPort(drone));
+    group.connectToHost();
+    QTRY_VERIFY(configured(group));
+    QVERIFY(readStats(group));
+    QCOMPARE(group.mPorts[0]->leaseOwner(), QString("ana"));
+
+    // Nothing else of the state changes from here on
+    QSignalSpy changed(&group, &PortGroup::portGroupDataChanged);
+    drone.holders.remove(1);
+    QVERIFY(readStats(group));
+
+    QCOMPARE(group.mPorts[0]->leaseOwner(), QString());
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(changed.at(0).at(1).toInt(), 1); // the port
+
+    drone.holders[1] = "bob"; // a new owner is a change too
+    QVERIFY(readStats(group));
+    QCOMPARE(group.mPorts[0]->leaseOwner(), QString("bob"));
+    QCOMPARE(changed.count(), 2);
+}
+
+// The text a tooltip shows, whether Qt reads it as rich text or as plain text
+static QString shownText(const QVariant &tooltip)
+{
+    const QString text = tooltip.toString();
+    if (!Qt::mightBeRichText(text))
+        return text;
+    return QTextDocumentFragment::fromHtml(text).toPlainText()
+        .replace(QChar::Nbsp, ' ');
+}
+
+// The owner comes from the network: shown as it is, never read as rich text
+void TestPortGroup::leaseOwnerIsPlainText()
+{
+    const QString owner = "<b>x</b>  &amp; <img src=\"nothing.png\">";
+    const QString leased = "Leased by " + owner;
+
+    FakeDrone drone;
+    drone.firstPortId = 0; // the models take a port's id for its row
+    drone.holders[0] = owner;
+    QVERIFY(drone.start());
+    PortGroupList list;
+    auto *group = new PortGroup("127.0.0.1", tcpPort(drone));
+    list.addPortGroup(*group); // connects
+    QTRY_VERIFY(configured(*group));
+    QVERIFY(readStats(*group));
+    QCOMPARE(group->mPorts[0]->leaseOwner(), owner);
+
+    PortModel *ports = list.getPortModel();
+    const QModelIndex groupIndex = ports->index(0, 0);
+    const QModelIndex leasedPort = ports->index(0, 0, groupIndex);
+    const QModelIndex freePort = ports->index(1, 0, groupIndex);
+    QCOMPARE(shownText(leasedPort.data(Qt::ToolTipRole)), leased);
+    QCOMPARE(leasedPort.data(Qt::AccessibleDescriptionRole).toString(), leased);
+    QVERIFY(!freePort.data(Qt::ToolTipRole).isValid());
+    QVERIFY(!freePort.data(Qt::AccessibleDescriptionRole).isValid());
+
+    PortStatsModel *stats = list.getPortStatsModel();
+    const QModelIndex user = stats->index(e_INFO_USER, 0);
+    QCOMPARE(shownText(user.data(Qt::ToolTipRole)), leased);
+    QCOMPARE(user.data(Qt::AccessibleDescriptionRole).toString(), leased);
+    QVERIFY(!stats->index(e_INFO_USER, 1).data(Qt::ToolTipRole).isValid());
+
+    // The status row, the one the statistics window shows (the user row is
+    // hidden): its tooltip is rich text already
+    const QModelIndex status = stats->index(e_COMBO_STATE, 0);
+    const QString statusTip = status.data(Qt::ToolTipRole).toString();
+    QVERIFY2(shownText(statusTip).contains(leased), qPrintable(statusTip));
+    QCOMPARE(status.data(Qt::AccessibleDescriptionRole).toString(), leased);
+    QVERIFY(!stats->index(e_COMBO_STATE, 1).data(Qt::ToolTipRole).toString()
+                 .contains("Leased"));
+
+    // With changes not applied, both are said
+    const QString dirty =
+        "Configuration changed: click Apply to send it to drone";
+    group->mPorts[0]->setLocalConfigChanged(true);
+    group->mPorts[1]->setLocalConfigChanged(true);
+    QCOMPARE(shownText(leasedPort.data(Qt::ToolTipRole)),
+             dirty + '\n' + leased);
+    QCOMPARE(leasedPort.data(Qt::AccessibleDescriptionRole).toString(),
+             dirty + '\n' + leased);
+    QCOMPARE(freePort.data(Qt::ToolTipRole).toString(), dirty);
+}
+
+void TestPortGroup::applyOnLeasedPortStaysPending_data()
+{
+    QTest::addColumn<QStringList>("refused");
+
+    QTest::newRow("free port") << QStringList();
+    QTest::newRow("leased")
+        << QStringList({"addStream", "modifyStream", "build"});
+    QTest::newRow("lease that ends meanwhile") << QStringList("addStream");
+}
+
+// Shown as applied, Start would send the streams drone had before
+void TestPortGroup::applyOnLeasedPortStaysPending()
+{
+    QFETCH(QStringList, refused);
+
+    FakeDrone drone;
+    drone.leasedCalls = refused;
+    QVERIFY(drone.start());
+    PortGroup group("127.0.0.1", tcpPort(drone));
+    group.connectToHost();
+    QTRY_VERIFY(configured(group));
+    QVERIFY(readStats(group)); // the stream lists, asked before, have come
+    QMainWindow window; // disabled while applying
+    mainWindow = &window;
+    const auto noWindow = qScopeGuard([]() { mainWindow = nullptr; });
+
+    Port *port = group.mPorts[0];
+    QVERIFY(port->newStreamAt(0));
+    QVERIFY(port->isDirty());
+    QSignalSpy finished(&group, &PortGroup::applyFinished);
+    group.when_configApply(0);
+    QTRY_COMPARE(finished.count(), 1);
+    QCOMPARE(port->isDirty(), !refused.isEmpty());
+    QCOMPARE(logged("All port changes applied"), refused.isEmpty() ? 1 : 0);
+    QCOMPARE(logged("Changes not applied"), refused.isEmpty() ? 0 : 1);
+    QVERIFY(window.isEnabled());
+
+    // Once the port is free, Apply sends all of it again
+    drone.leasedCalls.clear();
+    drone.addedIds.clear();
+    group.when_configApply(0);
+    QTRY_COMPARE(finished.count(), 2);
+    QVERIFY(!port->isDirty());
+    QCOMPARE(drone.addedIds.size(), refused.isEmpty() ? 0 : 1);
 }
 
 int main(int argc, char *argv[])

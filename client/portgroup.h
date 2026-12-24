@@ -67,9 +67,11 @@ private:
     PbRpcController *statsController;
     bool            isGetStatsPending_;
     bool            capabilitiesGranted_ = false; // by drone, in checkVersion
+    bool            leasesGranted_ = false;       // by drone, in checkVersion
     bool            unknownStatsPortWarned_ = false; // in this connection
     QSet<quint32>   viewCapturePending_; // ids of the ports with a View Capture
     QElapsedTimer   applyTimer_;
+    bool            applyRefusedByLease_ = false; // some call of this Apply
 
     // TLS of the connection in course (see connectToHost())
     bool            tlsRequested_ = false;
@@ -196,6 +198,12 @@ public:
     void clearDeviceNeighbors(QList<uint> *portList = NULL);
     void processClearDeviceNeighborsAck(PbRpcController *controller);
 
+    // Drone has port leases (ADR-0006) and takes them away on request
+    bool hasLeases() const { return leasesGranted_; }
+    // Breaks the lease of that port, only if 'owner' still holds it
+    void breakLease(quint32 portId, const QString &owner);
+    void processBreakLeaseAck(PbRpcController *controller);
+
     void getPortStats();
     void processPortStatsList();
     void clearPortStats(QList<uint> *portList = NULL);
@@ -236,6 +244,7 @@ private slots:
     void when_portListChanged(quint32 portGroupId);
 
 private:
+    void noteLeaseRefusal(const OstProto::Ack &ack);
     // setTls() of the channel for the drone host:port, as the settings say
     void applyTlsSettings(const QString &host, quint16 port);
 

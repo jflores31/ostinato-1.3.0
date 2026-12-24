@@ -345,12 +345,32 @@ ost_add_test(tst_portgroup
         ${PROJECT_SOURCE_DIR}/client/port.cpp
         ${PROJECT_SOURCE_DIR}/client/portgroup.h
         ${PROJECT_SOURCE_DIR}/client/portgroup.cpp
+        # The port models, through the list of port groups they belong to
+        ${PROJECT_SOURCE_DIR}/client/portgrouplist.h
+        ${PROJECT_SOURCE_DIR}/client/portgrouplist.cpp
+        ${PROJECT_SOURCE_DIR}/client/portmodel.h
+        ${PROJECT_SOURCE_DIR}/client/portmodel.cpp
+        ${PROJECT_SOURCE_DIR}/client/portstatsmodel.h
+        ${PROJECT_SOURCE_DIR}/client/portstatsmodel.cpp
+        ${PROJECT_SOURCE_DIR}/client/streammodel.h
+        ${PROJECT_SOURCE_DIR}/client/streammodel.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupmodel.h
+        ${PROJECT_SOURCE_DIR}/client/devicegroupmodel.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicemodel.h
+        ${PROJECT_SOURCE_DIR}/client/devicemodel.cpp
+        ${PROJECT_SOURCE_DIR}/client/arpstatusmodel.h
+        ${PROJECT_SOURCE_DIR}/client/arpstatusmodel.cpp
+        ${PROJECT_SOURCE_DIR}/client/ndpstatusmodel.h
+        ${PROJECT_SOURCE_DIR}/client/ndpstatusmodel.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/client ${PROJECT_SOURCE_DIR}/rpc
-             ${PROJECT_SOURCE_DIR}/server
+             ${PROJECT_SOURCE_DIR}/server ${PROJECT_SOURCE_DIR}/extra/modeltest
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets Qt6::Network)
 target_compile_definitions(tst_portgroup PRIVATE
     OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
+if(TARGET modeltest) # Debug: PortGroupList checks its models
+    target_link_libraries(tst_portgroup PRIVATE modeltest)
+endif()
 
 # Port Configuration: the Exact rates box and the deviation of the schedule of the port's streams (client/portconfigdialog.*)
 ost_add_test(tst_portconfigdialog
@@ -504,6 +524,9 @@ target_compile_definitions(tst_cli PRIVATE
     OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls"
     OSTINATO_CLI="$<TARGET_FILE:ostinato-cli>")
 add_dependencies(tst_cli ostinato-cli)
+# Each run waits for the counters of the ports to settle: 3 min in all, more
+# than the limit of the presets
+set_tests_properties(tst_cli PROPERTIES TIMEOUT 600)
 
 # Not a test: a tshark that sleeps or fails, for tst_pdmlimport (FAKE_TSHARK_MODE)
 add_executable(faketshark faketshark.cpp)

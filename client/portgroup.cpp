@@ -257,9 +257,10 @@ void PortGroup::on_rpcChannel_connected()
     qDebug("requesting version check ...");
     verInfo->set_client_name("ostinato");
     verInfo->set_version(version);
-    // The v2 frame (call ids) and getCapabilities(): used if drone accepts
-    // them in its reply
-    verInfo->set_rpc_features(kRpcFeatureCallId | kRpcFeatureCapabilities);
+    // The v2 frame (call ids), getCapabilities() and port leases: used if
+    // drone accepts them in its reply
+    verInfo->set_rpc_features(kRpcFeatureCallId | kRpcFeatureCapabilities
+                              | kRpcFeatureLeases);
     // Asked at each connection: the token may have changed since the last one
     const QByteArray authToken =
         rpcTokenMemory().token(serverName(), serverPort(), appSettings);
@@ -342,6 +343,7 @@ void PortGroup::processVersionCompatibility(PbRpcController *controller)
     compat = kCompatible;
     capabilitiesGranted_ =
         verCompat->rpc_features() & kRpcFeatureCapabilities;
+    leasesGranted_ = verCompat->rpc_features() & kRpcFeatureLeases;
 
     {
         OstProto::Void *void_ = new OstProto::Void;
@@ -810,6 +812,7 @@ void PortGroup::when_configApply(int portIndex)
     mainWindow->setDisabled(true);
 
     applyTimer_.start();
+    applyRefusedByLease_ = false;
 
     //
     // Update/Sync DeviceGroups
@@ -952,6 +955,12 @@ void PortGroup::when_configApply(int portIndex)
                 portIndex, controller));
 }
 
+// Only a refusal by lease has an error_code
+void PortGroup::noteLeaseRefusal(const OstProto::Ack &ack)
+{
+    applyRefusedByLease_ |= !ack.error_code().empty();
+}
+
 void PortGroup::processAddDeviceGroupAck(PbRpcController *controller)
 {
     if (droppedWithConnection(controller))
@@ -970,6 +979,7 @@ void PortGroup::processAddDeviceGroupAck(PbRpcController *controller)
         goto _error_exit;
     }
 
+    noteLeaseRefusal(*ack);
     if (ack->status())
         logError(id(), dgidList->port_id().id(),
                  QString::fromStdString(ack->notes()));
@@ -996,6 +1006,7 @@ void PortGroup::processDeleteDeviceGroupAck(PbRpcController *controller)
         goto _error_exit;
     }
 
+    noteLeaseRefusal(*ack);
     if (ack->status())
         logError(id(), dgidList->port_id().id(),
                  QString::fromStdString(ack->notes()));
@@ -1023,6 +1034,7 @@ void PortGroup::processModifyDeviceGroupAck(int /*portIndex*/,
         goto _error_exit;
     }
 
+    noteLeaseRefusal(*ack);
     if (ack->status())
         logError(id(), dgList->port_id().id(),
                  QString::fromStdString(ack->notes()));
@@ -1050,6 +1062,7 @@ void PortGroup::processAddStreamAck(PbRpcController *controller)
         goto _error_exit;
     }
 
+    noteLeaseRefusal(*ack);
     if (ack->status())
         logError(id(), streamIdList->port_id().id(),
                  QString::fromStdString(ack->notes()));
@@ -1077,6 +1090,7 @@ void PortGroup::processDeleteStreamAck(PbRpcController *controller)
         goto _error_exit;
     }
 
+    noteLeaseRefusal(*ack);
     if (ack->status())
         logError(id(), streamIdList->port_id().id(),
                  QString::fromStdString(ack->notes()));
@@ -1103,6 +1117,7 @@ void PortGroup::processModifyStreamAck(int portIndex,
         goto _error_exit;
     }
 
+    noteLeaseRefusal(*ack);
     if (ack->status())
         logError(id(), mPorts[portIndex]->id(),
                  QString::fromStdString(ack->notes()));
@@ -1121,9 +1136,15 @@ void PortGroup::processApplyBuildAck(int portIndex, PbRpcController *controller)
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());
 
     qDebug("apply completed");
-    logInfo(id(), mPorts[portIndex]->id(),
-            QString("All port changes applied - in %1s")
-                .arg(applyTimer_.elapsed()/1e3));
+    noteLeaseRefusal(*ack);
+    if (applyRefusedByLease_)
+        logError(id(), mPorts[portIndex]->id(),
+                 QString("Changes not applied: the port is leased. Apply them "
+                         "again when it is free"));
+    else
+        logInfo(id(), mPorts[portIndex]->id(),
+                QString("All port changes applied - in %1s")
+                    .arg(applyTimer_.elapsed()/1e3));
     applyTimer_.invalidate();
 
     if (controller->Failed())
@@ -1139,7 +1160,10 @@ void PortGroup::processApplyBuildAck(int portIndex, PbRpcController *controller)
                  QString::fromStdString(ack->notes()));
 
 _error_exit:
-    mPorts[portIndex]->when_syncComplete();
+    // Still pending if the lease of another client refused any of them: shown
+    // as applied, a later Start would send the streams drone had before
+    if (!applyRefusedByLease_)
+        mPorts[portIndex]->when_syncComplete();
     emit applyFinished();
 
     mainWindow->setEnabled(true);
@@ -2395,6 +2419,49 @@ void PortGroup::processPortStatsList()
 
 _error_exit:
     isGetStatsPending_ = false;
+}
+
+void PortGroup::breakLease(quint32 portId, const QString &owner)
+{
+    const int index = portIndexById(portId);
+    if (!leasesGranted_ || index < 0)
+        return;
+
+    // The user confirmed it for the lease of 'owner', not for one that took
+    // its place while being asked
+    if (mPorts[index]->leaseOwner() != owner) {
+        logWarn(id(), portId, QString("The lease changed meanwhile: not "
+                                      "broken"));
+        return;
+    }
+
+    logInfo(id(), portId, QString("Breaking the lease of %1").arg(owner));
+    auto *request = new OstProto::LeaseRequest;
+    request->add_port_id()->set_id(portId);
+    request->set_take_away(true);
+    auto *ack = new OstProto::Ack;
+    auto *controller = new PbRpcController(request, ack);
+    serviceStub->releaseLease(controller, request, ack,
+        NewCallback(this, &PortGroup::processBreakLeaseAck, controller));
+}
+
+// The next reading of the statistics (one a second) shows the port free
+void PortGroup::processBreakLeaseAck(PbRpcController *controller)
+{
+    if (droppedWithConnection(controller))
+        return;
+
+    const auto *request =
+        static_cast<OstProto::LeaseRequest*>(controller->request());
+    const auto *ack = static_cast<OstProto::Ack*>(controller->response());
+    const quint32 portId = request->port_id(0).id();
+
+    if (controller->Failed())
+        logError(id(), portId, controller->ErrorString());
+    else if (ack->status())
+        logError(id(), portId, QString::fromStdString(ack->notes()));
+
+    delete controller;
 }
 
 void PortGroup::clearPortStats(QList<uint> *portList)

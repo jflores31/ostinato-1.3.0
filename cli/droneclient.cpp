@@ -22,7 +22,150 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "version.h"
 
 #include <QEventLoop>
-#include <QTimer>
+
+namespace {
+
+const quint32 kLeaseTtlMs = 30000;     // asked: drone says what it grants
+const quint32 kMinRenewMs = 100;       // whatever drone says
+const QString kLeaseExpired = QStringLiteral("lease_expired");
+const QString kLeaseExpiredText =
+    QStringLiteral("the lease expired or was taken away");
+
+} // namespace
+
+// One renewal in the background: its done owns what it touches
+struct DroneClient::Renewal
+{
+    Renewal(std::shared_ptr<Lease> renewed,
+            const OstProto::LeaseRequest &request)
+        : lease(std::move(renewed)), reply(new OstProto::LeaseReply),
+          controller(new OstProto::LeaseRequest(request), reply)
+    {
+    }
+
+    void finish()
+    {
+        if (!controller.Failed() && leaseCode(reply->error_code())
+                == kLeaseExpired)
+            lease->lost = true;
+        lease->renewing = false;
+        delete this;
+    }
+
+    std::shared_ptr<Lease> lease;
+    OstProto::LeaseReply *reply;    // the controller deletes it
+    PbRpcController controller;
+};
+
+QString DroneClient::leaseCode(const std::string &code)
+{
+    for (const char *known : {"port_leased", "port_busy", "lease_expired",
+                              "invalid_request"})
+        if (code == known)
+            return QString::fromLatin1(known);
+    return QString();
+}
+
+bool DroneClient::refuseLease(const std::string &code, const QString &notes,
+                              QString *error)
+{
+    errorCode_ = leaseCode(code);
+    if (errorCode_.isEmpty())
+        errorCode_ = QStringLiteral("drone_refused");
+    *error = notes;
+    return false;
+}
+
+bool DroneClient::acquireLease(const OstProto::PortIdList &ports,
+                               const QString &owner, QString *error)
+{
+    OstProto::LeaseRequest request;
+    *request.mutable_port_id() = ports.port_id();
+    request.set_owner(owner.toStdString());
+    request.set_ttl_ms(kLeaseTtlMs);
+    OstProto::LeaseReply reply;
+    if (!call(&OstProto::OstService::Stub::acquireLease, request, &reply,
+              error))
+        return false;
+    if (reply.has_error_code() || reply.lease_id().empty())
+        return refuseLease(reply.error_code(),
+                           QString::fromStdString(reply.notes()), error);
+    lease_ = std::make_shared<Lease>();
+    lease_->id = reply.lease_id();
+    QObject::connect(&renewTimer_, &QTimer::timeout, &renewTimer_,
+                     [this]() { renewInBackground(); });
+    renewTimer_.start(int(qMax(reply.ttl_ms() / 3, kMinRenewMs)));
+    return true;
+}
+
+OstProto::LeaseRequest DroneClient::renewalRequest() const
+{
+    OstProto::LeaseRequest request;
+    request.set_lease_id(lease_->id);
+    request.set_ttl_ms(kLeaseTtlMs);
+    return request;
+}
+
+void DroneClient::renewInBackground()
+{
+    if (!lease_ || lease_->lost || lease_->renewing)
+        return;
+    lease_->renewing = true;
+    auto *renewal = new Renewal(lease_, renewalRequest());
+    stub_->acquireLease(
+        &renewal->controller,
+        static_cast<const OstProto::LeaseRequest*>(
+            renewal->controller.request()),
+        renewal->reply,
+        google::protobuf::NewCallback(renewal, &Renewal::finish));
+}
+
+void DroneClient::setLeaseLost()
+{
+    if (lease_)
+        lease_->lost = true;
+}
+
+bool DroneClient::renewLease(int timeoutMs, QString *error)
+{
+    if (leaseLost())
+        return refuseLease("lease_expired", kLeaseExpiredText, error);
+    OstProto::LeaseReply reply;
+    if (!call(&OstProto::OstService::Stub::acquireLease, renewalRequest(),
+              &reply, error, timeoutMs))
+        return false;
+    if (!reply.has_error_code())
+        return true;
+    if (leaseCode(reply.error_code()) == kLeaseExpired)
+        lease_->lost = true;
+    return refuseLease(reply.error_code(),
+                       QString::fromStdString(reply.notes()), error);
+}
+
+void DroneClient::keepLease()
+{
+    if (lease_)
+        lease_->kept = true;
+}
+
+bool DroneClient::releaseLease(QString *error)
+{
+    renewTimer_.stop();
+    const std::shared_ptr<Lease> lease = std::move(lease_);
+    if (!lease || lease->kept)
+        return true;
+    if (lease->lost)
+        return refuseLease("lease_expired", kLeaseExpiredText, error);
+    OstProto::LeaseRequest request;
+    request.set_lease_id(lease->id);
+    OstProto::Ack ack;
+    if (!call(&OstProto::OstService::Stub::releaseLease, request, &ack, error))
+        return false;
+    if (ack.status() == OstProto::Ack::kRpcSuccess)
+        return true;
+    return refuseLease(ack.error_code(),
+                       QString::fromStdString(ack.notes()), error);
+}
 
 bool DroneClient::connectTo(const DroneAddress &address, const DroneAuth &auth,
                             int timeoutMs, QString *error)
@@ -77,7 +220,8 @@ bool DroneClient::connectTo(const DroneAddress &address, const DroneAuth &auth,
     info.set_client_name("ostinato-cli");
     info.set_version(version);
     // v1 and no getCapabilities() if drone does not take them
-    info.set_rpc_features(kRpcFeatureCallId | kRpcFeatureCapabilities);
+    info.set_rpc_features(kRpcFeatureCallId | kRpcFeatureCapabilities
+                          | kRpcFeatureLeases);
     if (!auth.token.isEmpty())
         info.set_auth_token(auth.token.toStdString());
     OstProto::VersionCompatibility compat;

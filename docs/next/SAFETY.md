@@ -27,6 +27,13 @@ Lease of "ana" on port 1, 2 expired: stopped port 1
 Lease of "ana" on port 1, 2 taken away by 127.0.0.1:50122
 ```
 
+### In ostinato-cli and in the GUI
+
+- **`ostinato-cli run`** leases the ports that send while the run lasts, and gives the lease back at the end. If it stops being there (Ctrl+C, a closed terminal), drone stops the ports in about 30 s. If a port is still sending when the run gives up on it, the CLI does not give the lease back, so that drone stops it at the end of the term.
+- **The GUI leases nothing.** It shows who holds a port in the tooltip of the port list and of the port statistics.
+- **Apply on a port that another client holds** changes nothing there: the changes stay pending, the log says so, and Apply works once the port is free.
+- **File → Break Lease...**, also in the menu of the port list, takes the lease away after asking. It is enabled only for a port that is leased.
+
 What a lease does **not** do:
 
 - It puts clients that cooperate in order. It does not protect from a hostile client that drone accepts: that one can break any lease. Use the token and TLS to choose who gets in ([SECURITY_MODEL.md](SECURITY_MODEL.md)).

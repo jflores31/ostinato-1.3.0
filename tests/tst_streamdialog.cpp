@@ -76,6 +76,7 @@ private slots:
     void deleteStreamsBox();
     void deleteDeviceGroupsBox();
     void deletePortGroupBox();
+    void breakLeaseBox();
     void deleteShortcut();
 
     void lineBitRateRoundTrip_data();
@@ -332,6 +333,35 @@ void TestStreamDialog::deletePortGroupBox()
     QCOMPARE(box.defaultButton(), b.cancel);
     QCOMPARE(box.escapeButton(), b.cancel);
     QCOMPARE(box.buttons().size(), 2);
+}
+
+// Break Lease: the owner and the port come from the network
+void TestStreamDialog::breakLeaseBox()
+{
+    const QString port = "0-1 (<i>eth1</i>)";
+    const QString owner = "%2 <b>x</b>";
+    QMessageBox box;
+    const DeleteBoxButtons b = setupBreakLeaseBox(box, port, owner);
+    QCOMPARE(box.windowTitle(), QString("Break Lease"));
+    QCOMPARE(box.textFormat(), Qt::PlainText);
+    QCOMPARE(box.text(), QString("Break the lease that \"%2 <b>x</b>\" holds "
+                                 "on port 0-1 (<i>eth1</i>)?"));
+    QVERIFY(box.informativeText().contains("whole lease"));
+    QVERIFY(box.informativeText().contains("drone stops"));
+    QCOMPARE(box.icon(), QMessageBox::Warning);
+    QCOMPARE(b.del->text(), QString("Break Lease"));
+    QCOMPARE(b.cancel->text(), QString("Cancel"));
+    QCOMPARE(box.buttonRole(b.del), QMessageBox::AcceptRole);
+    QCOMPARE(box.buttonRole(b.cancel), QMessageBox::RejectRole);
+    QCOMPARE(box.defaultButton(), b.cancel);
+    QCOMPARE(box.escapeButton(), b.cancel);
+    QCOMPARE(box.buttons().size(), 2);
+
+    box.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&box));
+    QCOMPARE(box.focusWidget(), b.cancel);
+    QTest::keyClick(&box, Qt::Key_Escape);
+    QCOMPARE(box.clickedButton(), b.cancel);
 }
 
 void TestStreamDialog::deleteShortcut()

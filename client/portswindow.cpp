@@ -97,6 +97,7 @@ PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
 
     tvPortList->addAction(actionExclusive_Control);
     tvPortList->addAction(actionPort_Configuration);
+    tvPortList->addAction(actionBreak_Lease);
 
     // PortList, StreamList, DeviceWidget actions combined
     // make this window's actions
@@ -529,6 +530,9 @@ void PortsWindow::updatePortViewActions(const QModelIndex& currentIndex)
     if (proxyPortModel)
         current = proxyPortModel->mapToSource(current);
 
+    // Only on a leased port (below)
+    actionBreak_Lease->setDisabled(true);
+
     if (!current.isValid())
     {
         qDebug("current is now invalid");
@@ -570,6 +574,9 @@ void PortsWindow::updatePortViewActions(const QModelIndex& currentIndex)
         else
             actionExclusive_Control->setChecked(false);
         actionPort_Configuration->setEnabled(true);
+        actionBreak_Lease->setEnabled(
+            plm->portGroup(current.parent()).hasLeases()
+            && !plm->port(current).leaseOwner().isEmpty());
     }
 
 _EXIT:
@@ -922,6 +929,35 @@ void PortsWindow::on_actionExclusive_Control_triggered(bool checked)
         config.set_is_exclusive_control(checked);
         plm->portGroup(current.parent()).modifyPort(current.row(), config);
     }
+}
+
+void PortsWindow::on_actionBreak_Lease_triggered()
+{
+    const QModelIndex current = currentSourceIndex();
+    if (!current.isValid() || !plm->isPort(current))
+        return;
+
+    const Port &port = plm->port(current);
+    const quint32 portGroupId = port.portGroupId();
+    const quint32 portId = port.id();
+    const QString owner = port.leaseOwner();
+    if (owner.isEmpty())
+        return;
+
+    QMessageBox box(this);
+    const DeleteBoxButtons b = setupBreakLeaseBox(box,
+            QString("%1-%2 (%3)").arg(QString::number(portGroupId),
+                    QString::number(portId), port.userAlias()),
+            owner);
+    box.exec();
+    if (box.clickedButton() != b.del)
+        return;
+
+    // The port group may have been deleted while the dialog was open ('port'
+    // too); breakLease() looks at the port and at its owner again
+    const int index = plm->indexOfPortGroup(portGroupId);
+    if (index >= 0)
+        plm->portGroupByIndex(index).breakLease(portId, owner);
 }
 
 void PortsWindow::when_actionPort_Configuration_triggered(

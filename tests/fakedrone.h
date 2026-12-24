@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "rpcserver.h"
 #include "rpcservertest.h"
 
+#include <QDeadlineTimer>
 #include <QJsonDocument>
 #include <QList>
 #include <QMap>
@@ -32,6 +33,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QMutexLocker>
 #include <QStringList>
 #include <QTest>
+#include <QThread>
 
 #include <optional>
 
@@ -98,7 +100,81 @@ public:
         if (!grantsCapabilities)
             offered.set_rpc_features(offered.rpc_features()
                                      & ~kRpcFeatureCapabilities);
+        if (!grantsLeases)
+            offered.set_rpc_features(offered.rpc_features()
+                                     & ~kRpcFeatureLeases);
         VersionCheckService::checkVersion(controller, &offered, response, done);
+    }
+
+    // Grants for 'leaseTtlMs'; only a renewal starts the term again
+    void acquireLease(::google::protobuf::RpcController *controller,
+                      const ::OstProto::LeaseRequest *request,
+                      ::OstProto::LeaseReply *response,
+                      ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        QString refusal;
+        askedTtlMs = request->ttl_ms();
+        if (request->has_lease_id()) {
+            leaseCalls << QStringLiteral("renew");
+            if (refuseRenew)
+                static_cast<PbRpcController*>(controller)->SetFailed(
+                    QStringLiteral("fake refusal"));
+            if (request->lease_id() != kFakeLeaseId || leaseEnded())
+                refusal = QStringLiteral("lease_expired");
+        } else {
+            leaseCalls << QStringLiteral("acquire");
+            leaseOwner = QString::fromStdString(request->owner());
+            for (const auto &id : request->port_id()) {
+                leasedPorts << id.id();
+                const QString holder = holders.value(id.id(), lateHolder);
+                if (!holder.isEmpty()) {
+                    refusal = QStringLiteral("port_leased");
+                    response->set_notes(QStringLiteral("Port %1: leased by \"%2\"")
+                        .arg(QString::number(id.id()), holder).toStdString());
+                }
+            }
+        }
+        if (refusal.isEmpty()) {
+            response->set_lease_id(kFakeLeaseId);
+            response->set_ttl_ms(leaseTtlMs);
+            leased_ = true;
+            term_.setRemainingTime(leaseTtlMs);
+        } else {
+            response->set_error_code(refusal.toStdString());
+        }
+        done->Run();
+    }
+
+    void releaseLease(::google::protobuf::RpcController *,
+                      const ::OstProto::LeaseRequest *request,
+                      ::OstProto::Ack *response,
+                      ::google::protobuf::Closure *done) override
+    {
+        QMutexLocker lock(&mutex_);
+        if (request->take_away()) { // somebody else's lease, by port
+            for (const auto &id : request->port_id()) {
+                takenAwayPorts << id.id();
+                if (takeAwayRefusal.isEmpty())
+                    holders.remove(id.id());
+            }
+            if (takeAwayRefusal.isEmpty()) {
+                ack(response, done);
+                return;
+            }
+            response->set_status(OstProto::Ack::kRpcError);
+            response->set_notes(takeAwayRefusal.toStdString());
+            done->Run();
+            return;
+        }
+        leaseCalls << QStringLiteral("release");
+        changesAtRelease = changes;
+        if (leaseEnded()) {
+            refuseLost(response, done);
+            return;
+        }
+        leased_ = false;
+        ack(response, done);
     }
 
     void getCapabilities(::google::protobuf::RpcController *,
@@ -126,8 +202,8 @@ public:
                        ::OstProto::PortIdList *response,
                        ::google::protobuf::Closure *done) override
     {
-        response->add_port_id()->set_id(1);
-        response->add_port_id()->set_id(2);
+        response->add_port_id()->set_id(firstPortId);
+        response->add_port_id()->set_id(firstPortId + 1);
         done->Run();
     }
 
@@ -168,6 +244,10 @@ public:
                   ::google::protobuf::Closure *done) override
     {
         QMutexLocker lock(&mutex_);
+        if (buildMs && changes.contains("build") && renewalsAfterBuild < 0)
+            renewalsAfterBuild = int(leaseCalls.count("renew"));
+        if (!startedPorts.isEmpty())
+            takeAway("getStats");
         if (transmitting && txPolls >= 0 && pollsLeft_-- <= 0)
             transmitting = false;
         if (transmitting && dropWhileTransmitting)
@@ -184,6 +264,11 @@ public:
                 id.id() == 1 ? OstProto::LinkStateUp : OstProto::LinkStateDown);
             stats->mutable_state()->set_is_transmit_on(
                 transmitting || busyPorts.contains(id.id()));
+            if (holders.contains(id.id())) {
+                stats->mutable_state()->set_lease_owner(
+                    holders.value(id.id()).toStdString());
+                stats->mutable_state()->set_lease_ttl_ms(leaseTtlMs);
+            }
             if (!transmitting) // as drone: no duration while it sends
                 stats->MergeFrom(rateStats);
             if (!transmitting && !txError.isEmpty()
@@ -236,6 +321,8 @@ public:
         changes << QStringLiteral("addStream");
         for (const auto &id : request->stream_id())
             addedIds << id.id();
+        if (refusedAsLeased("addStream", response, done))
+            return;
         if (refuseAdd)
             static_cast<PbRpcController*>(controller)->SetFailed(
                 QStringLiteral("fake refusal"));
@@ -251,6 +338,8 @@ public:
         changes << QStringLiteral("modifyStream");
         modified = *request;
         modifiedByPort[request->port_id().id()] = *request;
+        if (refusedAsLeased("modifyStream", response, done))
+            return;
         ack(response, done);
     }
 
@@ -303,6 +392,13 @@ public:
     {
         QMutexLocker lock(&mutex_);
         changes << QStringLiteral("build");
+        if (refusedAsLeased("build", response, done))
+            return;
+        takeAway("build");
+        if (buildMs) {
+            QThread::msleep(buildMs);
+            term_.setRemainingTime(leaseTtlMs); // as drone, at the end of a call
+        }
         if (dropAtBuild) // the reply goes, and the connection after it
             static_cast<PbRpcController*>(controller)->TriggerDisconnect();
         if (buildError.isEmpty()) {
@@ -320,6 +416,10 @@ public:
                        ::google::protobuf::Closure *done) override
     {
         QMutexLocker lock(&mutex_);
+        if (leaseEnded()) {
+            refuseLost(response, done);
+            return;
+        }
         changes << QStringLiteral("startTransmit");
         startedPort = request->port_id_size() == 1
             ? int(request->port_id(0).id()) : -1;
@@ -332,6 +432,12 @@ public:
         txFailures += failuresPerStart;
         rxPkts += 100;
         rxBytes += 6400;
+        if (!startError.isEmpty()) { // sending, and it says why not all is well
+            response->set_status(OstProto::Ack::kRpcError);
+            response->set_notes(startError.toStdString());
+            done->Run();
+            return;
+        }
         ack(response, done);
     }
 
@@ -342,7 +448,7 @@ public:
     {
         QMutexLocker lock(&mutex_);
         changes << QStringLiteral("stopTransmit");
-        transmitting = false;
+        transmitting = transmitting && ignoresStop;
         ack(response, done);
     }
 
@@ -354,6 +460,7 @@ public:
         QMutexLocker lock(&mutex_);
         const quint32 portId = request->port_id_list().port_id(0).id();
         const int reads = ++streamStatsReads[portId];
+        takeAway("getStreamStats");
         OstProto::StreamStats *stats = response->add_stream_stats();
         stats->mutable_port_id()->set_id(portId);
         stats->mutable_stream_guid()->set_id(77);
@@ -375,6 +482,9 @@ public:
     }
 
     // What a test sets
+    quint32 firstPortId{1};     // 0: ids are positions, as a real drone's
+    QString takeAwayRefusal;    // of releaseLease with take_away
+    QList<quint32> takenAwayPorts; // read: of every releaseLease with take_away
     QList<quint32> streamIds;   // the streams the port already has
     QList<quint32> extraPortIds; // ports that are not there, in config and stats
     bool transmitting{false};
@@ -405,6 +515,17 @@ public:
     bool trackingFails{false};  // they do not start; the answer is the same
     bool rxGrows{false};        // the stream stats never stop growing
     QList<quint32> exactPorts;  // with exact interleaved rates already on
+    bool grantsLeases{true};
+    quint32 leaseTtlMs{30000};  // what it grants
+    QMap<quint32, QString> holders; // ports leased by somebody else
+    QString lateHolder;         // leased after getStats showed them free
+    QStringList leasedCalls;    // refused: the port is leased (3 of the writes)
+    QString takeAwayAt;         // the call that finds the lease taken away
+    bool takeAwayStops{false};  // and the ports stopped with it
+    bool refuseRenew{false};
+    int buildMs{0};             // how long build() takes
+    QString startError;         // of startTransmit, which starts anyway
+    bool ignoresStop{false};    // stopTransmit says yes and the port goes on
 
     // What a test reads: the calls that change the port, in order
     QStringList changes;
@@ -422,6 +543,14 @@ public:
     QList<quint32> clearedPorts;  // of clearStreamStats
     int clearedGuids{0};
     QMap<quint32, int> streamStatsReads;
+    QStringList leaseCalls;     // "acquire", "renew" and "release"
+    QList<quint32> leasedPorts; // of every acquire
+    QString leaseOwner;
+    quint32 askedTtlMs{0};
+    QStringList changesAtRelease;
+    int renewalsAfterBuild{-1}; // at the first getStats after a slow build()
+
+    static constexpr char kFakeLeaseId[] = "fake-lease-secret";
 
 private:
     static void ack(::OstProto::Ack *response, ::google::protobuf::Closure *done)
@@ -430,6 +559,44 @@ private:
         done->Run();
     }
 
+    static void refuseLost(::OstProto::Ack *response,
+                           ::google::protobuf::Closure *done)
+    {
+        response->set_status(OstProto::Ack::kRpcError);
+        response->set_notes("Port 1: the lease expired or was taken away");
+        response->set_error_code("lease_expired");
+        done->Run();
+    }
+
+    bool refusedAsLeased(const char *call, ::OstProto::Ack *response,
+                         ::google::protobuf::Closure *done) const
+    {
+        if (!leasedCalls.contains(QLatin1String(call)))
+            return false;
+        response->set_status(OstProto::Ack::kRpcError);
+        response->set_notes("Port 1: leased by \"ana\"");
+        response->set_error_code("port_leased");
+        done->Run();
+        return true;
+    }
+
+    bool leaseEnded() const
+    {
+        return leased_ && (taken_ || term_.hasExpired());
+    }
+
+    void takeAway(const char *call)
+    {
+        if (!leased_ || takeAwayAt != QLatin1String(call))
+            return;
+        taken_ = true;
+        if (takeAwayStops)
+            transmitting = false;
+    }
+
+    bool leased_{false};
+    bool taken_{false};
+    QDeadlineTimer term_;
     QMutex mutex_;
     int pollsLeft_{0};
     RpcServer server_{false};

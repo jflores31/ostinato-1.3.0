@@ -155,6 +155,11 @@ public:
     bool isCapturing()
         { return stats.state().is_capture_on(); }
 
+    // Who holds the lease of the port, as drone says (from the network: never
+    // show it as rich text); empty without one
+    QString leaseOwner() const
+        { return QString::fromStdString(stats.state().lease_owner()).left(200); }
+
     OstProto::PortStats    getStats() { return stats; }
     QTemporaryFile* getCaptureFile() 
     {

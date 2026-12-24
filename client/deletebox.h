@@ -31,12 +31,13 @@ struct DeleteBoxButtons
     QPushButton *cancel;
 };
 
-// Fills box with a delete confirmation: Warning icon, the texts, "Delete" and
-// "Cancel". "Cancel" is the default and Escape button, so Return and Escape
-// keep the data. The caller runs box.exec() and deletes only when
+// Fills box with a delete confirmation: Warning icon, the texts, "Delete" (or
+// 'action') and "Cancel". "Cancel" is the default and Escape button, so Return
+// and Escape keep the data. The caller runs box.exec() and deletes only when
 // box.clickedButton() == del.
 inline DeleteBoxButtons setupDeleteBox(QMessageBox &box, const QString &title,
-        const QString &text, const QString &informative)
+        const QString &text, const QString &informative,
+        const QString &action = QString())
 {
     box.setIcon(QMessageBox::Warning);
     box.setWindowTitle(title);
@@ -45,7 +46,8 @@ inline DeleteBoxButtons setupDeleteBox(QMessageBox &box, const QString &title,
 
     DeleteBoxButtons buttons;
     buttons.del = box.addButton(
-        QCoreApplication::translate("DeleteBox", "Delete"),
+        action.isEmpty()
+            ? QCoreApplication::translate("DeleteBox", "Delete") : action,
         QMessageBox::AcceptRole);
     buttons.cancel = box.addButton(
         QCoreApplication::translate("DeleteBox", "Cancel"),
@@ -93,6 +95,22 @@ inline DeleteBoxButtons setupDeletePortGroupBox(QMessageBox &box,
             "The port group is disconnected and removed from the list, with "
             "the changes not applied yet. Its drone keeps the configuration "
             "already applied."));
+}
+
+// Break Lease confirmation; 'port' names it. Both come from the network: they
+// go in the main text, which is plain (the informative one cannot be)
+inline DeleteBoxButtons setupBreakLeaseBox(QMessageBox &box,
+        const QString &port, const QString &owner)
+{
+    box.setTextFormat(Qt::PlainText);
+    return setupDeleteBox(box,
+        QCoreApplication::translate("PortsWindow", "Break Lease"),
+        QCoreApplication::translate("PortsWindow",
+            "Break the lease that \"%1\" holds on port %2?").arg(owner, port),
+        QCoreApplication::translate("PortsWindow",
+            "The whole lease is broken, with its other ports, and drone stops "
+            "what its ports are sending."),
+        QCoreApplication::translate("PortsWindow", "Break Lease"));
 }
 
 // Gives a Delete action the Delete key, only while the widget the action was
