@@ -54,6 +54,8 @@ Con un "apruebo" vale mi recomendación en todas. Si alguna no te convence, bast
 | Los temas `material-*` cortan los títulos de las estadísticas | El tema pone las cabeceras en mayúsculas y con 16 px a cada lado (`client/themes/material-*.qss:1199-1204`), y las columnas se ajustan con `resizeColumnsToContents()` (`client/streamstatswindow.cpp:53`). Que esa sea la causa es una hipótesis: el test la confirma antes de tocar nada |
 | Un protocolo nuevo no afecta a los fixtures | **Sí afecta:** `compatStreams()` recorre todos los valores de `Protocol::k` (`tests/compatfixtures.h:292-302`), y uno nuevo cambia los bytes esperados. Hay que congelar la lista de la 1.3.0 |
 
+**Uno más, visto al revisar el plan:** las máscaras de prefijo de `common/iputils.h`. La de IPv4 (`:42`) es un desplazamiento no definido con prefijo 0, 31 y 32, y con 32 sale 0 en x86. La de IPv6 (`:104-107`), que usa MLD, solo acierta con 32, 64, 96 y 128: con `/120` las direcciones al azar se salen de la subred. `server/device.cpp:99` tiene el mismo desplazamiento con prefijo 0.
+
 ### Lo que falta hoy, visto para este plan
 
 - **Drone no sabe quién le llama.** Todas las conexiones comparten un `MyService` cuyos métodos no reciben la conexión (`rpc/rpcconn.cpp:657`, `server/myservice.h:53-130`). El `PbRpcController` sí es uno por llamada, y ahí cabe.
@@ -76,7 +78,7 @@ Con un "apruebo" vale mi recomendación en todas. Si alguna no te convence, bast
 - Qt **6.12.1**, C++20, protobuf **36.2**. Dependencias nuevas: solo las de D3. El SDK de Python, solo con la biblioteca estándar.
 - **`.proto`:** solo campos `optional` o `repeated` y valores de enum nuevos, con los números de la tabla de abajo. Cada campo o extensión nuevos van a `compatFieldsAfterFixtures()` o `compatRepeatedFieldsAfterFixtures()`. Los fixtures de `tests/compat/` no se regeneran; una RPC nueva solo **añade** los suyos.
 - **Compatibilidad:** la GUI 1.3.0, un drone 1.3.0 y python-ostinato ven los marcos de hoy. Lo nuevo se envía solo a un drone que lo anuncia; si no, el cliente lo rechaza con un error que lo nombra.
-- **Sin configurar nada, drone se comporta como hoy:** sin topes, sin lista de destinos, sin registro y sin reservas.
+- **Sin configurar nada**, drone no tiene topes de tasa ni de duración, ni lista de destinos, ni registro, y sin reservas acepta lo de hoy. **Tres límites sí valen siempre**, porque protegen al propio drone: 65 536 dispositivos y 4096 grupos por puerto (OST-500a), 64 conexiones, 32 por dirección (OST-507c), y la pausa tras un token erróneo si hay token. `SAFETY.md` los lista.
 - **Cliente malicioso, desde el diseño.** En cada tarea con entrada externa, el brief responde a: qué memoria puede hacer reservar, qué respuesta se multiplica con ids repetidos, qué ruta o programa puede elegir, qué secreto puede acabar en un log o en un error, y qué cerrojo puede dejar cogido.
 - **Secretos:** ningún token ni clave en logs, mensajes de error, URL, línea de órdenes, informes ni respuestas de la API. Los de los tests se generan en el test.
 - **Archivos del usuario:** lo que se escribe se escribe entero en un temporal y se renombra (`QSaveFile`). Nada se borra ni se pisa sin que el usuario lo pida.
@@ -95,7 +97,7 @@ Con un "apruebo" vale mi recomendación en todas. Si alguna no te convence, bast
 |---|---|---|
 | `rpc_features` | bit 2 `kRpcFeatureLeases` | OST-505 |
 | `OstService`, al final | `acquireLease(LeaseRequest) returns (LeaseReply)`, `releaseLease(LeaseRequest) returns (Ack)` | OST-505 |
-| mensajes nuevos | `LeaseRequest { repeated PortId port_id = 1; optional string owner = 2; optional uint32 ttl_ms = 3; optional bytes lease_id = 4; }`, `LeaseReply { optional bytes lease_id = 1; optional uint32 ttl_ms = 2; optional string error = 3; }` | OST-505 |
+| mensajes nuevos | `LeaseRequest { repeated PortId port_id = 1; optional string owner = 2; optional uint32 ttl_ms = 3; optional bytes lease_id = 4; optional bool take_away = 5; }`, `LeaseReply { optional bytes lease_id = 1; optional uint32 ttl_ms = 2; optional string error = 3; }` | OST-505 |
 | `PortState` | `lease_owner = 4` (string), `lease_ttl_ms = 5` (uint32) | OST-505 |
 | `OstService`, al final | `startEngineJob(EngineJobRequest) returns (Ack)`, `stopEngineJob(PortIdList) returns (Ack)`, `getEngineJob(PortIdList) returns (EngineJobStatus)` | OST-504b |
 | mensajes nuevos | `EngineJobRequest { repeated PortId port_id = 1; optional string kind = 2; optional string profile_json = 3; }`, `EngineJobStatus { optional string status_json = 1; }` | OST-504b |
@@ -137,7 +139,7 @@ docs/next/ADR-0007-protocol-plugins.md  contrato de protocolos (OST-510a)
 docs/next/SAFETY.md                     topes, destinos, reservas y registro, para quien administra (OST-505, 507)
 server/safetypolicy.{h,cpp}             topes y destinos: puro, sin pcap (OST-507a)
 server/leasetable.{h,cpp}               reservas: puro, con reloj inyectable (OST-505)
-common/auditlog.{h,cpp}                 registro encadenado; lo usan drone y el Controller (OST-507b)
+common/auditlog.{h,cpp}                 registro encadenado por hash; lo usan drone y el Controller (OST-507b)
 rpc/authpause.h                         pausa creciente por dirección (OST-507c)
 runner/                                 biblioteca ostrunner: droneclient.* (de cli/) y scenariorunner.* (OST-502a)
 controller/                             ostinato-controller: main, settings, store, apikeys, agentregistry,
@@ -225,21 +227,27 @@ client/dashboardwidget.{h,cpp}          gráficas en vivo, con QPainter (OST-534
 
 ### OST-500a: un mensaje no puede tumbar ni colgar a drone
 
-**Archivos:** `common/arp.cpp`, `common/ip4.cpp`, `common/ip6.cpp`, `common/mac.cpp`, `common/iputils.h`, `server/packetlistcount.h`, `server/abstractport.cpp`, `server/devicemanager.{h,cpp}`, `server/myservice.cpp`, `common/nativefileformat.cpp`. Tests: `tests/tst_generation.cpp`, `tests/tst_packetlistcount.cpp`, `tests/tst_myservice.cpp`, `tests/tst_devicemanager.cpp` (nuevo).
+**Archivos:** `common/arp.cpp`, `common/ip4.cpp`, `common/ip6.cpp`, `common/mac.cpp`, `common/iputils.h`, `server/packetlistcount.h`, `server/abstractport.cpp`, `server/devicemanager.{h,cpp}`, `server/device.cpp`, `server/myservice.cpp`, `common/nativefileformat.cpp`. Tests: `tests/tst_generation.cpp`, `tests/tst_packetlistcount.cpp`, `tests/tst_myservice.cpp`, `tests/tst_devicemanager.cpp` (nuevo).
 
 **Produce:**
 ```cpp
 // common/abstractprotocol.h: index modulo a count that comes from a file or a peer; 0 counts as 1
 inline int cycleIndex(int index, quint32 count);
 // server/devicemanager.h
-static constexpr quint64 kMaxDevicesPerPort = 65536;
+static constexpr quint64 kMaxDevicesPerPort = 65536;     // the sum of all its groups
+static constexpr int kMaxDeviceGroupsPerPort = 4096;
+bool addDeviceGroup(uint deviceGroupId, QString *error);
 bool modifyDeviceGroup(const OstProto::DeviceGroup *deviceGroup, QString *error);
+// common/iputils.h: any int is safe; out of range counts as the nearest end
+quint32 inline ip4PrefixMask(int prefix);
+UInt128 inline ip6PrefixMask(int prefix);
 ```
 
 **Decisiones:**
 - Un recuento 0 vale por 1, que es lo que ya hace `lcmCount()` (`common/abstractprotocol.cpp:1147-1149`): una sesión con 0 se abre y se envía, no se rechaza.
 - En Interleaved, un stream que no va a añadir nada (ráfaga de 0, o longitud fija de 4 bytes o menos) queda fuera del horario. Con longitudes variables, el bucle lleva la cuenta **total** de pasos vacíos (no la de seguidos, que un stream lento pondría a cero) y para en `kMaxEmptySteps = 10'000'000` con un error del puerto.
-- `modifyDeviceGroup()` calcula el producto en 64 bits con saturación **antes** de borrar el grupo viejo. Si pasa del tope o hay más de 4 etiquetas, el grupo se queda como estaba y el error vuelve en el `Ack`.
+- El tope de dispositivos es **del puerto**: `modifyDeviceGroup()` suma lo que piden los demás grupos y el producto del nuevo, en 64 bits con saturación, **antes** de borrar el grupo viejo. Cuenta lo pedido, no los que quedan tras quitar repetidos. `addDeviceGroup()` limita además el número de grupos, porque uno vacío también ocupa. Si pasa del tope o hay más de 4 etiquetas, el grupo se queda como estaba y el error vuelve en el `Ack`.
+- **Las máscaras de prefijo se calculan en un solo sitio** y bien para 0 a 32 y 0 a 128. Esto cambia las direcciones de grupo MLD que varían con prefijos como `/48` o `/120`, que hoy salen fuera de la subred: es un fallo de la 1.3.0, y se anota en `FINDINGS-1.3.0.md`.
 - `NativeFileFormat::open()` rechaza antes de leer lo que pase de 1 GiB: hoy reserva lo que mida el archivo y guarda el tamaño en un `int` (`common/nativefileformat.cpp:89, 106-107`).
 
 **Tests rojos:**
@@ -247,21 +255,25 @@ bool modifyDeviceGroup(const OstProto::DeviceGroup *deviceGroup, QString *error)
 - `emptyBurstsDoNotStall`: streams de 1 000 000 ráfagas/s de 0 paquetes y de 1e-9 pps; el build acaba en menos de 5 s, también con ASan.
 - `variableEmptyFramesStop`: el mismo horario con longitudes de lista de 4 bytes o menos: error, no cuelgue.
 - `tooManyDevicesRefused_data`: `device_count` 4 294 967 295; 4 VLAN de 65 536; 5 etiquetas. Error que nombra el tope, y `deviceCount()` igual que antes.
+- `deviceLimitIsPerPort`: dos grupos de 40 000 (el segundo se rechaza), bajar el primero y repetir (entra), y 4097 grupos vacíos.
+- `prefixMasks_data`: IPv4 de 0 a 32 e IPv6 de 0 a 128, más -1, 33 y 129, contra la máscara hecha bit a bit; sin avisos de UBSan en `linux-asan`.
+- `randomGroupStaysInPrefix_data`: MLD `/48`, `/64` y `/120` e IGMP `/24` y `/32`.
 - `hugeNativeFileRefused`: un archivo disperso de 1 GiB + 1; error y sin reservar la memoria.
 
-**Commit:** `fix: drone survives zero counts, empty interleaved streams and oversized device groups`
+**Commit:** `fix: drone survives zero counts, empty interleaved streams and oversized device groups; right prefix masks`
 
 ### OST-500b: fallos conocidos de la GUI y del test
 
-**Archivos:** `client/portgroup.{h,cpp}`, `rpc/pbrpcchannel.{h,cpp}`, `client/streamstatswindow.cpp`, `client/themes/material-*.qss` si el test lo confirma, `tests/tst_userscript.cpp`. Tests: `tests/tst_pbrpcchannel.cpp`, `tests/tst_portgroup.cpp` (nuevo, o el que ya monte un `PortGroup`), `tests/tst_thememanager.cpp`.
+**Archivos:** `client/portgroup.{h,cpp}`, `rpc/pbrpcchannel.{h,cpp}`, `client/streamstatswindow.cpp`, `client/themes/material-*.qss` si el test lo confirma, `tests/tst_userscript.cpp`, `tests/CMakeLists.txt`. Tests: `tests/tst_pbrpcchannel.cpp`, `tests/tst_portgroup.cpp` (nuevo, o el que ya monte un `PortGroup`), `tests/tst_thememanager.cpp`.
 
 **Decisiones:**
 - `Port *PortGroup::portById(uint id) const` busca por id y devuelve `nullptr` si no está. Los tres sitios la usan, saltan lo desconocido y lo anotan una vez por respuesta.
 - El canal corta la conexión TLS si `encrypted()` no llega en `kRpcTlsHandshakeTimeoutMs` (10 s, la constante que ya existe) desde `connectToHostEncrypted()`. Sigue el camino de hoy de un saludo fallido. Mientras el usuario decide sobre un certificado no hay conexión abierta, así que no le afecta.
 - La fila de `tst_userscript` espera con un contador de trabajo y `QElapsedTimer` desde C++, no con `Date.now()`.
+- **Los tests de Linux corren sin pantalla también en WSL.** `ost_add_test()` quita `DISPLAY` y `WAYLAND_DISPLAY` con `ENVIRONMENT_MODIFICATION` (`tests/CMakeLists.txt:10-11`). Un test que necesite pantalla falla entonces en el PC, y no por primera vez en la CI (pasó en la Fase 1 y otra vez con `tst_streamstatsmodel`, `25052c1`).
 - Si el test confirma la causa de las cabeceras: el ancho de columna se calcula con la cabecera ya pintada por el tema (`QHeaderView::sectionSizeHint`) o se quitan las mayúsculas en esa tabla, lo que menos código pida.
 
-**Tests rojos:** `unknownPortIdIgnored_data` (configuración, configuración actualizada y estadísticas, con ids 7 y 4 294 967 295 en un grupo de 2 puertos); `stalledHandshakeTimesOut` (un servidor que acepta y calla; con el plazo de test de 200 ms, `error` y nunca `connected`); `streamStatsHeadersFit_data` (seis temas; ningún título más ancho que su sección); la fila `passes` de `nestedScriptCallKeepsOneDeadline` con el reloj del sistema saltando.
+**Tests rojos:** `unknownPortIdIgnored_data` (configuración, configuración actualizada y estadísticas, con ids 7 y 4 294 967 295 en un grupo de 2 puertos); `stalledHandshakeTimesOut` (un servidor que acepta y calla; con el plazo de test de 200 ms, `error` y nunca `connected`); `streamStatsHeadersFit_data` (seis temas; ningún título más ancho que su sección); la fila `passes` de `nestedScriptCallKeepsOneDeadline` con el reloj del sistema saltando. Y, sin el arreglo `25052c1`, `tst_streamstatsmodel` falla en WSL.
 
 **Commit:** `fix: GUI ignores unknown port ids and bounds the TLS handshake; theme and test fixes`
 
@@ -286,13 +298,14 @@ bool modifyDeviceGroup(const OstProto::DeviceGroup *deviceGroup, QString *error)
 
 **Lo que el ADR fija** (y puede corregir, con evidencia):
 1. **Controller aparte**, sin permisos de administrador: en Linux se niega a arrancar como root (SEC-003). Solo habla con drones; nunca abre una tarjeta.
-2. **Reservas en drone** (OST-505), porque es el único por donde pasan todos los clientes. Una reserva sin renovar para el envío: reserva y vigilante (SEC-006) son lo mismo.
+2. **Reservas en drone** (OST-505), porque es el único por donde pasan todos los clientes. Una reserva sin renovar para el envío: reserva y vigilante (SEC-006) son lo mismo. Cómo se recupera un puerto cuya reserva alguien renueva sin fin (AUT-005 pide «owner and recovery»).
 3. **SQLite con Qt Sql**, un archivo en la carpeta de datos del usuario que lo arranca, con permisos solo suyos. Tablas `meta`, `api_key`, `agent`, `job`. Versión de esquema en `meta`; una versión más nueva que el programa no se abre; antes de migrar, copia. Lo grande (escenario, informe, eventos) va en archivos por trabajo.
 4. **Nada se borra solo.** Con la carpeta por encima de `Storage/MaxBytes` (2 GiB), los trabajos nuevos se rechazan (`storage_full`) y un `admin` borra los que quiera.
 5. **Claves** (D4): `ostk_` y 32 bytes al azar en base64url; se guarda su SHA-256 (con 256 bits de azar no hace falta una función lenta), papel, etiqueta, caducidad y anulación. Se crean y rotan con `ostinato-controller key`.
 6. **Credenciales de los agentes:** el token de cada drone y la huella de su certificado van en la base de datos, legibles solo por su usuario, y la API nunca los devuelve. El almacén de claves del sistema (ADR-0003, mejora 6) sigue aplazado: en Linux pide otra dependencia.
 7. **REST** (§31.3): `/api/v1`, JSON, errores `{"error":{"code","message","issues"}}`, 4xx para lo que un motor no sabe hacer, `Idempotency-Key` al crear.
-8. **Alternativas:** API dentro de drone; servidor propio; cpp-httplib; Rust (axum); JWT/OIDC; mTLS; PostgreSQL; SSE en vez de WebSocket.
+8. **Registro** (SEC-005): qué garantiza una cadena de SHA-256 sin clave y qué no (OST-507b).
+9. **Alternativas:** API dentro de drone; servidor propio; cpp-httplib; Rust (axum); JWT/OIDC; mTLS; PostgreSQL; SSE en vez de WebSocket; HMAC en el registro.
 
 **Commit:** `docs: ADR-0006, controller, storage, port leases and API keys`
 
@@ -312,6 +325,7 @@ public:
     Grant acquire(const QList<int> &ports, const QString &owner, int ttlMs, quint64 connection);
     Grant renew(const QByteArray &id, int ttlMs, quint64 connection);   // takes the connection over
     bool release(const QByteArray &id);
+    QList<int> takeAway(const QList<int> &ports);           // breaks the whole lease of each one
     // Free: no lease on the port. Lost: this connection had it and it expired
     enum class Access { Free, Owner, Leased, Lost };
     Access access(int port, quint64 connection) const;
@@ -326,6 +340,7 @@ public:
 
 **Decisiones:**
 - **Sin reserva, todo como hoy.** Con ella, solo la conexión dueña puede cambiar el puerto: las 14 RPC de escritura, y `getCaptureBuffer`, que para la captura. Leer está siempre permitido. **Parar también:** un botón de emergencia no pide permiso.
+- **Una reserva ajena se puede quitar, a propósito.** Un cliente olvidado puede renovarla para siempre. `releaseLease` con `port_id` y `take_away` la rompe entera: para el tráfico como al caducar, su dueño recibe `lease_expired`, y queda en stderr y en el registro con quién la quitó. La GUI lo ofrece en el menú del puerto y pide confirmación con el nombre del dueño. No pide un permiso aparte porque drone no tiene papeles: quien pasa el token ya puede todo. **La reserva ordena a clientes que cooperan; no defiende de uno autenticado y hostil**, y `SAFETY.md` lo dice.
 - **Todo o nada:** `acquireLease` de varios puertos los da todos o ninguno, y nombra al que lo tiene.
 - El `lease_id` son 16 bytes al azar. Quien lo presenta desde otra conexión recupera la reserva: así una reconexión no la pierde (nuestros clientes lo hacen antes que nada, y si ya no vale, paran). No sale en logs ni en `PortState`.
 - **Vida:** entre 5 s y 5 min, 30 s si no se dice. Al caducar, drone para envío y captura de esos puertos y lo cuenta en stderr y en el registro.
@@ -333,11 +348,11 @@ public:
 - **Quien pierde una reserva no vuelve a ser un cliente sin reserva.** Sus escrituras en esos puertos reciben `lease_expired` hasta que pida otra. Si no, un arranque que llega tarde enviaría sin vigilante.
 - **Orden de cerrojos:** el del puerto primero, el de la tabla después. `access()` se consulta **con el cerrojo del puerto cogido**. Al caducar, la tabla da la reserva por perdida y **luego** se coge el cerrojo del puerto para parar. Así, el arranque que llegó antes se para y el que llega después se rechaza.
 - `owner` es texto para personas: 64 caracteres, sin controles, y en la GUI como texto plano.
-- La GUI no reserva en esta entrega: enseña quién tiene el puerto, y el error de drone cuando rechaza algo.
+- La GUI no reserva en esta entrega: enseña quién tiene el puerto, deja quitarle la reserva y muestra el error de drone cuando rechaza algo.
 
 **Tests rojos:**
 - `tst_leasetable`: `allOrNothing`, `callInProgressDoesNotExpire`, `lostUntilAcquiredAgain`, `renewFromOtherConnection`, `wrongIdRefused`, `ttlClamped`, `expiredIsForgotten` (con reloj inyectado), `takeExpiredOnce`, `duplicatePortIdsCountOnce`.
-- `tst_myservice`: `writesNeedTheLease_data` (una fila por RPC de escritura), `readsAndStopNeedNone`, `expiryStopsTransmit`, `expiryDuringStartLeavesNoTraffic` (un backend falso que se demora en `prepare()`, y el arranque antes, durante y después de caducar).
+- `tst_myservice`: `writesNeedTheLease_data` (una fila por RPC de escritura), `readsAndStopNeedNone`, `expiryStopsTransmit`, `takeAwayStopsAndTellsTheOwner`, `takeAwayBreaksTheWholeLease`, `expiryDuringStartLeavesNoTraffic` (un backend falso que se demora en `prepare()`, y el arranque antes, durante y después de caducar).
 - `tst_rpcserver`: `leaseSurvivesReconnect`; `clientWithoutTheBitSeesTodaysFrames`.
 - `tst_cli`: `runTakesAndReleasesLease`, `runOnLeasedPortExits4` (`port_leased`, con el dueño).
 
@@ -380,7 +395,7 @@ TargetCheck checkTarget(const SafetyPolicy &, const uchar *frame, int length, QS
 
 ### OST-507b: registro de lo que pasa (SEC-005; ADR-0003, mejora 10)
 
-**Archivos:** crear `common/auditlog.{h,cpp}`, `tests/tst_auditlog.cpp`; modificar `server/settings.h`, `server/drone.cpp`, `server/myservice.cpp`, `server/versioncheck.h`, `cli/clicommands.cpp` (`audit verify <archivo>`), `tests/tst_myservice.cpp`, `tests/tst_cli.cpp`.
+**Archivos:** crear `common/auditlog.{h,cpp}`, `tests/tst_auditlog.cpp`; modificar `server/settings.h`, `server/drone.cpp`, `server/myservice.cpp`, `server/versioncheck.h`, `cli/clicommands.cpp` (`audit verify <carpeta> [--contains <hash>]`), `docs/next/SAFETY.md`, `tests/tst_myservice.cpp`, `tests/tst_cli.cpp`.
 
 **Produce:**
 ```cpp
@@ -389,19 +404,21 @@ class AuditLog {
 public:
     bool open(const QString &folder, QString *error);
     bool append(const QString &event, const QJsonObject &fields);   // false: it was not written
-    static bool verify(const QString &file, qint64 *badLine);
+    struct Check { bool ok = false; qint64 badLine = 0, entries = 0; QByteArray lastHash; };
+    static Check verify(const QString &folder);
 };
 ```
 
 **Decisiones:**
-- `Audit/Folder` enciende el registro; sin ella no hay. Eventos: `start`, `stop`, `refused`, `lease`, `lease_expired`, `auth_failed`, `limit_stop`. Campos de SEC-005: quién (dueño de la reserva y dirección), puerto, motor, SHA-256 de los streams, primer destino y cuántos distintos, inicio, fin y resultado.
+- `Audit/Folder` enciende el registro; sin ella no hay. Eventos: `start`, `stop`, `refused`, `lease`, `lease_expired`, `lease_taken`, `auth_failed`, `limit_stop`. Campos de SEC-005: quién (dueño de la reserva y dirección), puerto, motor, SHA-256 de los streams, primer destino y cuántos distintos, inicio, fin y resultado.
 - **Con registro configurado y sin poder escribir, no se envía** (falla cerrado). Parar siempre se puede.
-- Un archivo nuevo cada 16 MiB; ninguno se borra. La cadena sigue de uno a otro. Descubre cambios y borrados en medio, no que falte el final: se documenta.
+- Un archivo nuevo cada 16 MiB; ninguno se borra. La cadena sigue de uno a otro.
+- **Lo que la cadena no hace:** descubre daños y ediciones sueltas, pero quien puede escribir la carpeta puede rehacerla entera, o cortarle el final. Un HMAC no lo arregla, porque la clave tendría que poder leerla el mismo usuario que escribe. Lo que sí sirve es guardar fuera el último hash, que `audit verify` da: `--contains <hash>` dice si esa entrada sigue en la cadena, y si no está, se ha reescrito. `SAFETY.md` lo cuenta así, y ni el commit ni los documentos dicen "a prueba de manipulación".
 - Los textos que vienen de la red se escriben como cadenas JSON (sin saltos de línea falsos) y acotados. Nunca un token ni un `lease_id`.
 
-**Tests rojos:** `chainDetects_data` (byte cambiado, línea quitada, línea repetida), `chainSpansFiles`, `controlCharactersEscaped`, `unwritableFolderRefusesStart`, `stopWorksWithoutTheLog`, `tokenNeverWritten`.
+**Tests rojos:** `chainDetects_data` (byte cambiado, línea quitada, línea repetida), `chainSpansFiles`, `rewrittenChainLosesTheSavedHash`, `controlCharactersEscaped`, `unwritableFolderRefusesStart`, `stopWorksWithoutTheLog`, `tokenNeverWritten`.
 
-**Commit:** `feat: tamper-evident audit log in drone`
+**Commit:** `feat: hash-chained audit log in drone`
 
 ### OST-507c: pausa tras un token erróneo, segundo token y tope de conexiones (ADR-0003, mejoras 4 y 8)
 
@@ -486,11 +503,12 @@ std::optional<ApiKey> ApiKeys::authenticate(QByteArrayView bearer) const;   // c
 - **Una sola tabla de rutas** con método, patrón, papel mínimo, tamaño máximo y función. La autorización se hace ahí y no en cada función: una ruta sin papel no compila. El test recorre la tabla y la compara con `openapi.json`, en los dos sentidos.
 - `controller.ini`: `Server/Address` (`127.0.0.1`), `Server/Port` (`7880`), `Server/TlsCertificate` (PKCS#12, con las reglas de `loadRpcTlsCertificate()`). **Fuera de una dirección local sin TLS, no arranca.**
 - Límites, fijados a mano porque los de Qt vienen apagados o muy altos: 64 conexiones, 16 por dirección, 50 peticiones/s por dirección, cuerpo de 4 MiB, cabeceras de 16 KiB. Qt recibe el cuerpo antes de que se pueda mirar la clave: el peor caso son 64 × 4 MiB.
+- **Peticiones a cuentagotas:** `QHttpServerConfiguration` solo tiene plazo para conexiones inactivas (15 s), no para una petición que llega byte a byte, y cuatro direcciones llenarían los 64 sitios. El test va primero. Si Qt no la corta, el Controller pone su plazo: 30 s para completar cada petición, contados por conexión en la subclase del servidor TCP que se le enlaza, y al pasarse la cierra. Aun así, muchas direcciones a la vez pueden llenar los sitios: `CONTROLLER.md` lo dice y recomienda un proxy delante.
 - La clave va solo en `Authorization: Bearer`. Nunca en la URL. Sin CORS: el navegador no es cliente de esta API. Los fallos de clave usan `AuthPause` y el registro, que aquí está siempre encendido.
 - `key create` escribe la clave una vez, en la salida, y no se puede volver a ver.
 - SEC-003: el Controller se niega a correr como root, y `SAFETY.md` dice qué permiso mínimo pide drone con cada motor (en Linux, `cap_net_raw` en vez de root).
 
-**Tests rojos:** `everyRouteHasARole`, `routesMatchOpenApi`, `roleMatrix_data` (ruta × papel, más sin clave, caducada, anulada y mal formada), `remoteWithoutTlsRefusesToStart`, `rootRefused` (Linux), `bodyOverLimit413`, `floodGets429`, `keyNeverInLogOrDatabase`, `newerSchemaNotOpened`, `databaseFileIsPrivate`. Y `cmake --install`: `make_sbom.py` acepta los DLL nuevos.
+**Tests rojos:** `everyRouteHasARole`, `routesMatchOpenApi`, `roleMatrix_data` (ruta × papel, más sin clave, caducada, anulada y mal formada), `remoteWithoutTlsRefusesToStart`, `rootRefused` (Linux), `bodyOverLimit413`, `floodGets429`, `dripFedRequestIsCut` (cabeceras y cuerpo), `slowButHonestUploadPasses`, `keyNeverInLogOrDatabase`, `newerSchemaNotOpened`, `databaseFileIsPrivate`. Y `cmake --install`: `make_sbom.py` acepta los DLL nuevos.
 
 **Commit:** `feat: ostinato-controller with API keys, roles and TLS`
 
@@ -739,11 +757,11 @@ bool ProtocolManager::registerPlugin(const ProtocolPluginDescriptor &, PluginFac
 
 **Decisiones:**
 - **Autoguardado** cada 60 s si algo cambió, con `QSaveFile`, en la carpeta de datos y con otro nombre: **nunca sobre el `.ossn` del usuario**. Uno por ventana, con el candado de `QLockFile`. Se borra al cerrar bien.
-- Al arrancar tras una caída: "Recuperar", "Ver qué contiene" o "Descartar". Descartar mueve el archivo a `discarded/`; se guardan los 5 últimos.
+- Al arrancar tras una caída: "Recuperar", "Ver qué contiene" o "Descartar". Descartar mueve el archivo a `discarded/`, dice dónde queda y no lo borra nunca.
 - **Al reconectar**, hoy lo de drone sustituye a lo local. Ahora, si el puerto tenía cambios sin aplicar o drone tiene otra cosa, se enseña la diferencia por stream y se elige lo local, lo de drone, o juntarlo (por GUID; un choque se pregunta). Sin cambios locales, como hoy.
 - Los tokens no están en el `.ossn` ni en el autoguardado.
 
-**Tests rojos:** `reconnectKeepsUnappliedChanges`, `userFileNeverTouched`, `crashOffersRecovery`, `twoInstancesDoNotShare`, `diskFullKeepsTheLastGood`, `mergeConflictAsks`, `cleanReconnectAsksNothing`, `autosaveHasNoToken`.
+**Tests rojos:** `reconnectKeepsUnappliedChanges`, `userFileNeverTouched`, `crashOffersRecovery`, `discardedIsKept`, `twoInstancesDoNotShare`, `diskFullKeepsTheLastGood`, `mergeConflictAsks`, `cleanReconnectAsksNothing`, `autosaveHasNoToken`.
 
 **Commit:** `feat: session autosave and merge after a reconnection`
 
@@ -921,5 +939,6 @@ En WSL: `ctest --preset linux-release`, `linux-clang-release` y `linux-asan --ti
 - Todo el laboratorio (OST-701 a 710) y lo que solo él valida.
 - Motores nuevos (AF_XDP, DPDK propio), R5 y R6 (más Rust), y migrar los protocolos de hoy al contrato.
 - F-14 (buscar y sustituir dentro de un protocolo doble, `common/streambase.cpp:732`), F-09 (parcial), R-01, R-02 y R-11: siguen abiertos en `FINDINGS-1.3.0.md`.
+- Un tope de streams por puerto: hoy no lo hay (`server/myservice.cpp:381-442`), y un cliente con token puede llenar la memoria de drone a base de streams. Ponerlo cambiaría sesiones grandes que hoy funcionan; se anota en `SECURITY_MODEL.md`.
 - El almacén de claves del sistema (ADR-0003, mejora 6), OAuth, mTLS, y el paquete de Linux.
 - Release, NuGet y PyPI: cuando acabe el proyecto.
