@@ -1,6 +1,6 @@
 # TX baseline (OST-400)
 
-Status: done. Benchmarks of `tst_txbench` (2026-12-18, base commit `9481889`) and the live measurement of two drones on the loopback adapter (2026-12-22): `7132b35`, the `main` before Phase 1, and this build. The benchmarks were run again at the end of Phase 3 (2026-12-24, `8710677`): see the last section.
+Status: done. Benchmarks of `tst_txbench` (2026-12-18, base commit `9481889`) and the live measurement of two drones on the loopback adapter (2026-12-22): `7132b35`, the `main` before Phase 1, and this build. Both were run again at the end of Phase 3 (2026-12-24, `8710677`): see the last section.
 
 These are data of one PC, not a general result: a desktop with other programs running, so the benchmarks are the median of 7 runs of Qt Test and the live numbers the median of 3, and they still move from one session to the next: a few percent the benchmarks, up to 30 % the top speed on the loopback. What matters is the ratio between two builds measured in the same session.
 
@@ -171,3 +171,23 @@ How the "now" of `msvc-release` was taken: the first full run gave the rows of a
 - **The build of the packet list did not get slower:** at most 5.4 % in Windows, inside the noise, and faster in Linux.
 - **A packet with a T-Tag takes 0.7 to 0.9 ns more in Windows** (16 to 21 %), and one of 1518 bytes without it 0.4 ns more (10 %): the only rows at 10 % or over. The likely cause is that `sendTxPacket()` now first looks whether the packet carries a sequence number and calls a second function (OST-405); it was not isolated, and Linux does not show it. It is 0.04 % of the 2.4 us or more that one send takes on the loopback, and only one packet per stream and second has a T-Tag.
 - **A sequence number costs about 17 ns per packet**, only in streams that ask for it.
+
+### Live, the drone of OST-400 and the final one
+
+2026-12-24, one after the other in the same session (`9481889` first), same command, tool and scenarios as above: 24 of 24 runs ended without an error, none partial, and the sequential scenarios counted exactly the expected packets. Medians of 3 runs:
+
+| Scenario | Drone | pps | tx_seconds | build_ms | CPU s | peak working set | peak committed |
+|---|---|---|---|---|---|---|---|
+| `single-topspeed` | `9481889` | 389 839 | 5.13 | 1.7 | 5.11 | 21.8 MiB | 7.5 MiB |
+| | `8710677` | 441 880 | 4.53 | 1.1 | 4.59 | 21.8 MiB | 7.1 MiB |
+| `single-10k` | `9481889` | 9 939 | 10.06 | 1.2 | 10.05 | 22.0 MiB | 7.5 MiB |
+| | `8710677` | 9 941 | 10.06 | 1.1 | 10.06 | 21.9 MiB | 7.1 MiB |
+| `interleaved-1000` | `9481889` | 10 086 | 10.31 | 297 | 11.08 | 41.3 MiB | 46.5 MiB |
+| | `8710677` | 10 082 | 10.41 | 301 | 11.11 | 41.5 MiB | 46.4 MiB |
+| `sequential-10000` | `9481889` | 9 842 | 10.16 | 2311 | 16.42 | 127.0 MiB | 1 604 MiB |
+| | `8710677` | 9 849 | 10.15 | 2427 | 16.50 | 128.0 MiB | 1 605 MiB |
+
+- **No regression in the rate:** the three scenarios with a fixed rate are within 0.1 % of each other, with the same CPU and memory.
+- **Top speed: not slower, and no more than that.** 321 to 423 kpps for `9481889`, whose first run was the slowest of all, and 432 to 442 kpps for `8710677`: the spread between runs is as large as the difference.
+- **`build` of 10 000 streams takes 5 % more** (2379 to 2439 ms against 2270 to 2332 ms: the ranges do not overlap). It is under the 10 % of the plan, and `updatePacketList` of the same list does not show it (2234 ms against 2246 ms). Not isolated: it may be the rest of the call or the order of the two drones.
+- `run` of `ostinato-cli` on the same adapter, 5000 packets at 1000 pps: 999.45 pps achieved (-0.05 %).
