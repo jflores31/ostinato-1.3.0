@@ -245,6 +245,13 @@ bool DeviceManager::modifyDeviceGroup(const OstProto::DeviceGroup *deviceGroup,
     return true;
 }
 
+bool DeviceManager::grows(const OstProto::DeviceGroup &deviceGroup) const
+{
+    const OstProto::DeviceGroup *now =
+        deviceGroupList_.value(deviceGroup.device_group_id().id());
+    return !now || requestedDevices(deviceGroup) > requestedDevices(*now);
+}
+
 int DeviceManager::deviceCount()
 {
     return deviceList_.size();

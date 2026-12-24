@@ -56,6 +56,8 @@ public:
     bool deleteDeviceGroup(uint deviceGroupId);
     bool modifyDeviceGroup(const OstProto::DeviceGroup *deviceGroup,
                            QString *error);
+    // Whether 'deviceGroup' asks for more devices than the group has now
+    bool grows(const OstProto::DeviceGroup &deviceGroup) const;
 
     int deviceCount();
     void getDeviceList(OstProto::PortDeviceList *deviceList);

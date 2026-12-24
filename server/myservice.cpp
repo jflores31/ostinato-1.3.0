@@ -1305,15 +1305,20 @@ void MyService::modifyDeviceGroup(
         last.insert(request->device_group(i).device_group_id().id(), i);
 
     portLock[portId]->lockForWrite();
-    for (int i = 0; i < request->device_group_size(); i++) {
-        quint32 id = request->device_group(i).device_group_id().id();
-        QString why;
-        if (last.value(id) != i)
-            continue;
-        if (!devMgr->modifyDeviceGroup(&request->device_group(i), &why)) {
-            error = true;
-            notes += QString("Port %1 DeviceGroup %2 modify device group: %3\n")
-                        .arg(portId).arg(id).arg(why);
+    // Those that shrink go first: what fits in the port once all are applied
+    // is not refused halfway
+    for (bool growing : {false, true}) {
+        for (int i = 0; i < request->device_group_size(); i++) {
+            const OstProto::DeviceGroup &group = request->device_group(i);
+            quint32 id = group.device_group_id().id();
+            QString why;
+            if (last.value(id) != i || devMgr->grows(group) != growing)
+                continue;
+            if (!devMgr->modifyDeviceGroup(&group, &why)) {
+                error = true;
+                notes += QString("Port %1 DeviceGroup %2 modify device group: "
+                                 "%3\n").arg(portId).arg(id).arg(why);
+            }
         }
     }
     portLock[portId]->unlock();

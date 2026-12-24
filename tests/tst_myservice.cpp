@@ -671,6 +671,47 @@ private slots:
         QCOMPARE(manager->deviceGroupCount(), 2);
     }
 
+    void deviceLimitIsForTheWholeRequest_data()
+    {
+        QTest::addColumn<bool>("growsFirst");
+        QTest::newRow("the one that grows first") << true;
+        QTest::newRow("the one that shrinks first") << false;
+    }
+
+    // 60000 and 5000 fit, whatever the order; 60000 and the old 20000 do not
+    void deviceLimitIsForTheWholeRequest()
+    {
+        QFETCH(bool, growsFirst);
+        QLoggingCategory::setFilterRules("default.debug=false");
+        const auto restore = qScopeGuard(
+            [] { QLoggingCategory::setFilterRules(QString()); });
+        MyService service;
+        DeviceManager *manager = benchPort(0)->deviceManager();
+        QCOMPARE(addGroups(service, {1, 2}).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        OstProto::DeviceGroupConfigList before;
+        before.mutable_port_id()->set_id(0);
+        addConfig(before, 1, 40000);
+        addConfig(before, 2, 20000);
+        QCOMPARE(modifyGroups(service, before).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        OstProto::DeviceGroupConfigList after;
+        after.mutable_port_id()->set_id(0);
+        if (growsFirst)
+            addConfig(after, 1, 60000);
+        addConfig(after, 2, 5000);
+        if (!growsFirst)
+            addConfig(after, 1, 60000);
+        const OstProto::Ack ack = modifyGroups(service, after);
+        QCOMPARE(QString::fromStdString(ack.notes()), QString());
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcSuccess);
+        QCOMPARE(manager->deviceGroup(1)->device_count(), quint32(60000));
+        QCOMPARE(manager->deviceGroup(2)->device_count(), quint32(5000));
+        QCOMPARE(manager->deviceCount(), 65000);
+    }
+
     // Applying each appearance would make and remove 10^9 devices
     void repeatedDeviceGroupIsAppliedOnce()
     {
