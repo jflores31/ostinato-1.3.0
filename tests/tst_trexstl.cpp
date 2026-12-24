@@ -178,7 +178,7 @@ bool writeFile(const QString &path, const QByteArray &data)
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
 }
 
-// As in tst_externaljob: a zombie is dead
+// As in tst_externaljob: a zombie, or one that goes away now, is dead
 bool processExists(qint64 pid)
 {
 #ifdef Q_OS_WIN
@@ -192,7 +192,8 @@ bool processExists(qint64 pid)
     QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
     if (stat.open(QIODevice::ReadOnly)) {
         const QByteArray line = stat.readAll();
-        return line.mid(line.lastIndexOf(')') + 2, 1) != "Z";
+        const QByteArray state = line.mid(line.lastIndexOf(')') + 2, 1);
+        return !state.isEmpty() && state != "Z" && state != "X";
     }
     return ::kill(pid_t(pid), 0) == 0;
 #endif
