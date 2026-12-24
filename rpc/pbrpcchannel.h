@@ -38,6 +38,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pbrpccommon.h"
 #include "pbrpccontroller.h"
 #include "rpcframe.h"
+#include "rpctls.h"
 
 // Most calls that can wait for the ones in flight. The client makes 2 calls
 // per port when it connects to drone (stream and device group id lists), so
@@ -104,6 +105,12 @@ class PbRpcChannel : public QObject, public ::google::protobuf::RpcChannel
     bool       tlsReported_{false};     // the signals about the certificate
     bool       tlsVerified_{false};     // the pinned one: calls may go
 
+    // The deadline of the handshake: from the TCP connection to encrypted()
+    QTimer    *handshakeTimer_;
+    int        handshakeTimeoutMs_{kRpcTlsHandshakeTimeoutMs};
+    QString    handshakeError_;         // set if it passed
+    quint32    attempt_{0};             // connections establish() has started
+
     // The frame of the connection: v1 until the reply to checkVersion
     // negotiates v2
     RpcFraming framing_{RpcFraming::V1};
@@ -159,6 +166,8 @@ public:
     // rpcCertificateFingerprint()) is 'pinnedFingerprint'. Without TLS it
     // connects in clear text, as always.
     void setTls(bool on, const QByteArray &pinnedFingerprint);
+    // For the tests: the time the TLS handshake may take
+    void setTlsHandshakeTimeout(int ms) { handshakeTimeoutMs_ = ms; }
 
     // The certificate of drone was not the pinned one in this attempt (until
     // the next establish()): the disconnected() and error() that follow are
@@ -178,7 +187,11 @@ public:
     quint16 serverPort() const { return mServerPort; }
 
     // Why the socket failed last
-    QString errorString() const { return mpSocket->errorString(); }
+    QString errorString() const
+    {
+        return handshakeError_.isEmpty() ? mpSocket->errorString()
+                                         : handshakeError_;
+    }
 
     QAbstractSocket::SocketState state() const
         { return mpSocket->state(); }
@@ -231,6 +244,7 @@ private slots:
 
     void on_mpSocket_readyRead();
     void on_callTimer_timeout();
+    void on_handshakeTimer_timeout();
 
     void runNextDone();
 };

@@ -1406,3 +1406,10 @@ QPushButton:pressed {
 QPushButton:disabled {
   background-color: transparent;
 }
+
+/* Titles of two lines: upper case is painted wider than the size the header
+   asks for, and 28px cuts the second line */
+QTableView#streamStats QHeaderView::section:horizontal {
+  text-transform: none;
+  height: 2.5em;
+}

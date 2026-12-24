@@ -1,5 +1,6 @@
 # Qt Test unit tests, one executable per test case, run through CTest.
 # On Windows, Qt's bin dir is prepended to PATH so the tests find the Qt DLLs.
+# No display: a test that needs one must fail here as it does in the CI.
 
 function(ost_add_test name)
     cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES;ARGS;LABELS" ${ARGN})
@@ -8,7 +9,8 @@ function(ost_add_test name)
     target_link_libraries(${name} PRIVATE Qt6::Test ${ARG_LIBS})
     add_test(NAME ${name} COMMAND ${name} ${ARG_ARGS})
     set_tests_properties(${name} PROPERTIES
-        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${QT6_INSTALL_PREFIX}/bin")
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${QT6_INSTALL_PREFIX}/bin;DISPLAY=unset:;WAYLAND_DISPLAY=unset:")
     if(ARG_LABELS)
         set_tests_properties(${name} PROPERTIES LABELS "${ARG_LABELS}")
     endif()
@@ -39,7 +41,7 @@ ost_add_test(tst_thememanager
     SOURCES ${PROJECT_SOURCE_DIR}/client/thememanager.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS Qt6::Widgets)
-add_dependencies(tst_thememanager ostinato_themes)
+add_dependencies(tst_thememanager ostinato_themes ostinato_fonts)
 
 ost_add_test(tst_streamrandom
     SOURCES linkstubs.cpp
@@ -315,6 +317,34 @@ ost_add_test(tst_portcapture
     INCLUDES ${PROJECT_SOURCE_DIR}/client
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
+
+# Ports of a client PortGroup found by id, not by position (client/portgroup.cpp), against FakeDrone
+ost_add_test(tst_portgroup
+    SOURCES
+        fakedrone.h
+        ${OST_PORT_LOG_SOURCES}
+        ${PROJECT_SOURCE_DIR}/client/findreplace.h
+        ${PROJECT_SOURCE_DIR}/client/findreplace.cpp
+        ${PROJECT_SOURCE_DIR}/client/findreplace.ui
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.h
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.cpp
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.h
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.cpp
+        ${PROJECT_SOURCE_DIR}/client/stream.h
+        ${PROJECT_SOURCE_DIR}/client/stream.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.h
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.ui
+        ${PROJECT_SOURCE_DIR}/client/port.h
+        ${PROJECT_SOURCE_DIR}/client/port.cpp
+        ${PROJECT_SOURCE_DIR}/client/portgroup.h
+        ${PROJECT_SOURCE_DIR}/client/portgroup.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/client ${PROJECT_SOURCE_DIR}/rpc
+             ${PROJECT_SOURCE_DIR}/server
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets Qt6::Network)
+target_compile_definitions(tst_portgroup PRIVATE
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
 
 # Sources the Ui::StreamConfigDialog based tests share (the uic headers pull
 # in DumpView and VariableFieldsWidget, which pull in Stream and Port)

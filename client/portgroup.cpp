@@ -242,6 +242,7 @@ void PortGroup::on_rpcChannel_connected()
 {
     // With TLS this comes after the handshake: the token is sent encrypted
     tlsEstablished_ = true;
+    unknownStatsPortWarned_ = false;
 
     OstProto::VersionInfo *verInfo = new OstProto::VersionInfo;
     OstProto::VersionCompatibility *verCompat = 
@@ -685,13 +686,21 @@ void PortGroup::processPortConfigList(PbRpcController *controller)
 
     //emit portListAboutToBeChanged(mPortGroupId);
 
-    for(int i = 0; i < portConfigList->port_size(); i++)
     {
-        uint    id;
-
-        id = portConfigList->port(i).port_id().id();
-        // FIXME: don't mix port id & index into mPorts[]
-        mPorts[id]->updatePortConfig(portConfigList->mutable_port(i));
+        bool warned = false; // one warning per reply, whatever the drone sends
+        for(int i = 0; i < portConfigList->port_size(); i++)
+        {
+            const uint portId = portConfigList->port(i).port_id().id();
+            const int index = portIndexById(portId);
+            if (index < 0) {
+                if (!warned)
+                    logWarn(id(), QString("Ignoring unknown port id %1 in a "
+                                "port configuration reply").arg(portId));
+                warned = true;
+                continue;
+            }
+            mPorts[index]->updatePortConfig(portConfigList->mutable_port(i));
+        }
     }
 
     // FIXME: Ideally we should emit portGroupDataChanged since only 
@@ -1002,20 +1011,20 @@ void PortGroup::processModifyDeviceGroupAck(int /*portIndex*/,
         return;
 
     qDebug("In %s", __FUNCTION__);
-    OstProto::DeviceGroupIdList *dgidList
-            = static_cast<OstProto::DeviceGroupIdList*>(controller->request());
+    OstProto::DeviceGroupConfigList *dgList
+        = static_cast<OstProto::DeviceGroupConfigList*>(controller->request());
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());
 
     if (controller->Failed())
     {
         qDebug("%s: rpc failed(%s)", __FUNCTION__,
                 qPrintable(controller->ErrorString()));
-        logError(id(), dgidList->port_id().id(), controller->ErrorString());
+        logError(id(), dgList->port_id().id(), controller->ErrorString());
         goto _error_exit;
     }
 
     if (ack->status())
-        logError(id(), dgidList->port_id().id(),
+        logError(id(), dgList->port_id().id(),
                  QString::fromStdString(ack->notes()));
 
 _error_exit:
@@ -1350,15 +1359,23 @@ void PortGroup::processUpdatedPortConfig(PbRpcController *controller)
         goto _exit;
     }
 
-    for(int i = 0; i < portConfigList->port_size(); i++)
     {
-        uint    id;
+        bool warned = false;
+        for(int i = 0; i < portConfigList->port_size(); i++)
+        {
+            const uint portId = portConfigList->port(i).port_id().id();
+            const int index = portIndexById(portId);
+            if (index < 0) {
+                if (!warned)
+                    logWarn(id(), QString("Ignoring unknown port id %1 in a "
+                                "port configuration reply").arg(portId));
+                warned = true;
+                continue;
+            }
+            mPorts[index]->updatePortConfig(portConfigList->mutable_port(i));
 
-        id = portConfigList->port(i).port_id().id();
-        // FIXME: don't mix port id & index into mPorts[]
-        mPorts[id]->updatePortConfig(portConfigList->mutable_port(i));
-
-        emit portGroupDataChanged(mPortGroupId, id);
+            emit portGroupDataChanged(mPortGroupId, index);
+        }
     }
 
 
@@ -1866,6 +1883,15 @@ _exit:
     delete controller;
 }
 
+int PortGroup::portIndexById(uint id) const
+{
+    for (int i = 0; i < mPorts.size(); i++) {
+        if (mPorts.at(i)->id() == id)
+            return i;
+    }
+    return -1;
+}
+
 // The id drone knows a port by, from its position in mPorts (which is what
 // the port statistics model and the port list give)
 bool PortGroup::portIdAt(uint portIndex, quint32 *portId) const
@@ -2346,9 +2372,16 @@ void PortGroup::processPortStatsList()
 
     for(int i = 0; i < portStatsList_->port_stats_size(); i++)
     {
-        uint id = portStatsList_->port_stats(i).port_id().id();
-        // FIXME: don't mix port id & index into mPorts[]
-        mPorts[id]->updateStats(portStatsList_->mutable_port_stats(i));
+        uint portId = portStatsList_->port_stats(i).port_id().id();
+        const int index = portIndexById(portId);
+        if (index < 0) {
+            if (!unknownStatsPortWarned_) // they come every second
+                logWarn(id(), QString("Ignoring unknown port id %1 in port "
+                                      "statistics").arg(portId));
+            unknownStatsPortWarned_ = true;
+            continue;
+        }
+        mPorts[index]->updateStats(portStatsList_->mutable_port_stats(i));
     }
 
     emit statsChanged(mPortGroupId);

@@ -67,6 +67,7 @@ private:
     PbRpcController *statsController;
     bool            isGetStatsPending_;
     bool            capabilitiesGranted_ = false; // by drone, in checkVersion
+    bool            unknownStatsPortWarned_ = false; // in this connection
     QSet<quint32>   viewCapturePending_; // ids of the ports with a View Capture
     QElapsedTimer   applyTimer_;
 
@@ -176,6 +177,7 @@ public:
             PbRpcController *controller);
 
     bool portIdAt(uint portIndex, quint32 *portId) const;
+    int portIndexById(uint id) const; // position in mPorts, or -1
 
     void startTx(QList<uint> *portList = NULL);
     void processStartTxAck(PbRpcController *controller);

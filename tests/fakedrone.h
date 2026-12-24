@@ -76,6 +76,17 @@ public:
         return caps;
     }
 
+    // Sends a portConfigChanged notification of these ports to the clients
+    void notifyPortConfigChanged(const QList<quint32> &ids)
+    {
+        auto *notification = new OstProto::Notification;
+        notification->set_notif_type(OstProto::portConfigChanged);
+        for (quint32 id : ids)
+            notification->mutable_port_id_list()->add_port_id()->set_id(id);
+        emit server_.notifyClients(notification->notif_type(),
+                                   SharedProtobufMessage(notification));
+    }
+
     // Without grantsCapabilities the bit is not granted, as on a drone without
     // getCapabilities()
     void checkVersion(::google::protobuf::RpcController *controller,
@@ -126,6 +137,11 @@ public:
                        ::google::protobuf::Closure *done) override
     {
         QMutexLocker lock(&mutex_);
+        for (quint32 id : std::as_const(extraPortIds)) {
+            OstProto::Port *port = response->add_port();
+            port->mutable_port_id()->set_id(id);
+            port->set_name("eth-unknown");
+        }
         for (const auto &id : request->port_id()) {
             OstProto::Port *port = response->add_port();
             port->mutable_port_id()->set_id(id.id());
@@ -154,6 +170,11 @@ public:
             transmitting = false;
         if (transmitting && dropWhileTransmitting)
             static_cast<PbRpcController*>(controller)->TriggerDisconnect();
+        for (quint32 id : std::as_const(extraPortIds))
+            response->add_port_stats()->mutable_port_id()->set_id(id);
+        // state is required: an entry without it would not serialize
+        for (auto &stats : *response->mutable_port_stats())
+            stats.mutable_state();
         for (const auto &id : request->port_id()) {
             OstProto::PortStats *stats = response->add_port_stats();
             stats->mutable_port_id()->set_id(id.id());
@@ -351,6 +372,7 @@ public:
 
     // What a test sets
     QList<quint32> streamIds;   // the streams the port already has
+    QList<quint32> extraPortIds; // ports that are not there, in config and stats
     bool transmitting{false};
     int txPolls{2};             // getStats calls that see the TX on; -1: all
     quint64 txPkts{1000};       // counted before the run

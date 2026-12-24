@@ -85,6 +85,11 @@ PbRpcChannel::PbRpcChannel(QString serverName, quint16 port,
     callTimer_->setSingleShot(true);
     connect(callTimer_, &QTimer::timeout,
         this, &PbRpcChannel::on_callTimer_timeout);
+
+    handshakeTimer_ = new QTimer(this);
+    handshakeTimer_->setSingleShot(true);
+    connect(handshakeTimer_, &QTimer::timeout,
+        this, &PbRpcChannel::on_handshakeTimer_timeout);
 }
 
 PbRpcChannel::~PbRpcChannel()
@@ -93,6 +98,7 @@ PbRpcChannel::~PbRpcChannel()
     // not run on state that is already gone
     mpSocket->disconnect(this);
     callTimer_->stop();
+    handshakeTimer_->stop();
     mpSocket->abort();      // a done() that calls us again finds no connection
 
     loseFinished(kRpcCallChannelClosed);
@@ -229,6 +235,8 @@ void PbRpcChannel::establish()
     tlsActive_ = tls_;
     tlsReported_ = false;
     tlsVerified_ = false;
+    handshakeError_.clear();
+    attempt_++;
 
     if (!tlsActive_) {
         mpSocket->connectToHost(mServerHost, mServerPort);
@@ -827,8 +835,10 @@ void PbRpcChannel::on_mpSocket_connected()
     // With TLS this is only the TCP connection: nothing is sent before the
     // handshake has ended and the certificate is the pinned one
     // (on_mpSocket_encrypted())
-    if (tlsActive_)
+    if (tlsActive_) {
+        handshakeTimer_->start(handshakeTimeoutMs_);
         return;
+    }
 
     emit connected();
 }
@@ -878,6 +888,7 @@ void PbRpcChannel::on_mpSocket_encrypted()
 {
     qDebug("In %s", __FUNCTION__);
 
+    handshakeTimer_->stop();
     if (tlsActive_ && peerIsPinned(mpSocket->peerCertificate())) {
         tlsVerified_ = true;
         emit connected();
@@ -891,6 +902,7 @@ void PbRpcChannel::on_mpSocket_disconnected()
     // This can run inside on_mpSocket_readyRead() (abort of bad data, or a
     // notification slot that calls tearDown()), which uses only the members
     // afterwards
+    handshakeTimer_->stop();
     resetConnectionState();
 
     emit disconnected();
@@ -918,6 +930,19 @@ void PbRpcChannel::on_callTimer_timeout()
 
     // abort() emits no disconnected() if the socket was not connected
     resetConnectionState();
+}
+
+// drone took the connection and never ended the handshake
+void PbRpcChannel::on_handshakeTimer_timeout()
+{
+    handshakeError_ = QString("the TLS handshake did not end in %1 s")
+                          .arg(handshakeTimeoutMs_ / 1000.0);
+    qWarning("RpcChannel: %s:%u: %s; aborting", qPrintable(mServerHost),
+             mServerPort, qPrintable(handshakeError_));
+    const quint32 attempt = attempt_;
+    emit error(QAbstractSocket::SslHandshakeFailedError);
+    if (attempt == attempt_)    // a slot may have started another one
+        mpSocket->abort();
 }
 
 void PbRpcChannel::on_mpSocket_error(QAbstractSocket::SocketError socketError)
