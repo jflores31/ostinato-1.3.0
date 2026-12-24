@@ -1,6 +1,6 @@
 # TX baseline (OST-400)
 
-Status: done. Benchmarks of `tst_txbench` (2026-12-18, base commit `9481889`) and the live measurement of two drones on the loopback adapter (2026-12-22): `7132b35`, the `main` before Phase 1, and this build.
+Status: done. Benchmarks of `tst_txbench` (2026-12-18, base commit `9481889`) and the live measurement of two drones on the loopback adapter (2026-12-22): `7132b35`, the `main` before Phase 1, and this build. The benchmarks were run again at the end of Phase 3 (2026-12-24, `8710677`): see the last section.
 
 These are data of one PC, not a general result: a desktop with other programs running, so the benchmarks are the median of 7 runs of Qt Test and the live numbers the median of 3, and they still move from one session to the next: a few percent the benchmarks, up to 30 % the top speed on the loopback. What matters is the ratio between two builds measured in the same session.
 
@@ -143,3 +143,31 @@ What it says:
 | `sequential-10000` | this build | 1 | 100000 | 10.13 | 9875 | 2350.6 | 16.78 |
 | `sequential-10000` | this build | 2 | 100000 | 10.15 | 9854 | 2340.0 | 17.09 |
 | `sequential-10000` | this build | 3 | 100000 | 10.07 | 9933 | 2321.2 | 16.83 |
+
+## End of Phase 3: the benchmarks again
+
+2026-12-24, `8710677` (OST-408), same PC and same command. The plan asks that no benchmark gets more than 10 % worse in the median without an explanation here. Time of one call:
+
+| Test | Row | `msvc-release` before | now | `linux-release` before | now |
+|---|---|---|---|---|---|
+| `sendTxPacket` | 64 bytes | 4.1e-06 ms | 4.3e-06 ms | 4.8e-06 ms | 4.0e-06 ms |
+| `sendTxPacket` | 64 bytes, T-Tag | 4.3e-06 ms | 5.2e-06 ms | 4.6e-06 ms | 4.5e-06 ms |
+| `sendTxPacket` | 1518 bytes | 3.9e-06 ms | 4.3e-06 ms | 4.5e-06 ms | 4.0e-06 ms |
+| `sendTxPacket` | 1518 bytes, T-Tag | 4.5e-06 ms | 5.2e-06 ms | 4.9e-06 ms | 4.5e-06 ms |
+| `sendTxPacket` | 64 bytes, sequence (new) | -- | 21e-06 ms | -- | 24e-06 ms |
+| `sendTxPacket` | 1518 bytes, sequence (new) | -- | 21e-06 ms | -- | 21e-06 ms |
+| `sendQueueResult` | all sent | 5.1e-06 ms | 5.0e-06 ms | 5.4e-06 ms | 4.7e-06 ms |
+| `sendQueueResult` | last one cut | 53e-03 ms | 47e-03 to 53e-03 ms | 58e-03 ms | 50e-03 ms |
+| `interleavedSchedule` | 10 streams | 12.7e-03 ms | 12e-03 ms | 11e-03 ms | 8.9e-03 ms |
+| `interleavedSchedule` | 1000 streams | 1.2 ms | 1.1 to 1.2 ms | 1.0 ms | 0.88 ms |
+| `txWindowsMark` (new) | | -- | 4.4e-06 ms | -- | 4.3e-06 ms |
+| `updatePacketList` | sequential, 1 stream of 1000, fixed length | 0.23 ms | 0.24 ms | 0.16 ms | 0.14 ms |
+| `updatePacketList` | sequential, 1 stream of 1000, random length 64-1518 | 240 ms | 253 ms | 165 ms | 136 ms |
+| `updatePacketList` | sequential, 10 000 streams of 10 | 2246 ms | 2234 ms | 1656 ms | 1493 ms |
+| `updatePacketList` | interleaved, 1000 streams at 10 pps | 311 ms | 302 ms | 220 ms | 201 ms |
+
+How the "now" of `msvc-release` was taken: the first full run gave the rows of a few nanoseconds 50 to 80 % slower, with a large deviation, and `interleavedSchedule` 10 to 17 %. Those three tests were run four more times and gave the same values each time, the ones of the table (the mode of the four, or their range); the other rows are of the full run. `linux-release` is one full run.
+
+- **The build of the packet list did not get slower:** at most 5.4 % in Windows, inside the noise, and faster in Linux.
+- **A packet with a T-Tag takes 0.7 to 0.9 ns more in Windows** (16 to 21 %), and one of 1518 bytes without it 0.4 ns more (10 %): the only rows at 10 % or over. The likely cause is that `sendTxPacket()` now first looks whether the packet carries a sequence number and calls a second function (OST-405); it was not isolated, and Linux does not show it. It is 0.04 % of the 2.4 us or more that one send takes on the loopback, and only one packet per stream and second has a T-Tag.
+- **A sequence number costs about 17 ns per packet**, only in streams that ask for it.

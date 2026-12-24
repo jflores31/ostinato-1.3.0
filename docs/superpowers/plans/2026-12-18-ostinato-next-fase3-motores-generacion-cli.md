@@ -168,9 +168,9 @@ Paso 0 ─► 400 ─► 401 ─► 402 ─► 403 ─► 404a ─► 404b ─�
 
 ### Paso 0 (Opus)
 
-- [ ] Rama `JeshuF/next-fase3-a8861c`, desde `worktree-next-fase-s3` (`07be535`). Cuando el PR #5 se fusione en `main`, se trae `main` con un merge.
-- [ ] Línea base: build y `ctest` de las cinco configuraciones dan `100% tests passed, 0 tests failed out of 45`.
-- [ ] Commit de este plan: `docs: Phase 3 plan (engines, generation and CLI)`.
+- [x] Rama `JeshuF/next-fase3-a8861c`, desde `worktree-next-fase-s3` (`07be535`). Cuando el PR #5 se fusione en `main`, se trae `main` con un merge.
+- [x] Línea base: build y `ctest` de las cinco configuraciones dan `100% tests passed, 0 tests failed out of 45`.
+- [x] Commit de este plan: `docs: Phase 3 plan (engines, generation and CLI)`.
 
 ---
 
@@ -903,9 +903,9 @@ public:
 
 ### Cierre (Opus)
 
-- [ ] `tst_txbench -median 7` frente a OST-400; las diferencias al informe.
+- [x] `tst_txbench -median 7` frente a OST-400; las diferencias al informe.
 - [ ] **Con tu aprobación:** `run-txbench.ps1` con el drone final y los cuatro escenarios, contra los datos de OST-400.
-- [ ] `docs/next/FINDINGS-1.3.0.md`, `ARCHITECTURE.md`, `README.md` y `CLAUDE.md` al día; este plan con sus casillas marcadas.
+- [x] `docs/next/FINDINGS-1.3.0.md`, `ARCHITECTURE.md`, `README.md` y `CLAUDE.md` al día; este plan con sus casillas marcadas.
 - [ ] **Con tu aprobación:** push de la rama y PR de la fase.
 
 ## Comandos de verificación
@@ -979,14 +979,14 @@ Total: **8-10 semanas**.
 
 ## Aceptación
 
-- [ ] OST-400 a OST-408 (con sus subtareas) commiteadas en `JeshuF/next-fase3-a8861c`, cada una con su brief, su informe, el PASS de Opus y su entrada en el log.
+- [x] OST-400 a OST-408 (con sus subtareas) commiteadas en `JeshuF/next-fase3-a8861c`, cada una con su brief, su informe, el PASS de Opus y su entrada en el log.
 - [ ] `TX_BASELINE_REPORT.md` con los datos de `7132b35` y de este build, y el control de regresión del cierre.
-- [ ] `ostinato-cli` importa, exporta, valida y ejecuta con JSON y códigos de salida, y está en la distribución.
-- [ ] Manifiesto en `getCapabilities` y validación antes de tocar el puerto, sin degradar en silencio con un drone 1.3.0.
-- [ ] Intentos, envíos y fallos; secuencia, pérdida, duplicados, reordenamiento, percentiles e IPDV, con definiciones en `ARCHITECTURE.md`.
-- [ ] F-08, F-11 y F-12 en `fixed`; las citas de F-09, F-10 y F-13, corregidas.
-- [ ] Adaptadores TRex STL, TRex ASTF y MoonGen con simuladores, y `ENGINE_ADAPTERS.md` con lo que queda para el laboratorio.
-- [ ] Las cinco configuraciones en verde, sin avisos nuevos ni errores de ASan o UBSan; `tst_compatfixtures` sin regenerar.
+- [x] `ostinato-cli` importa, exporta, valida y ejecuta con JSON y códigos de salida, y está en la distribución.
+- [x] Manifiesto en `getCapabilities` y validación antes de tocar el puerto, sin degradar en silencio con un drone 1.3.0.
+- [x] Intentos, envíos y fallos; secuencia, pérdida, duplicados, reordenamiento, percentiles e IPDV, con definiciones en `ARCHITECTURE.md`.
+- [x] F-08, F-11 y F-12 en `fixed`; las citas de F-09, F-10 y F-13, corregidas.
+- [x] Adaptadores TRex STL, TRex ASTF y MoonGen con simuladores, y `ENGINE_ADAPTERS.md` con lo que queda para el laboratorio.
+- [x] Las cinco configuraciones en verde, sin avisos nuevos ni errores de ASan o UBSan; `tst_compatfixtures` sin regenerar.
 - [ ] Ningún dato personal en los commits; push y PR solo con tu aprobación.
 
 ## Fuera de alcance

@@ -1,6 +1,6 @@
 # Architecture of the current code
 
-Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04; "Build targets", "File formats", "Build and CI", "Tasks already applied" and "Target architecture" updated in OST-107 (Phase 2).
+Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04; "Build targets", "File formats", "Build and CI", "Tasks already applied" and "Target architecture" updated in OST-107 (Phase 2); the RPC, engine, statistics and agent sections and "Tasks already applied", in Phase 3 (OST-401 to OST-408).
 
 Evidence tags: **[observed]** checked in this repository with a `path:line`; **[documented]** from the Plan Maestro (section 16.2) or `CLAUDE.md`; **[not verified]**.
 
@@ -175,7 +175,7 @@ Linux presets `linux-release`, `linux-clang-release` and `linux-asan` are in `CM
 
 ## Tasks already applied
 
-OST-002 `6be5dab`, OST-003 `7d77fde`, OST-004 `474157d`, OST-005 `7ffd90f`, OST-005b `4dec910`, OST-006 `d57e307`, OST-007 `5ba6842`, OST-008 `33a34e5`, OST-009 `6dfbddb`, OST-011 `8c924fe`, QJSEngine port `907649e`; Phase 2: OST-102 `159674b` (capture corpus), OST-101 `7317a68` (Rust toolchain, workspace, CXX smoke test), OST-103 `7a3a83b` (`ost-capture` reader), OST-104 `383af61` (fuzz harness), OST-105 `a212c69` (CXX bridge, C++ adapter), OST-106 `9c6ab43` (Preview import with comparison). See [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) for what each one fixed. **[observed]** in the git history.
+OST-002 `6be5dab`, OST-003 `7d77fde`, OST-004 `474157d`, OST-005 `7ffd90f`, OST-005b `4dec910`, OST-006 `d57e307`, OST-007 `5ba6842`, OST-008 `33a34e5`, OST-009 `6dfbddb`, OST-011 `8c924fe`, QJSEngine port `907649e`; Phase 2: OST-102 `159674b` (capture corpus), OST-101 `7317a68` (Rust toolchain, workspace, CXX smoke test), OST-103 `7a3a83b` (`ost-capture` reader), OST-104 `383af61` (fuzz harness), OST-105 `a212c69` (CXX bridge, C++ adapter), OST-106 `9c6ab43` (Preview import with comparison); Phase 3: OST-400 `c490abd` (TX baseline), OST-401 `125ed99` (`ostinato-cli`), OST-402 `f4846a2` (engine contract and capability manifest), OST-403 `1cba5c2` (PCAP engine), OST-404a `936c502` (scenarios), OST-404b `fdebbbb` (seeded generation), OST-404c `81c337b` (interleaved schedule report), OST-405 `c19c240` (sequence numbers), OST-406a `07624b5` (loss, duplicates, reordering), OST-406b `2e6ee27` (latency percentiles, IPDV), OST-406c `510d0ab` (achieved rate), OST-407a `117e632` (TRex STL), OST-407b `10aca07` (TRex ASTF), OST-407c `09e1a9b` (MoonGen), OST-408 `8710677` (agent, network cards, supervised jobs). See [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) for what each one fixed. **[observed]** in the git history.
 
 ## Target architecture
 
