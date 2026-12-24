@@ -210,6 +210,7 @@ With `"exact_rates": true` the turn is 1 to 100 times the longest gap, and never
 
 - The list is longer, up to 100 times, and so is the memory it takes. If it does not fit, the transmit fails as any list that does not fit: drone never goes back to the usual schedule by itself.
 - Over some 100 Mpps the gaps, which are whole nanoseconds, are already more than 1 % away. Then drone takes the closest turn, and `deviation_pct` says how far it is.
+- The 1 % is that of the schedule. A busy machine makes the whole port late, every stream by the same proportion, and drone does not make up for a wait that took too long: with this option as without it.
 - It is a setting of the port (`Port.exact_interleaved_rates`), off by default. `run --scenario` turns it off in an interleaved port without the key, so that the result does not depend on what the port had; `run --streams` leaves it as it is, as it does with the mode.
 - It needs a drone that announces `exact_interleaved_rates`. Ostinato 1.3.0 does not: the scenario is refused with `unsupported_feature`, before anything changes.
 
