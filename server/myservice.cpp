@@ -272,6 +272,8 @@ void MyService::acquireLease(::google::protobuf::RpcController* controller,
         }
         if (grant.code == "port_busy")
             leases_.release(grant.id);
+        else if (grant.code.isEmpty())
+            leases_.confirm(grant.id);
     }
 
     if (grant.code.isEmpty()) {
@@ -302,8 +304,9 @@ void MyService::releaseLease(::google::protobuf::RpcController* controller,
 
         const auto *call = static_cast<PbRpcController*>(controller);
         const RpcPeer peer = call ? call->peer() : RpcPeer();
+        // One arg(): an IPv6 address can have a scope, "%1"
         stopBroken(leases_.takeAway(ports), QString("taken away by %1:%2")
-                       .arg(peer.address).arg(peer.port));
+                       .arg(peer.address, QString::number(peer.port)));
     }
     else if (!leases_.release(
                  QByteArray::fromStdString(request->lease_id()))) {

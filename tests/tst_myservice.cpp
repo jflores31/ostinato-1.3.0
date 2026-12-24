@@ -1834,6 +1834,38 @@ private slots:
         QVERIFY(acquire(service, b, {0}).has_lease_id());
     }
 
+    // Asking for a lease and not getting it makes nobody a client without one
+    void refusedLeaseStaysLost()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1), b(2);
+        benchPort(0)->keepTransmitting(true);
+        benchPort(1)->keepTransmitting(true);
+        addStream(service, 0);
+        addStream(service, 1);
+        QVERIFY(acquire(service, a, {0, 1}).has_lease_id());
+        testNow = 10000;
+        service.expireLeases();
+        QCOMPARE(ackOf(service, b, "startTransmit", ids({1})).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        QCOMPARE(acquire(service, a, {0, 1}).error_code(),
+                 std::string("port_busy"));
+
+        QCOMPARE(ackOf(service, a, "startTransmit", ids({0})).error_code(),
+                 std::string("lease_expired"));
+        QVERIFY(!benchPort(0)->isTransmitOn());
+
+        // With one it is the owner, and after giving it back, anybody
+        const std::string id = acquire(service, a, {0}).lease_id();
+        QVERIFY(!id.empty());
+        QCOMPARE(release(service, a, id).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QCOMPARE(ackOf(service, a, "startTransmit", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+    }
+
     void capturingPortIsLeased()
     {
         testNow = 0;

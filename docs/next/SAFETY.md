@@ -16,7 +16,7 @@ A client can **lease** one or more ports for a while. Until the lease ends, dron
 - **All the ports of a request or none.** A port that is sending without a lease cannot be leased (`port_busy`); one with a capture in course can.
 - **Term:** from 5 s to 5 min, 30 s if the client does not say. Every call of the owner starts it again, and a call in progress keeps it, however long it takes.
 - **When the owner goes silent** (it was closed, it crashed, the network went down), drone stops what the ports of the lease send, and a capture only if the owner started it. It looks once a second, so that is one term and up to a second later, plus what the engine takes to stop.
-- **A client that lost its lease** gets `lease_expired` in its next change to those ports, until it asks for another one. It does not become a client without a lease: a start that arrives late would send with nobody watching.
+- **A client that lost its lease** gets `lease_expired` in its next change to those ports, until it gets another one; asking and being refused is not enough. It does not become a client without a lease: a start that arrives late would send with nobody watching.
 - **A reconnection does not lose it:** the lease belongs to who has its id, 16 random bytes that drone gives only to the owner and that no log shows. The other clients see the name the owner gave and the time left.
 - **Breaking the lease of another client** is possible on purpose (`releaseLease` with `take_away`), for a client that was forgotten and renews for ever. It breaks the whole lease, not only one port, and stops what its ports send.
 

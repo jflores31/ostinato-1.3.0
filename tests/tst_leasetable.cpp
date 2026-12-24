@@ -312,9 +312,29 @@ private slots:
         t.release(b.id);
         QCOMPARE(t.access(1, 1), Access::Lost);
 
-        QCOMPARE(t.acquire({1}, "ana", 10000, 1).code, QString());
+        // A lease given up before confirming it changes nothing
+        t.release(t.acquire({1, 3}, "ana", 10000, 1).id);
+        QCOMPARE(t.access(1, 1), Access::Lost);
+        QCOMPARE(t.access(3, 1), Access::Free);
+
+        const auto a = t.acquire({1}, "ana", 10000, 1);
+        QCOMPARE(a.code, QString());
         QCOMPARE(t.access(1, 1), Access::Owner);
+        t.confirm(a.id);
+        QCOMPARE(t.access(1, 1), Access::Owner);
+        t.release(a.id);
+        QCOMPARE(t.access(1, 1), Access::Free);
         QCOMPARE(t.access(2, 1), Access::Lost);     // only that port
+    }
+
+    void takenAwayBeforeConfirmingIsLost()
+    {
+        LeaseTable t(clock());
+        const auto a = t.acquire({1}, "ana", 10000, 1);
+        t.takeAway({1});
+        t.stopped({1});
+        t.confirm(a.id);
+        QCOMPARE(t.access(1, 1), Access::Lost);
     }
 
     void closedConnectionLosesNothing()

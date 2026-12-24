@@ -46,9 +46,12 @@ public:
         QList<int> ports;
         QString code, error;    // code empty: granted
     };
-    // All the ports or none. The caller checks that they exist
+    // All the ports or none. The caller checks that they exist, and either
+    // confirms the lease or releases it: what the connection had lost stays
+    // lost until then
     Grant acquire(const QList<int> &ports, const QString &owner, int ttlMs,
                   quint64 connection);
+    void confirm(const QByteArray &id);
     // The lease moves to this connection
     Grant renew(const QByteArray &id, int ttlMs, quint64 connection);
     bool release(const QByteArray &id);

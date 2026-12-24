@@ -103,8 +103,15 @@ LeaseTable::Grant LeaseTable::acquire(const QList<int> &ports,
     grant.ttlMs = boundedTtl(ttlMs);
     leases_.insert(grant.id, {cleanedOwner(owner), grant.ttlMs, connection,
                               grant.ports, nowMs_() + grant.ttlMs});
-    forgetLost(connection, grant.ports);
     return grant;
+}
+
+void LeaseTable::confirm(const QByteArray &id)
+{
+    QMutexLocker lock(&mutex_);
+    const auto it = leases_.constFind(id);
+    if (it != leases_.cend())   // not taken away meanwhile
+        forgetLost(it->connection, it->ports);
 }
 
 LeaseTable::Grant LeaseTable::renew(const QByteArray &id, int ttlMs,
