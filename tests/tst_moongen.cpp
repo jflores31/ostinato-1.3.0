@@ -994,6 +994,47 @@ private slots:
         QCOMPARE(result.error, why);
     }
 
+    // drone does not see the frames of MoonGen: with a list of targets, nothing
+    void engineWithTargetsRefused()
+    {
+        QFile::remove(seenFile());
+        Engine engine(fakeSettings());
+        engine.add(frameStream());
+        SafetyPolicy policy;
+        policy.targets.append(QHostAddress::parseSubnet("10.0.0.0/8"));
+        engine.port.setSafetyPolicy(policy);
+
+        const BackendResult result = engine.backend.prepare();
+
+        QVERIFY(!result.ok);
+        QCOMPARE(result.error,
+                 "drone cannot see the frames of this engine, and "
+                 "Safety/AllowedTargets in drone.ini sets a limit");
+        QVERIFY(!engine.backend.start().ok);
+        QVERIFY(!engine.backend.isStarting());
+        QVERIFY(!QFile::exists(seenFile()));
+    }
+
+    void engineOverTheRateRefused()
+    {
+        QFile::remove(seenFile());
+        Engine engine(fakeSettings());
+        engine.add(bursts(0, 10, 5, 100));  // 1000 packets/s of 64 bytes
+        SafetyPolicy policy;
+        policy.maxBitsPerSec = 100'000;
+        engine.port.setSafetyPolicy(policy);
+
+        const BackendResult result = engine.backend.prepare();
+
+        QVERIFY(!result.ok);
+        QCOMPARE(result.error,
+                 "stream 1 would send 0.672 Mbit/s, over the 0.1 Mbit/s of "
+                 "Safety/MaxRate in drone.ini");
+        QVERIFY(!engine.backend.start().ok);
+        QVERIFY(!engine.backend.isStarting());
+        QVERIFY(!QFile::exists(seenFile()));
+    }
+
     void nothingToSend()
     {
         QFile::remove(seenFile());

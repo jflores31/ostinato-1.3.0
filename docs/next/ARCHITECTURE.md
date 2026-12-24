@@ -168,6 +168,18 @@ A lease (OST-505, [ADR-0006](ADR-0006-controller.md), decision 2) reserves ports
 - **A call in progress keeps its lease.** `MyService::CallMethod()` tells the table when each call starts and ends. It reads the number of the connection first: `done->Run()` deletes the controller.
 - **The end of a lease** (`MyService::stopBroken()`), by the 1 s timer of `Drone` in the main thread or by a `take_away` in the thread of who asks: the table marks the ports as being stopped, which belong to nobody; the service asks all of them to stop, waits for each one, and tells the table, also if a stop fails. So a stop never reaches the traffic of the next owner. For the same reason a start that waits for its engine leaves alone a port that is another one's by then (`waitForEngines()`).
 
+## Limits of the traffic
+
+`Safety/` in `drone.ini` (OST-507a, [ADR-0006](ADR-0006-controller.md), decision 8) limits the rate, the duration and the destinations; what a user sees is in [SAFETY.md](SAFETY.md).
+
+- **The policy** (`SafetyPolicy`, `server/safetypolicy.*`) is pure: it reads the settings, judges a rate and reads a frame. `Drone::init()` reads it before anything else and stops the start if the file or a key is not understood. `MyService` gives it to each port by value before drone listens, so it needs no lock.
+- **Where it is applied:** inside `AbstractPort::updatePacketList()`, the only place that both `build` and `PcapBackend::prepare()` go through. A check in `prepare()` would not see a list that `build` made.
+- **The rate** is worked out from what the TX thread is given (packets, bytes, times cut to microseconds, gap after each set), not from what the streams ask for: by stream in sequential mode, of the whole port in interleaved mode. So a change in how `PcapTxThread` waits has to be made in that count too (`listUsecs()`, `packetSetSeconds()`).
+- **The destinations** are read frame by frame just before `appendToPacketList()`, from the bytes that go out. Later only the trailer of the signature and the L4 checksum change (`server/txpacket.h`).
+- **A list that is refused** is emptied and leaves the port dirty (`RateLimitError` and `TargetError`, in `kPacketListErrors`), so every start builds it again and fails again. The port keeps the reason (`safetyProblem()`), which is read under its lock.
+- **External engines** do not build a list: `ScriptBackend::prepare()` checks the rates of the streams and refuses any list of destinations, so there the refusal comes with the start and not with `build`.
+- **The duration** is a deadline for each port in `MyService`, set only where `start()` has just worked and looked at once a second by `everySecond()`, which stops the ports with the same steps as a lease that ends. It runs in the main thread, so a stop cannot wait for a gap of the TX thread: every wait of that thread goes through `udelayChunked()`, which looks at the stop each 100 ms.
+
 ## Invariants of the GUI (from CLAUDE.md)
 
 - `statsDock` is created at `client/mainwindow.cpp:129-135` and found again by `client/portstatswindow.cpp:349-358` (`findChild` and `tabifyDockWidget`). **[observed]**

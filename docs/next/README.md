@@ -16,7 +16,7 @@ Each row names the document and the Plan Maestro section 16.2 row it answers.
 | [FFI_CONTRACT.md](FFI_CONTRACT.md) | contract v1 of the Rust/C++ bridge of the capture reader: types, ownership, threads, errors, limits, paths | FFI contract (OST-107) |
 | [CAPTURE_FORMAT_SUPPORT.md](CAPTURE_FORMAT_SUPPORT.md) | what `ost-capture` reads and what the Preview import makes of it, with each error code and its text | capture format support (OST-107) |
 | [IMPORT_COMPATIBILITY_REPORT.md](IMPORT_COMPATIBILITY_REPORT.md) | the two PCAP importers on 44 captures, speed and memory, 4.4 GB reader memory, recommendation for Phase 2b | import compatibility (OST-107) |
-| [SAFETY.md](SAFETY.md) | the port leases of drone, for whoever runs one that several people use (OST-505) | safety |
+| [SAFETY.md](SAFETY.md) | the port leases of drone and the limits of what it sends, for whoever runs one that several people use (OST-505, OST-507a) | safety |
 | [SCENARIO_FORMAT.md](SCENARIO_FORMAT.md) | the scenario documents of `ostinato-cli`: keys, rate units, duration, limits, issue codes and an example (OST-404a) | scenario format |
 | [TX_BASELINE_REPORT.md](TX_BASELINE_REPORT.md) | the TX before OST-403 and OST-405: benchmarks of the TX helpers and of the packet list build, the loopback measurement of `7132b35` and this build, and the check at the end of Phase 3 | TX baseline (OST-400) |
 | [ENGINE_ADAPTERS.md](ENGINE_ADAPTERS.md) | the external traffic engines of drone: TRex STL and ASTF, and MoonGen, their settings, what they send and refuse, and what a laboratory has to check (OST-407a to OST-407c) | engine adapters |

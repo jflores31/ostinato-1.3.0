@@ -172,8 +172,8 @@ void PcapTxThread::loopNextPacketSet(qint64 size, qint64 repeats,
         return;
 
     currentPacketSequence_->repeatCount_ = repeats;
-    currentPacketSequence_->usecDelay_ =
-            usecFromSecNsec(repeatDelaySec, repeatDelayNsec);
+    setDelay_ = usecFromSecNsec(repeatDelaySec, repeatDelayNsec);
+    currentPacketSequence_->usecDelay_ = setDelay_;
 
     repeatSize_ = size;
 }
@@ -204,6 +204,14 @@ bool PcapTxThread::appendToPacketList(long sec, long nsec,
         if (!appendPacketSequence(repeatSize_ > packetCount_ ?
                                   repeatSize_ - packetCount_ : 0))
             return false;
+        // The wait of the set goes with its last sequence; the others keep
+        // the gap to the next one
+        currentPacketSequence_->usecDelay_ = setDelay_;
+        // The sequences of a set repeat together. Counted here: with empty
+        // frames the set never reaches repeatSize_
+        if (repeatSize_ > 0)
+            packetSequenceList_[repeatSequenceStart_]->repeatSize_ =
+                    packetSequenceList_.size() - repeatSequenceStart_;
 
         // Validate that the pkt will fit inside the new currentSendQueue_
         Q_ASSERT(currentPacketSequence_->hasFreeSpace(
@@ -231,20 +239,6 @@ bool PcapTxThread::appendToPacketList(long sec, long nsec,
     {
         qDebug("repeatSequenceStart_=%d, repeatSize_ = %llu",
                 repeatSequenceStart_, repeatSize_);
-
-        // Set the packetSequence repeatSize
-        Q_ASSERT(repeatSequenceStart_ >= 0);
-        Q_ASSERT(repeatSequenceStart_ < packetSequenceList_.size());
-
-        if (currentPacketSequence_ != packetSequenceList_[repeatSequenceStart_])
-        {
-            PacketSequence *start = packetSequenceList_[repeatSequenceStart_];
-
-            currentPacketSequence_->usecDelay_ = start->usecDelay_;
-            start->usecDelay_ = 0;
-            start->repeatSize_ =
-                    packetSequenceList_.size() - repeatSequenceStart_;
-        }
 
         repeatSize_ = 0;
 
@@ -483,7 +477,11 @@ _restart:
                 if (ret >= 0) {
                     qint64 usecs = seq->usecDelay_ + overHead;
                     if (usecs > 0) {
-                        udelayChunked(udelayFn_, usecs);
+                        udelayChunked(udelayFn_, usecs, stop_);
+                        if (stop_) {    // in the gap: nothing else is sent
+                            stop_ = false;
+                            goto _exit;
+                        }
                         overHead = 0;
                     } else
                         overHead = usecs;
@@ -504,7 +502,11 @@ _restart:
         qint64 usecs = qint64(loopDelay_) + overHead;
 
         if (usecs > 0) {
-            udelayChunked(udelayFn_, usecs);
+            udelayChunked(udelayFn_, usecs, stop_);
+            if (stop_) {
+                stop_ = false;
+                goto _exit;
+            }
             overHead = 0;
         } else
             overHead = usecs;
@@ -657,7 +659,9 @@ int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
             Q_ASSERT(overHead <= 0);
             usec += overHead;
             if (usec > 0) {
-                udelayChunked(udelayFn_, usec);
+                udelayChunked(udelayFn_, usec, stop_);
+                if (stop_)
+                    return -2;
                 overHead = 0;
             } else
                 overHead = usec;

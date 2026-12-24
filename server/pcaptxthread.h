@@ -97,6 +97,7 @@ private:
     int repeatSequenceStart_;
     quint64 repeatSize_;
     quint64 packetCount_;
+    qint64 setDelay_{0};    // usecs to wait after the current packet set
 
     QList<PacketSequence*> packetSequenceList_;
     PacketListMemory packetListMemory_;

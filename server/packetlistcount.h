@@ -30,6 +30,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // positions of its T-Tag markers. Everything is 64 bits: on Windows 'ulong'
 // has 32.
 
+// The longest gap of a packet list, so that it and its sums fit in 64 bits
+constexpr double kMaxGapNs = 1e18;
+
 struct PacketSetSplit {
     quint64 n = 0;  // repeats of the set of x packets
     quint64 x = 0;  // packets in the set; 0 when n is 0
@@ -289,7 +292,6 @@ inline InterleavedPlan interleavedPlan(const QList<InterleavedRate> &rates,
                                        bool exactRates = false)
 {
     constexpr quint64 kNoGap = ~quint64(0);
-    constexpr double kMaxGapNs = 1e18; // so that it fits in 64 bits
     InterleavedPlan plan;
     quint64 minGap = kNoGap;
     quint64 duration = 1000; // ns

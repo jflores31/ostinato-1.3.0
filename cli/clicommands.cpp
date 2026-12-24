@@ -485,6 +485,7 @@ struct Target
     bool started = false;
     bool streamStats = false;   // of the scenario: turned on and reported
     bool receive = false;       // and nothing else: it is not started
+    bool externalEngine = false; // as the manifest of the port says
 };
 
 // The port a failure of a scenario is about; --streams has only one
@@ -966,9 +967,10 @@ CliExit transmit(QList<Target> &targets, int timeoutSeconds,
                 *t.client, t.port.port_id().id(), &t.stats, doc);
             if (read != CliExit::Ok)
                 return named(t, read, doc);
-            // an external engine that broke
+            // an external engine that broke, or drone's limit of time
             if (!isOn(t) && t.stats.has_tx_error())
-                return named(t, fail(doc, CliExit::Refused, "engine_failed",
+                return named(t, fail(doc, CliExit::Refused,
+                    t.externalEngine ? "engine_failed" : "transmit_stopped",
                     QString::fromStdString(t.stats.tx_error())), doc);
             if (!isOn(t) && t.seconds == 0)
                 t.seconds = clock.elapsed() / 1000.0;
@@ -1122,6 +1124,7 @@ CliExit portEngine(Target &t, EngineCapabilities *engine, QJsonObject &doc)
     const quint32 portId = t.port.port_id().id();
     QString warning;
     *engine = portCapabilities(capabilities, portId, &warning);
+    t.externalEngine = engine->engineId != "pcap";
     if (!warning.isEmpty())
         addWarning(doc, (t.agent.isEmpty() ? QString() : t.agent + ' ')
                             + QStringLiteral("port %1: %2")

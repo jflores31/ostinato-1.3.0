@@ -43,3 +43,53 @@ What a lease does **not** do:
 - Leases are in memory: a drone that restarts has none, and it is not sending anything either.
 
 `RpcServer/StopTransmitOnLastDisconnect` in `drone.ini` is another thing and goes on as before: it stops every port when the last client leaves, leased or not.
+
+## Limits of what drone sends
+
+Whoever runs drone can set, in `drone.ini`, how fast, how long and where to it sends. Without these keys there is no limit. No client can change them or see them: it gets an error that names the key.
+
+```ini
+[Safety]
+MaxRate=100
+MaxPacketRate=50000
+MaxDuration=600
+AllowedTargets=10.0.0.0/8, 2001:db8::/32
+AllowNonIp=false
+```
+
+| Key | What it limits | Not set, or 0 |
+|---|---|---|
+| `Safety/MaxRate` | Mbit/s that a port sends, counted on the line: with FCS, preamble and gap between frames | no limit |
+| `Safety/MaxPacketRate` | packets/s that a port sends | no limit |
+| `Safety/MaxDuration` | seconds, a whole number, that a port sends without a new start | no limit |
+| `Safety/AllowedTargets` | destinations: addresses and subnets, IPv4 and IPv6, separated by commas | any destination (it cannot be empty: take the key out) |
+| `Safety/AllowNonIp` | with a list of destinations, whether frames that are not IP or ARP go out | no |
+
+- **drone never lowers a rate by itself.** What goes over a limit does not start, and the error says which stream it is, how much it would send and which key stops it.
+- The error comes when the stream is applied, and again at each start. For an external engine (TRex, MoonGen) it comes only at the start.
+- **A setting that drone does not understand stops its start:** a value that is wrong, a key of `Safety/` that does not exist (also one with another case, as `[safety]`), or a `drone.ini` that cannot be read or has a line without `=`. Going on without the limit would be worse, and the same goes for the token.
+
+### The rate
+
+- It is the one of the frames that drone is going to send, after it builds them, and not the one that was asked for. In sequential mode, that of each stream; in interleaved mode, that of the whole port. The interleaved schedule can send more than the streams ask for: the error says so, and `exact_interleaved_rates` of the port corrects it.
+- The gaps between packets are whole microseconds, so a high rate comes out faster than asked: bursts of 1 packet at 150 000 a second go at 166 667. The limit counts what comes out.
+- There is 1 % of margin, for a stream that asks for just the limit.
+- A stream at top speed does not start with a limit of rate, whatever the interface can do.
+- It is an average. The frames of a burst go out together, and after a pause of the system drone catches up.
+
+### The destinations
+
+- drone reads each frame just before it puts it in the list to send, with its variable fields and its scripts already applied.
+- **What it looks at** is the destination of the outer IPv4 or IPv6 header, after 0 to 4 VLAN tags, and in ARP the address that is asked for. Multicast and broadcast have to be in the list too.
+- A frame that is cut, or that says one thing and holds another, does not go out, not even with `AllowNonIp`.
+- **What it does not look at:** what is inside a tunnel (VXLAN, GRE), an IPv6 routing header, and the MAC address. The list says to which address, not to which machine.
+- With `AllowNonIp=true`, MPLS, PPPoE and a VLAN tag inside LLC/SNAP go out without being read, and they can carry IP.
+- A port that is not Ethernet (a tunnel interface) and an external engine (TRex, MoonGen) do not start with a list of destinations: drone cannot read their frames.
+
+### The duration
+
+- drone looks once a second, so a port stops up to a second late, plus what its engine takes. The time an external engine takes to start does not count.
+- `getStats` says why (`stopped after 600 s, the limit of Safety/MaxDuration`), and `ostinato-cli run` ends with the error `transmit_stopped`.
+- A client can start again: it limits what was forgotten, not the total. With a lease, only its owner can.
+
+What the limits do **not** cover: what emulated devices send by themselves (answers to ARP, NDP and ping, and the questions for neighbors and gateways).

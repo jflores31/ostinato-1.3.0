@@ -30,10 +30,13 @@ struct FrameValueAttrib
         OutOfMemoryError      = 0x4,
         MemoryLimitError      = 0x8,
         TooManyStepsError     = 0x10,
+        RateLimitError        = 0x20,   // over a limit of Safety/ in drone.ini
+        TargetError           = 0x40,   // not in Safety/AllowedTargets
     };
     // The failures that leave the packet list empty
     static constexpr int kPacketListErrors =
-        OutOfMemoryError | MemoryLimitError | TooManyStepsError;
+        OutOfMemoryError | MemoryLimitError | TooManyStepsError
+        | RateLimitError | TargetError;
     Q_DECLARE_FLAGS(ErrorFlags, ErrorFlag);
     ErrorFlags errorFlags{0};
     // TODO?: int len;

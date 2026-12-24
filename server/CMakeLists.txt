@@ -52,6 +52,7 @@ qt_add_executable(drone
     linuxport.cpp
     linuxutils.cpp
     params.cpp
+    safetypolicy.cpp
     streamtiming.cpp
     turbo.cpp
     winhostdevice.cpp

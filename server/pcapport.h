@@ -39,6 +39,11 @@ public:
 
     void init();
 
+    // DLT_NULL: the loopback adapter of Npcap, which takes Ethernet frames
+    virtual bool framesAreEthernet() const {
+        return linkType_ == DLT_EN10MB || linkType_ == DLT_NULL;
+    }
+
     virtual bool hasExclusiveControl() { return false; }
     virtual bool setExclusiveControl(bool /*exclusive*/) { return false; }
 
@@ -197,6 +202,7 @@ private:
     bool startStreamStatsTracking();
     bool stopStreamStatsTracking();
 
+    int linkType_{-1};      // unknown: not read as Ethernet
     PcapTransmitter *transmitter_;
     PortCapturer    *capturer_;
     EmulationTransceiver *emulXcvr_;

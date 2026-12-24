@@ -20,7 +20,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _SERVER_ABSTRACT_PORT_H
 #define _SERVER_ABSTRACT_PORT_H
 
+#include "../common/framevalueattrib.h"
 #include "../common/protocol.pb.h"
+#include "safetypolicy.h"
 #include "seqtracker.h"
 #include "streamstats.h"
 #include "streamtiming.h"
@@ -119,6 +121,14 @@ public:
             uint repeatInterval) = 0;
     virtual int updatePacketList();
 
+    // The limits of drone.ini: given before drone listens, never changed
+    void setSafetyPolicy(SafetyPolicy policy) { safety_ = std::move(policy); }
+    const SafetyPolicy &safetyPolicy() const { return safety_; }
+    // Why the last packet list was refused by them; empty if it was not
+    const QString &safetyProblem() const { return safetyProblem_; }
+    // Whether the frames the port sends can be read as Ethernet
+    virtual bool framesAreEthernet() const { return true; }
+
     // Packet list memory limit in bytes (0 = no limit), and whether the last
     // packet list build stopped at it
     virtual void setPacketListMemoryLimit(quint64 /*bytes*/) {}
@@ -127,6 +137,8 @@ public:
 
     // Largest packet of the packet list, in bytes
     static const int kMaxPktSize = 16384;
+    // Bytes on the line of a frame of 'length' without its FCS
+    static quint64 wireBytes(int length);
 
     virtual void startTransmit() = 0;
     virtual void stopTransmit() = 0;
@@ -186,6 +198,12 @@ protected:
     // if the packet list memory limit was reached, OutOfMemoryError if not
     int packetListAppendFailed();
 
+    // For a list the safety policy refuses: empties it, keeps why and returns
+    // the flag
+    int refusePacketList(FrameValueAttrib::ErrorFlag flag,
+                         const QString &problem);
+    QString targetProblem(const uchar *frame, int length, uint streamId) const;
+
     bool isUsable_;
     OstProto::Port          data_;
     OstProto::LinkState     linkState_;
@@ -209,6 +227,9 @@ private:
             double txDuration, OstProto::StreamStatsList *stats);
 
     bool    isSendQueueDirty_;
+
+    SafetyPolicy safety_;
+    QString safetyProblem_;
 
     uchar   pktBuf_[kMaxPktSize];
 

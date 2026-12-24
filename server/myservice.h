@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "../common/protocol.pb.h"
 #include "../rpc/sharedprotobufmessage.h"
 #include "leasetable.h"
+#include "safetypolicy.h"
 
 #include <QByteArray>
 #include <QList>
@@ -54,6 +55,9 @@ public:
     // connection thread exists; after that it is only read, from the
     // connection threads, so it needs no lock.
     void setRpcTokens(const QList<QByteArray> &tokens) { rpcTokens_ = tokens; }
+
+    // The limits of drone.ini, given to every port. Set once, like the tokens
+    void setSafetyPolicy(const SafetyPolicy &policy);
 
     // How long startTransmit() waits for the engines it started (tests)
     void setEngineStartTimeout(int msecs) { engineStartTimeoutMs_ = msecs; }
@@ -207,6 +211,9 @@ public:
         ::google::protobuf::Closure* done);
     //! Stops what the leases that expired leave. Runs in the caller's thread.
     void expireLeases();
+    //! drone's 1 s timer: expireLeases(), then the ports that have transmitted
+    //! for Safety/MaxDuration. Runs in the caller's thread.
+    void everySecond();
     //! The end of a connection (RpcPeer::connectionId)
     void connectionClosed(quint64 connectionId);
 
@@ -234,6 +241,15 @@ private:
     // Stops the ports of these leases; 'how' ends the line logged for each one
     void stopBroken(const QList<LeaseTable::Broken> &broken,
         const QString &how);
+    // Stops those of these ports for which due() holds, and tells stopped() of
+    // each one and whether it was transmitting; both run under the write lock of
+    // the port, never held while another port is waited for. Returns those that
+    // were transmitting
+    QList<int> stopPorts(const QList<int> &ports,
+        const std::function<bool(int)> &due,
+        const std::function<void(int, bool)> &stopped);
+    // When a transmit that starts now is to be cut, on the clock of nowMs_
+    qint64 transmitDeadline() const;
 
     /* 
      * NOTES:
@@ -253,7 +269,14 @@ private:
     // with the lease. Under the write lock of the port, as portInfo
     QList<bool> ownerCapture_;
 
+    std::function<qint64()> nowMs_;     // of the leases and of the time limit
+    // Safety/MaxDuration, under the write lock of the port: when its transmit
+    // is to be cut (0: never), and whether the last one was
+    QList<qint64> txDeadline_;
+    QList<bool> txCut_;
+
     QList<QByteArray> rpcTokens_;
+    SafetyPolicy safety_;
     static constexpr int kEngineStartTimeoutMs = 10000;
     int engineStartTimeoutMs_ = kEngineStartTimeoutMs;
 };

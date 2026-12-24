@@ -600,6 +600,22 @@ std::string stateOf(MyService &service)
         + std::to_string(benchPort(0)->startCalls());
 }
 
+// A limit on how long a port may transmit, and nothing else
+SafetyPolicy lasting(int seconds)
+{
+    SafetyPolicy policy;
+    policy.maxTransmitSeconds = seconds;
+    return policy;
+}
+
+void stopOne(MyService &service, uint port)
+{
+    OstProto::PortIdList request = ids({port});
+    OstProto::Ack ack;
+    service.stopTransmit(nullptr, &request, &ack,
+                         google::protobuf::NewCallback(&nothing));
+}
+
 // Holds the thread that calls the hook of a port, the first time only. The
 // port outlives it: the hook goes with the gate
 struct Gate
@@ -1125,6 +1141,32 @@ private slots:
 
         QCOMPARE(result.ack.status(), OstProto::Ack::kRpcSuccess);
         QCOMPARE(result.notified, (QList<uint>{0, 1}));
+    }
+
+    // A list the build call did not make is not sent by the next transmit
+    void buildDoesNotHideTheRefusal()
+    {
+        MyService service;
+        SafetyPolicy policy;
+        policy.maxPacketsPerSec = 0.5;
+        service.setSafetyPolicy(policy);
+        addStream(service, 0);      // 1 packet/s
+        const std::string refusal(
+            "Port 0: stream 1 would send 1 packets/s, over the 0.5 of "
+            "Safety/MaxPacketRate in drone.ini\n");
+
+        OstProto::BuildConfig request;
+        request.mutable_port_id()->set_id(0);
+        OstProto::Ack built;
+        service.build(nullptr, &request, &built,
+                      google::protobuf::NewCallback(&nothing));
+
+        QCOMPARE(built.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(built.notes(), refusal);
+        const OstProto::Ack started = startTransmit(service, 0);
+        QCOMPARE(started.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(started.notes(), refusal);
+        QCOMPARE(benchPort(0)->startCalls(), 0);
     }
 
     // The texts are those of 1.3.0, byte for byte
@@ -2072,6 +2114,219 @@ private slots:
         // Two replies and two requests carry it
         QCOMPARE(all.count("lease_id: "), 4);
         QCOMPARE(all.count("lease_id: \"<redacted>\""), 4);
+    }
+
+    void durationStopsContinuousStream_data()
+    {
+        QTest::addColumn<int>("limit");     // Safety/MaxDuration, 0: none
+        QTest::newRow("5 s") << 5;
+        QTest::newRow("no limit") << 0;
+    }
+
+    void durationStopsContinuousStream()
+    {
+        QFETCH(int, limit);
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(limit));
+        BenchPort *bench = benchPort(0);
+        bench->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        testNow = 4999;
+        service.everySecond();
+        QVERIFY(bench->isTransmitOn());
+
+        testNow = 5000;
+        service.everySecond();
+        QCOMPARE(bench->isTransmitOn(), limit == 0);
+
+        testNow = 3600000;
+        service.everySecond();
+        QCOMPARE(bench->isTransmitOn(), limit == 0);
+        QCOMPARE(bench->stopCalls(), limit ? 1 : 0);
+    }
+
+    void repeatedStartDoesNotExtendIt()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(5));
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        testNow = 4000;
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        testNow = 5000;
+        service.everySecond();
+
+        QVERIFY(!benchPort(0)->isTransmitOn());
+    }
+
+    void durationSparesTheNextTransmit()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(5));
+        for (int id = 0; id < 2; id++) {
+            benchPort(id)->keepTransmitting(true);
+            addStream(service, uint(id));
+            QCOMPARE(startTransmit(service, uint(id)).status(),
+                     OstProto::Ack::kRpcSuccess);
+        }
+
+        // Stopped and started again: the new transmit has its own term
+        testNow = 4000;
+        stopOne(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        testNow = 5000;
+        service.everySecond();
+        QVERIFY(benchPort(0)->isTransmitOn());
+        QVERIFY(!benchPort(1)->isTransmitOn());
+
+        // A port that ends and starts again while another one is being
+        // stopped, after all were asked to stop, is left alone
+        QCOMPARE(startTransmit(service, 1).status(),
+                 OstProto::Ack::kRpcSuccess);
+        const int stops = benchPort(1)->stopCalls();
+        testNow = 10000;    // both are due
+        Gate gate(benchPort(0));    // its stop stays in it
+        std::unique_ptr<QThread> tick(QThread::create(
+            [&]() { service.everySecond(); }));
+        const auto join = qScopeGuard([&]() {
+            gate.go.release();
+            tick->wait();
+        });
+        tick->start();
+        QVERIFY(gate.entered.tryAcquire(1, 5000));
+        benchPort(1)->finishTransmit();
+        QCOMPARE(startTransmit(service, 1).status(),
+                 OstProto::Ack::kRpcSuccess);
+        gate.go.release();
+        QVERIFY(tick->wait(5000));
+
+        QVERIFY(!benchPort(0)->isTransmitOn());
+        QVERIFY(benchPort(1)->isTransmitOn());
+        QCOMPARE(benchPort(1)->stopCalls(), stops);
+        QCOMPARE(portStats(service, 1).tx_error(), std::string());
+    }
+
+    void durationLeavesTheLease()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(5));
+        Caller a(1), b(2);
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());   // for 10 s
+        ackOf(service, a, "startTransmit", ids({0}));
+        ackOf(service, a, "startCapture", ids({0}));
+
+        testNow = 5000;
+        service.everySecond();
+
+        QVERIFY(!benchPort(0)->isTransmitOn());
+        QVERIFY(benchPort(0)->isCaptureOn());   // only the transmit is cut
+        QCOMPARE(portStats(service, 0).state().lease_owner(),
+                 std::string("ana"));
+        QCOMPARE(ackOf(service, b, "startTransmit", ids({0})).error_code(),
+                 std::string("port_leased"));
+        QCOMPARE(ackOf(service, a, "startTransmit", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY(benchPort(0)->isTransmitOn());
+
+        testNow = 20000;    // the same timer expires the leases
+        service.everySecond();
+        QVERIFY(!portStats(service, 0).state().has_lease_owner());
+    }
+
+    void startingEngineIsNotCounted()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(5));
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        engineStarting = true;
+        const auto restore = qScopeGuard([]() { engineStarting = false; });
+        testNow = 100000;
+        service.everySecond();
+        QVERIFY(benchPort(0)->isTransmitOn());
+
+        engineStarting = false;
+        testNow = 104999;
+        service.everySecond();
+        QVERIFY(benchPort(0)->isTransmitOn());
+        testNow = 105000;
+        service.everySecond();
+        QVERIFY(!benchPort(0)->isTransmitOn());
+    }
+
+    void cutTransmitTellsWhy()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(5));
+        BenchPort *bench = benchPort(0);
+        bench->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY(!portStats(service, 0).has_tx_error());
+
+        testNow = 5000;
+        service.everySecond();
+
+        const std::string why =
+            "stopped after 5 s, the limit of Safety/MaxDuration";
+        QCOMPARE(portStats(service, 0).tx_error(), why);
+        QVERIFY(!portStats(service, 1).has_tx_error());
+        // Neither clearing the counters nor a refused start takes it away
+        OstProto::PortIdList request = ids({0});
+        OstProto::Ack cleared;
+        service.clearStats(nullptr, &request, &cleared,
+                           google::protobuf::NewCallback(&nothing));
+        QCOMPARE(portStats(service, 0).tx_error(), why);
+        bench->setPacketListMemoryLimit(1);
+        bench->setDirty();
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcError);
+        QCOMPARE(portStats(service, 0).tx_error(), why);
+
+        bench->setPacketListMemoryLimit(0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY(!portStats(service, 0).has_tx_error());
+    }
+
+    // It ended on its own before its term: nothing was cut
+    void finishedTransmitIsNotMarkedAsCut()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(5));
+        BenchPort *bench = benchPort(0);
+        bench->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        bench->finishTransmit();
+
+        testNow = 5000;
+        service.everySecond();
+
+        QVERIFY(!portStats(service, 0).has_tx_error());
+        QCOMPARE(bench->stopCalls(), 0);
     }
 };
 

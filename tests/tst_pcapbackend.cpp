@@ -23,13 +23,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // permissions
 
 #include "benchport.h"
+#include "eth2.pb.h"
 #include "framevalueattrib.h"
+#include "ip4.pb.h"
 #include "mac.pb.h"
 #include "pcapbackend.h"
 #include "pcaptxstats.h"
 #include "protocolmanager.h"
 #include "statstuple.h"
 #include "streambase.h"
+#include "userscript.pb.h"
 #include "version.h"
 
 #ifdef Q_OS_LINUX
@@ -42,8 +45,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QThread>
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
+
+using Setup = std::function<void(BenchPort&)>;
+Q_DECLARE_METATYPE(Setup)
 
 extern ProtocolManager *OstProtocolManager;
 
@@ -147,6 +154,117 @@ void addEmptyVariableStream(BenchPort &port)
     port.setDirty();
 }
 
+SafetyPolicy limits(double mbits, double pps)
+{
+    SafetyPolicy policy;
+    policy.maxBitsPerSec = mbits * 1e6;
+    policy.maxPacketsPerSec = pps;
+    return policy;
+}
+
+SafetyPolicy targets(const QString &subnet)
+{
+    SafetyPolicy policy;
+    policy.targets.append(QHostAddress::parseSubnet(subnet));
+    return policy;
+}
+
+void addProto(BenchPort &port, const OstProto::Stream &proto)
+{
+    auto *stream = new StreamBase(port.id());
+    stream->protoDataCopyFrom(proto);
+    stream->setId(quint32(port.streamCount() + 1));
+    stream->setOrdinal(quint32(port.streamCount()));
+    port.addStream(stream);
+    port.setDirty();
+}
+
+// 'variants' frame lengths from 64 bytes, sent in turn: 'count' packets at
+// 'rate' per second, or, with 'burstSize', 'count' bursts of it, 'rate' per
+// second
+OstProto::Stream varied(int variants, double rate, quint32 count,
+                        quint32 burstSize = 0)
+{
+    OstProto::Stream proto;
+    OstProto::StreamCore *core = proto.mutable_core();
+    core->set_is_enabled(true);
+    core->set_frame_len(64);
+    if (variants > 1) {
+        core->set_len_mode(OstProto::StreamCore::e_fl_inc);
+        core->set_frame_len_min(64);
+        core->set_frame_len_max(quint32(64 + variants - 1));
+    }
+    OstProto::StreamControl *control = proto.mutable_control();
+    if (burstSize) {
+        control->set_unit(OstProto::StreamControl::e_su_bursts);
+        control->set_bursts_per_sec(rate);
+        control->set_packets_per_burst(burstSize);
+        control->set_num_bursts(count);
+    } else {
+        control->set_num_packets(count);
+        control->set_packets_per_sec(rate);
+    }
+    return proto;
+}
+
+qint64 ns(long sec, long nsec) { return qint64(sec) * 1000000000 + nsec; }
+
+// The times of the list: "repeats delay: time/length ..." for each set
+QStringList timesOf(const BenchPort &port)
+{
+    QStringList lines;
+    for (const BenchPort::Set &set : port.sets) {
+        QString line = QString("%1 %2:").arg(set.repeats)
+                           .arg(ns(set.delaySec, set.delayNsec));
+        for (const BenchPort::Sent &sent : set.packets)
+            line += QString(" %1/%2").arg(ns(sent.sec, sent.nsec))
+                        .arg(sent.frame.size());
+        lines.append(line);
+    }
+    return lines;
+}
+
+QByteArray bytesOf(const BenchPort &port)
+{
+    QByteArray bytes;
+    for (const BenchPort::Set &set : port.sets)
+        for (const BenchPort::Sent &sent : set.packets)
+            bytes += sent.frame;
+    return bytes;
+}
+
+// Ethernet II + IPv4 to 'destination' + UDP, with fixed MAC addresses;
+// 'hosts' destinations from it, one in each packet
+OstProto::Stream ipStream(quint32 destination, int hosts)
+{
+    OstProto::Stream proto = varied(1, 1000, quint32(hosts));
+    for (int id : {OstProto::Protocol::kMacFieldNumber,
+                   OstProto::Protocol::kEth2FieldNumber,
+                   OstProto::Protocol::kIp4FieldNumber,
+                   OstProto::Protocol::kUdpFieldNumber}) {
+        OstProto::Protocol *protocol = proto.add_protocol();
+        protocol->mutable_protocol_id()->set_id(id);
+        if (id == OstProto::Protocol::kMacFieldNumber) {
+            OstProto::Mac *mac = protocol->MutableExtension(OstProto::mac);
+            mac->set_dst_mac_mode(OstProto::Mac::e_mm_fixed);
+            mac->set_dst_mac(2);
+            mac->set_src_mac_mode(OstProto::Mac::e_mm_fixed);
+            mac->set_src_mac(1);
+        }
+        if (id == OstProto::Protocol::kIp4FieldNumber) {
+            OstProto::Ip4 *ip = protocol->MutableExtension(OstProto::ip4);
+            ip->set_src_ip(0x0a000001);
+            ip->set_dst_ip(destination);
+            if (hosts > 1) {
+                ip->set_dst_ip_mode(OstProto::Ip4::e_im_inc_host);
+                ip->set_dst_ip_count(quint32(hosts));
+                ip->set_dst_ip_mask(0xffff0000);
+            }
+        }
+    }
+    return proto;
+}
+
 // A stream with that core is not sent: prepare() fails naming 'reason', with
 // a list already built too, and nothing is started
 void expectRefused(const OstProto::StreamCore &core, const QString &reason)
@@ -214,6 +332,323 @@ private slots:
         QCOMPARE(packetListErrorText(E::UnresolvedDstMacError, 0),
                  "Destination mac resolve failed for one or more streams - "
                  "possible ARP/ND failure");
+        QCOMPARE(packetListErrorText(E::RateLimitError, 0, "why"), "why");
+        QCOMPARE(packetListErrorText(E::TargetError | E::UnresolvedDstMacError,
+                                     0, "why"), "why");
+    }
+
+    void rateOverLimitRefused_data()
+    {
+        QTest::addColumn<Setup>("setup");
+        QTest::addColumn<double>("mbits");
+        QTest::addColumn<double>("pps");
+        QTest::addColumn<QString>("problem");   // empty: the list is built
+
+        const auto row = [](const char *name, Setup setup, double mbits,
+                            double pps, const QString &problem) {
+            QTest::newRow(name) << setup << mbits << pps << problem;
+        };
+        const auto stream = [](double rate, int frameLen = 64) -> Setup {
+            return [=](BenchPort &port) {
+                addRateStream(port, rate, frameLen);
+            };
+        };
+        const auto burst = [](double rate, quint32 size, quint32 count) {
+            return Setup([=](BenchPort &port) {
+                addRateStream(port, rate, 64, size, count);
+            });
+        };
+        const auto interleaved = [](const QList<double> &rates,
+                                    bool exact = false) {
+            return Setup([=](BenchPort &port) {
+                setInterleaved(port);
+                OstProto::Port config;
+                config.set_exact_interleaved_rates(exact);
+                port.modify(config);
+                for (double rate : rates)
+                    addRateStream(port, rate);
+            });
+        };
+        const QString overPps("stream 1 would send %1 packets/s, over the %2 "
+                              "of Safety/MaxPacketRate in drone.ini");
+        const QString overBits("stream 1 would send %1 Mbit/s, over the %2 "
+                               "Mbit/s of Safety/MaxRate in drone.ini");
+        const QString topSpeed("stream %1 is at top speed, and Safety/%2 in "
+                               "drone.ini sets a limit: give it a rate");
+        const QString schedule("the schedule of the port would send %1 "
+                               "packets/s, over the %2 of "
+                               "Safety/MaxPacketRate in drone.ini");
+
+        row("packets", stream(1000), 0, 500, overPps.arg("1000", "500"));
+        row("bits", stream(10000, 1250), 100, 0,
+            overBits.arg("101.6", "100"));
+        row("bursts", burst(100, 10, 1), 0, 500, overPps.arg("1000", "500"));
+        row("top speed, bits", stream(0), 100, 0,
+            topSpeed.arg("1", "MaxRate"));
+        row("top speed, packets", stream(0), 0, 100,
+            topSpeed.arg("1", "MaxPacketRate"));
+        row("at the limit", stream(1000), 0, 1000, QString());
+        row("at the limit, 3 packets/s", stream(3), 0, 3, QString());
+        row("at the limit, 81274 packets/s", [](BenchPort &port) {
+            port.setMinPacketSetSize(256);
+            addProto(port, varied(1, 81274, 25600));
+        }, 0, 81274, QString());
+        row("at the limit, bursts", burst(100, 10, 1), 0, 1000, QString());
+        // Only the first length, the longest, is ever sent
+        row("shrinking length, one packet", [](BenchPort &port) {
+            OstProto::Stream proto = varied(1, 1000, 1);
+            proto.mutable_core()->set_len_mode(OstProto::StreamCore::e_fl_dec);
+            proto.mutable_core()->set_frame_len_min(64);
+            proto.mutable_core()->set_frame_len_max(1518);
+            addProto(port, proto);
+        }, 10, 0, overBits.arg("12.304", "10"));
+        row("IMIX under the limit", [](BenchPort &port) {
+            OstProto::Stream proto = varied(1, 1000, 1200);
+            proto.mutable_core()->set_len_mode(
+                OstProto::StreamCore::e_fl_list);
+            for (const auto &[length, weight] : {std::pair(64, 7),
+                     std::pair(570, 4), std::pair(1518, 1)}) {
+                auto *entry = proto.mutable_core()->add_length_list();
+                entry->set_length(quint32(length));
+                entry->set_weight(quint32(weight));
+            }
+            addProto(port, proto);
+        }, 5, 0, QString());
+        row("disabled stream", [](BenchPort &port) {
+            addRateStream(port, 1000);
+            addRateStream(port, 0);
+            port.streamAtIndex(1)->setEnabled(false);
+        }, 100, 2000, QString());
+        // Gaps of 6, 1 and 0 us once cut: more goes out than is asked for
+        row("bursts of 1 at 150000", burst(150000, 1, 1000), 0, 160000,
+            overPps.arg("166666.6667", "160000"));
+        row("bursts of 1 at 526000", burst(526000, 1, 1000), 0, 600000,
+            overPps.arg("1000000", "600000"));
+        row("bursts of 1 at 1488095", burst(1488095, 1, 1000), 0, 1500000,
+            topSpeed.arg("1", "MaxPacketRate"));
+        row("interleaved", interleaved({1000, 1000}), 0, 1500,
+            schedule.arg("2000", "1500"));
+        row("interleaved, at the limit", interleaved({1000, 1000}), 0, 2000,
+            QString());
+        row("interleaved, top speed", interleaved({1000, 0}), 0, 5000,
+            topSpeed.arg("2", "MaxPacketRate"));
+        // 1033 asked for; a turn of 100 ms takes 2 packets of 11/s each
+        row("interleaved, schedule over what is asked",
+            interleaved({1000, 11, 11, 11}), 0, 1045,
+            schedule.arg("1060", "1045")
+            + "; that is more than its streams ask for: turn on "
+              "exact_interleaved_rates of the port");
+        row("interleaved, exact rates", interleaved({1000, 11, 11, 11}, true),
+            0, 1045, QString());
+    }
+
+    void rateOverLimitRefused()
+    {
+        QFETCH(Setup, setup);
+        QFETCH(double, mbits);
+        QFETCH(double, pps);
+        QFETCH(QString, problem);
+
+        BenchPort port;
+        port.setSafetyPolicy(limits(mbits, pps));
+        setup(port);
+
+        const int error = port.updatePacketList();
+
+        QCOMPARE(port.safetyProblem(), problem);
+        if (problem.isEmpty()) {
+            QCOMPARE(error, 0);
+            QVERIFY(port.appendedPackets() > 0);
+        } else {
+            QCOMPARE(error, int(FrameValueAttrib::RateLimitError));
+            QCOMPARE(port.appendedPackets(), quint64(0));
+            QVERIFY(port.isDirty());
+        }
+    }
+
+    void modifierLeavingTheRangeRefused_data()
+    {
+        QTest::addColumn<bool>("interleaved");
+        QTest::newRow("sequential") << false;
+        QTest::newRow("interleaved") << true;
+    }
+
+    // 10.0.0.200 and the addresses after it: the 57th is out of the /24
+    void modifierLeavingTheRangeRefused()
+    {
+        QFETCH(bool, interleaved);
+
+        for (const bool inside : {true, false}) {
+            BenchPort port;
+            if (interleaved)
+                setInterleaved(port);
+            port.setSafetyPolicy(targets("10.0.0.0/24"));
+            addProto(port, ipStream(0x0a0000c8, inside ? 56 : 57));
+
+            const int error = port.updatePacketList();
+
+            if (inside) {
+                QCOMPARE(error, 0);
+                QVERIFY(port.appendedPackets() >= 56);
+            } else {
+                QCOMPARE(error, int(FrameValueAttrib::TargetError));
+                QCOMPARE(port.safetyProblem(),
+                         "stream 1 sends to 10.0.1.0, which is not in "
+                         "Safety/AllowedTargets of drone.ini");
+                QCOMPARE(port.appendedPackets(), quint64(0));
+                QVERIFY(port.isDirty());
+            }
+        }
+    }
+
+    // The bytes are read after the script made them
+    void scriptFrameIsChecked()
+    {
+        OstProto::Stream proto = ipStream(0x0a000002, 1);
+        // The script takes the place of the IPv4 and UDP headers
+        proto.mutable_protocol()->DeleteSubrange(2, 2);
+        OstProto::Eth2 *eth =
+            proto.mutable_protocol(1)->MutableExtension(OstProto::eth2);
+        eth->set_is_override_type(true);
+        eth->set_type(0x0800);
+        OstProto::Protocol *script = proto.add_protocol();
+        script->mutable_protocol_id()->set_id(
+            OstProto::Protocol::kUserScriptFieldNumber);
+        script->MutableExtension(OstProto::userScript)->set_program(
+            "protocol.protocolFrameSize = function() { return 20; }\n"
+            "protocol.protocolFrameValue = function(i) { return "
+            "[0x45,0,0,20,0,0,0,0,64,17,0,0,10,0,0,1,192,168,1,1]; }\n");
+
+        for (const bool inside : {true, false}) {
+            BenchPort port;
+            port.setSafetyPolicy(
+                targets(inside ? "192.168.0.0/16" : "10.0.0.0/8"));
+            addProto(port, proto);
+
+            const int error = port.updatePacketList();
+
+            if (inside) {
+                QCOMPARE(error, 0);
+            } else {
+                QCOMPARE(error, int(FrameValueAttrib::TargetError));
+                QCOMPARE(port.safetyProblem(),
+                         "stream 1 sends to 192.168.1.1, which is not in "
+                         "Safety/AllowedTargets of drone.ini");
+            }
+        }
+    }
+
+    void notEthernetWithTargetsRefused()
+    {
+        BenchPort port;
+        port.ethernet = false;
+        addProto(port, ipStream(0x0a000002, 1));
+        // With no list of targets, what the port sends is not read
+        port.setSafetyPolicy(limits(100, 0));
+        QCOMPARE(port.updatePacketList(), 0);
+
+        port.setSafetyPolicy(targets("10.0.0.0/8"));
+        port.setDirty();
+
+        QCOMPARE(port.updatePacketList(), int(FrameValueAttrib::TargetError));
+        QCOMPARE(port.safetyProblem(),
+                 "the port is not Ethernet, so drone cannot read its "
+                 "destinations, and Safety/AllowedTargets in drone.ini sets a "
+                 "limit");
+        QCOMPARE(port.appendedPackets(), quint64(0));
+        QVERIFY(port.isDirty());
+    }
+
+    // The calls of today, with no policy and with one that refuses nothing
+    void noPolicyChangesNothing()
+    {
+        BenchPort plain, limited;
+        SafetyPolicy wide = limits(1000, 1e9);
+        wide.targets = targets("0.0.0.0/0").targets;
+        wide.allowNonIp = true;
+        limited.setSafetyPolicy(wide);
+        for (BenchPort *port : {&plain, &limited}) {
+            port->keepSets = true;
+            addProto(*port, varied(2, 1000, 4));
+            addProto(*port, varied(1, 10, 2, 2));
+            QCOMPARE(port->updatePacketList(), 0);
+        }
+
+        QCOMPARE(timesOf(plain),
+                 (QStringList{"2 1000000: 0/60 1000000/61",
+                              "2 100000000: 1000000/60 1000000/60"}));
+        QCOMPARE(timesOf(limited), timesOf(plain));
+        QCOMPARE(bytesOf(limited), bytesOf(plain));
+    }
+
+    void slowStreamKeepsItsGap_data()
+    {
+        QTest::addColumn<double>("rate");   // packets or bursts per second
+        QTest::addColumn<bool>("bursts");
+        // The last two: gaps that do not fit in 64 bits of ns
+        for (const double rate : {0.4, 0.25, 0.2328, 0.1, 1e-10, 1e-300}) {
+            QTest::addRow("%g packets/s", rate) << rate << false;
+            QTest::addRow("%g bursts/s", rate) << rate << true;
+        }
+    }
+
+    // Over 2.147 s between two packets, or bursts: more than 'long' takes in
+    // ns. The gap is cut to the one of the interleaved schedule, 1e18 ns
+    void slowStreamKeepsItsGap()
+    {
+        QFETCH(double, rate);
+        QFETCH(bool, bursts);
+        const double gap = qMin(1e9 / rate, 1e18);
+
+        BenchPort port;
+        port.keepSets = true;
+        // A set of 2 packets, or of 2 bursts of 2
+        addProto(port, bursts ? varied(4, rate, 4, 2) : varied(2, rate, 4));
+        QCOMPARE(port.updatePacketList(), 0);
+
+        QCOMPARE(port.sets.size(), qsizetype(1));
+        const BenchPort::Set &set = port.sets.first();
+        const BenchPort::Sent &first = set.packets.first();
+        const BenchPort::Sent &last = set.packets.last();
+        const qint64 delay = ns(set.delaySec, set.delayNsec);
+        const qint64 between =
+            ns(last.sec, last.nsec) - ns(first.sec, first.nsec);
+        QVERIFY2(qAbs(double(delay) - gap) <= 1,
+                 qPrintable(QString("delay %1").arg(delay)));
+        QVERIFY2(qAbs(double(between) - gap) <= 1,
+                 qPrintable(QString("between %1").arg(between)));
+    }
+
+    void burstsOfOneKeepTheirRate_data()
+    {
+        QTest::addColumn<int>("frames");    // different ones, sent in turn
+        QTest::addColumn<int>("burstSize");
+        for (const int frames : {1, 2, 3, 10})
+            QTest::addRow("%d frames", frames) << frames << 1;
+        QTest::newRow("bursts of 10") << 10 << 10;
+    }
+
+    void burstsOfOneKeepTheirRate()
+    {
+        QFETCH(int, frames);
+        QFETCH(int, burstSize);
+
+        BenchPort port;
+        port.keepSets = true;
+        // 1000 packets a second
+        addProto(port, varied(frames, 1000.0 / burstSize,
+                              quint32(4 * frames), quint32(burstSize)));
+        QCOMPARE(port.updatePacketList(), 0);
+
+        qint64 packets = 0, duration = 0;
+        for (const BenchPort::Set &set : std::as_const(port.sets)) {
+            packets += set.repeats * set.packets.size();
+            duration += set.repeats
+                * (ns(set.packets.last().sec, set.packets.last().nsec)
+                   - ns(set.packets.first().sec, set.packets.first().nsec)
+                   + ns(set.delaySec, set.delayNsec));
+        }
+        QCOMPARE(double(packets) * 1e9 / double(duration), 1000.0);
     }
 
     void prepareStartStopReachesCompleted()
@@ -732,6 +1167,97 @@ private slots:
             }, first, int(sizeof(packet)), false, 0, &tx.sequence_);
             QCOMPARE(guid, 7u);
             QCOMPARE(seq, quint32(0));
+        }
+        pcap_close(dead);
+    }
+
+    // A set over one buffer of the queue is built as several sequences: its
+    // wait goes after the last one, and each of the others keeps its own gap
+    void bigSetKeepsItsDelay_data()
+    {
+        QTest::addColumn<int>("packets");       // of 1496 bytes
+        QTest::addColumn<int>("usecBetween");
+        QTest::addColumn<int>("sequences");
+        QTest::addColumn<int>("missing");       // of the announced ones
+        QTest::newRow("a burst, all at once") << 1000 << 0 << 2 << 0;
+        QTest::newRow("spread in time") << 2000 << 100 << 3 << 0;
+        // As with empty frames: the set is never closed
+        QTest::newRow("never closed") << 1000 << 0 << 2 << 1;
+    }
+
+    void bigSetKeepsItsDelay()
+    {
+        QFETCH(int, packets);
+        QFETCH(int, usecBetween);
+        QFETCH(int, sequences);
+        QFETCH(int, missing);
+
+        PcapTxThread tx("ost-no-such-device");  // the list is only built
+        const uchar packet[1496] = {};  // aligned, as in fillList()
+        tx.loopNextPacketSet(packets + missing, 1, 1, 0);       // then 1 s
+        for (int i = 0; i < packets; i++)
+            QVERIFY(tx.appendToPacketList(0, i * usecBetween * 1000, packet,
+                                          sizeof(packet)));
+
+        const QList<PacketSequence*> &list = tx.packetSequenceList_;
+        QCOMPARE(list.size(), qsizetype(sequences));
+        QCOMPARE(list.first()->repeatSize_, sequences);
+        for (int i = 0; i + 1 < sequences; i++)
+            QCOMPARE(list.at(i)->usecDelay_, qint64(usecBetween));
+        QCOMPARE(list.last()->usecDelay_, qint64(1000000));
+    }
+
+    // A stop does not wait for the gap the TX thread is in, and nothing else
+    // is sent after it
+    void stopEndsALongGap_data()
+    {
+        QTest::addColumn<QString>("gap");   // where the 30 s are
+        QTest::addColumn<int>("sent");      // packets before them
+        QTest::newRow("between two packets") << "packets" << 1;
+        QTest::newRow("after a set") << "set" << 1;
+        QTest::newRow("before the list starts again") << "loop" << 2;
+    }
+
+    void stopEndsALongGap()
+    {
+        QFETCH(QString, gap);
+        QFETCH(int, sent);
+        pcap_t *dead = pcap_open_dead(DLT_EN10MB, 65535);
+        QVERIFY(dead);
+        StatsTuple stats{};
+        {
+            PcapTxThread tx("ost-no-such-device");
+            tx.setHandle(dead);
+            tx.setStats(&stats, nullptr);
+            const uchar packet[64] = {};
+            const auto append = [&](long sec) {
+                return tx.appendToPacketList(sec, 0, packet, sizeof(packet));
+            };
+            if (gap == "packets") {
+                tx.loopNextPacketSet(2, 1, 0, 0);
+                QVERIFY(append(0));
+                QVERIFY(append(30));
+            } else {
+                tx.loopNextPacketSet(1, 1, gap == "set" ? 30 : 0, 0);
+                QVERIFY(append(0));
+                tx.loopNextPacketSet(1, 1, 0, 0);
+                QVERIFY(append(0));
+            }
+            tx.setPacketListLoopMode(gap == "loop", 30, 0);
+            tx.setPacketListTtagMarkers({}, 0);
+            tx.start();
+            QTest::qWait(300);
+            QCOMPARE(quint64(stats.attempts), quint64(sent));
+
+            QElapsedTimer clock;
+            clock.start();
+            tx.stop();
+            QVERIFY2(clock.elapsed() < 2000,
+                     qPrintable(QString("stop() took %1 ms")
+                                    .arg(clock.elapsed())));
+            tx.wait();
+            QCOMPARE(quint64(stats.attempts), quint64(sent));
+            QVERIFY(tx.lastTxDuration() < 2);
         }
         pcap_close(dead);
     }

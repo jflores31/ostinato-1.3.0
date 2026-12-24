@@ -336,6 +336,14 @@ void TestTxBench::updatePacketList_data()
         << true << 1000 << quint32(100) << 10.0 << false
         << quint64(100000) // 1000 streams x 10 pps x 10 s
         << 1 << quint64(60);
+    // The same as two of the above, each frame read for the list of targets
+    // of Safety/AllowedTargets
+    QTest::newRow("sequential, 1 stream of 1000, random length, targets")
+        << false << 1 << quint32(1000) << 1000.0 << true
+        << quint64(1000) << 1 << quint64(0);
+    QTest::newRow("interleaved, 1000 streams at 10 pps, targets")
+        << true << 1000 << quint32(100) << 10.0 << false
+        << quint64(100000) << 1 << quint64(60);
 }
 
 void TestTxBench::updatePacketList()
@@ -379,6 +387,11 @@ void TestTxBench::updatePacketList()
     portData.set_transmit_mode(interleaved ? OstProto::kInterleavedTransmit
                                            : OstProto::kSequentialTransmit);
     QVERIFY(port.modify(portData));
+    if (QByteArray(QTest::currentDataTag()).endsWith("targets")) {
+        SafetyPolicy policy;
+        policy.targets.append(QHostAddress::parseSubnet("0.0.0.0/0"));
+        port.setSafetyPolicy(policy);
+    }
 
     for (int i = 0; i < streams; i++) {
         std::unique_ptr<StreamBase> s(new StreamBase(port.id()));

@@ -63,6 +63,15 @@ const QString kMoonGenPathKey("Engines/MoonGen/Path");
 const QString kMoonGenPortsKey("Engines/MoonGen/Ports");
 
 //
+// Safety Section Keys: limits of what drone sends (server/safetypolicy.h)
+//
+const QString kSafetyMaxRateKey("Safety/MaxRate");             // Mbit/s
+const QString kSafetyMaxPacketRateKey("Safety/MaxPacketRate"); // packets/s
+const QString kSafetyMaxDurationKey("Safety/MaxDuration");     // seconds
+const QString kSafetyAllowedTargetsKey("Safety/AllowedTargets");
+const QString kSafetyAllowNonIpKey("Safety/AllowNonIp");
+
+//
 // Internal Section Keys
 //
 const QString kInternalRxStatsFilterKey("Internal/RxStatsFilter");

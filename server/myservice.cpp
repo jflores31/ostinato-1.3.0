@@ -150,11 +150,21 @@ QByteArray agentJson(const QList<AbstractPort*> &ports,
     return QJsonDocument(agent).toJson(QJsonDocument::Compact);
 }
 
+// For tx_error and stderr
+QString cutReason(int seconds)
+{
+    return QString("stopped after %1 s, the limit of Safety/MaxDuration")
+        .arg(seconds);
+}
+
 } // namespace
 
 MyService::MyService(std::function<qint64()> nowMs)
-    : leases_(std::move(nowMs))
+    : leases_(nowMs), nowMs_(std::move(nowMs))
 {
+    if (!nowMs_)
+        nowMs_ = [] { return QDeadlineTimer::current().deadline(); };
+
     PortManager *portManager = PortManager::instance();
     int n = portManager->portCount();
 
@@ -166,6 +176,8 @@ MyService::MyService(std::function<qint64()> nowMs)
         portLock.append(new QReadWriteLock());
 #endif
         ownerCapture_.append(false);
+        txDeadline_.append(0);
+        txCut_.append(false);
     }
 }
 
@@ -176,6 +188,13 @@ MyService::~MyService()
     //! \todo Use a singleton destroyer instead 
     // http://www.research.ibm.com/designpatterns/pubs/ph-jun96.txt
     delete PortManager::instance();
+}
+
+void MyService::setSafetyPolicy(const SafetyPolicy &policy)
+{
+    safety_ = policy;
+    for (AbstractPort *port : std::as_const(portInfo))
+        port->setSafetyPolicy(policy);
 }
 
 void MyService::CallMethod(const ::google::protobuf::MethodDescriptor *method,
@@ -328,6 +347,83 @@ void MyService::expireLeases()
     stopBroken(leases_.takeExpired(), "expired");
 }
 
+void MyService::everySecond()
+{
+    expireLeases();
+    if (!safety_.maxTransmitSeconds)
+        return;
+
+    PortManager *manager = PortManager::instance();
+    QList<int> due;
+    for (int portId = 0; portId < portInfo.size(); portId++) {
+        QWriteLocker lock(portLock[portId]);
+        if (!txDeadline_[portId])
+            continue;
+        // The start of an engine is not time of its transmit
+        if (manager->backend(portId)->isStarting())
+            txDeadline_[portId] = transmitDeadline();
+        else if (nowMs_() >= txDeadline_[portId]) {
+            if (portInfo[portId]->isTransmitOn())
+                due.append(portId);
+            else    // it ended on its own
+                txDeadline_[portId] = 0;
+        }
+    }
+
+    const QList<int> cut = stopPorts(due,
+        // A transmit started meanwhile has its own deadline
+        [this](int portId) {
+            return txDeadline_[portId] && nowMs_() >= txDeadline_[portId];
+        },
+        [this](int portId, bool wasSending) {
+            txDeadline_[portId] = 0;
+            txCut_[portId] = wasSending;
+        });
+    for (int portId : cut)
+        fprintf(stderr, "Port %d: %s\n", portId,
+                qPrintable(cutReason(safety_.maxTransmitSeconds)));
+    fflush(stderr);
+}
+
+qint64 MyService::transmitDeadline() const
+{
+    return nowMs_() + safety_.maxTransmitSeconds * 1000LL;
+}
+
+QList<int> MyService::stopPorts(const QList<int> &ports,
+    const std::function<bool(int)> &due,
+    const std::function<void(int, bool)> &stopped)
+{
+    PortManager *manager = PortManager::instance();
+
+    // All asked to stop first, so that they stop side by side
+    QList<int> sending;
+    for (int portId : ports) {
+        QWriteLocker lock(portLock[portId]);
+        if (!due(portId))
+            continue;
+        if (portInfo[portId]->isTransmitOn())
+            sending.append(portId);
+        manager->backend(portId)->requestStop();
+    }
+
+    QList<int> wereSending;
+    for (int portId : ports) {
+        QWriteLocker lock(portLock[portId]);
+        if (!due(portId))
+            continue;
+        const BackendResult result = manager->backend(portId)->stop();
+        const bool was = sending.contains(portId);
+        stopped(portId, was);
+        if (was)
+            wereSending.append(portId);
+        lock.unlock();
+        if (!result.ok)     // not qWarning: drone silences it without -d
+            fprintf(stderr, "Port %d: %s\n", portId, qPrintable(result.error));
+    }
+    return wereSending;
+}
+
 void MyService::connectionClosed(quint64 connectionId)
 {
     leases_.connectionClosed(connectionId);
@@ -339,30 +435,18 @@ void MyService::stopBroken(const QList<LeaseTable::Broken> &broken,
     if (broken.isEmpty())
         return;
 
-    PortManager *manager = PortManager::instance();
     QList<int> ports;
     for (const LeaseTable::Broken &lease : broken)
         ports += lease.ports;
 
-    // All asked to stop first, so that they stop side by side
-    QList<int> sending;
-    for (int portId : std::as_const(ports)) {
-        QWriteLocker lock(portLock[portId]);
-        if (portInfo[portId]->isTransmitOn())
-            sending.append(portId);
-        manager->backend(portId)->requestStop();
-    }
-    for (int portId : std::as_const(ports)) {
-        QWriteLocker lock(portLock[portId]);
-        const BackendResult result = manager->backend(portId)->stop();
-        if (ownerCapture_[portId]) {
-            portInfo[portId]->stopCapture();
-            ownerCapture_[portId] = false;
-        }
-        lock.unlock();
-        if (!result.ok)     // not qWarning: drone silences it without -d
-            fprintf(stderr, "Port %d: %s\n", portId, qPrintable(result.error));
-    }
+    const QList<int> sending = stopPorts(ports,
+        [](int) { return true; },
+        [this](int portId, bool) {
+            if (ownerCapture_[portId]) {
+                portInfo[portId]->stopCapture();
+                ownerCapture_[portId] = false;
+            }
+        });
     // Also after a failed stop: the port would never have an owner again
     leases_.stopped(ports);
 
@@ -840,10 +924,16 @@ void MyService::startTransmit(::google::protobuf::RpcController* controller,
             result = backend->prepare();
             if (result.ok) {
                 const BackendResult started = backend->start();
-                if (!started.ok)
+                if (!started.ok) {
                     result = started;
-                else if (backend->isStarting())
-                    starting.append(portId);
+                } else {
+                    // Only here: Safety/MaxDuration counts from a start
+                    txCut_[portId] = false;
+                    if (safety_.maxTransmitSeconds)
+                        txDeadline_[portId] = transmitDeadline();
+                    if (backend->isStarting())
+                        starting.append(portId);
+                }
             }
         }
         portLock[portId]->unlock();
@@ -1139,8 +1229,11 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
         const double txDuration = st->is_transmit_on() ?
                 0 : portInfo[portId]->lastTransmitDuration();
         const TxWindowStats windows = portInfo[portId]->txWindows();
-        const QString txError =
+        QString txError =
             PortManager::instance()->backend(portId)->failure();
+        // What broke an engine says more than the limit that stopped it
+        if (txError.isEmpty() && txCut_.at(portId))
+            txError = cutReason(safety_.maxTransmitSeconds);
         portLock[portId]->unlock();
 
 #if 0
@@ -1332,10 +1425,12 @@ void MyService::build(::google::protobuf::RpcController* controller,
 
     if (portInfo[portId]->isDirty())
         frameError = portInfo[portId]->updatePacketList();
+    // Under the lock: another build would change the safety problem it reads
+    if (frameError)
+        notes += frameValueErrorNotes(portId, frameError);
     portLock[portId]->unlock();
 
     if (frameError) {
-        notes += frameValueErrorNotes(portId, frameError);
         response->set_status(OstProto::Ack::kRpcError);
         response->set_notes(notes.toStdString());
     }
@@ -1792,7 +1887,8 @@ _invalid_port:
 QString MyService::frameValueErrorNotes(int portId, int error)
 {
     const QString text = packetListErrorText(
-        error, portInfo[portId]->packetListMemoryLimit());
+        error, portInfo[portId]->packetListMemoryLimit(),
+        portInfo[portId]->safetyProblem());
     if (text.isEmpty())
         return QString();
 

@@ -1,9 +1,17 @@
-// Unit tests for the drone command line parser (server/params.cpp).
+// Unit tests for the drone command line parser (server/params.cpp) and for the
+// settings that stop its start (server/rpclisten.h, server/safetypolicy.cpp).
 #include "params.h"
 #include "rpclisten.h"
+#include "safetypolicy.h"
 
 #include <QHostAddress>
+#include <QSettings>
+#include <QTemporaryDir>
 #include <QtTest>
+
+#ifdef Q_OS_LINUX
+#include <unistd.h>
+#endif
 
 #include <optional>
 #include <vector>
@@ -33,6 +41,9 @@ private slots:
     void emptyAddressOption();
     void listenAddress_data();
     void listenAddress();
+    void badSettingStopsTheStart_data();
+    void badSettingStopsTheStart();
+    void missingFileStarts();
 };
 
 void TestDroneParams::defaults()
@@ -149,6 +160,73 @@ void TestDroneParams::listenAddress()
     QHostAddress address("203.0.113.7");
     QCOMPARE(rpcListenAddress(given, ini, &address), ok);
     QCOMPARE(address, expected);
+}
+
+void TestDroneParams::badSettingStopsTheStart_data()
+{
+    QTest::addColumn<QByteArray>("ini");
+    QTest::addColumn<bool>("readable");
+    // What the error must say; %1 is the file
+    QTest::addColumn<QString>("error");
+
+    QTest::newRow("badLimit")
+        << QByteArray("[Safety]\nMaxRate=100,5\n") << true
+        << QString("Safety/MaxRate ");
+    QTest::newRow("groupInLowerCase")
+        << QByteArray("[safety]\nMaxRate=100\n") << true
+        << QString("safety/MaxRate ");
+    QTest::newRow("lineWithoutEquals")
+        << QByteArray("[Safety]\nMaxRate 100\n") << true << QString("%1: ");
+    QTest::newRow("lineWithoutEqualsAndNoLimits")
+        << QByteArray("[RpcServer]\nToken secret\n") << true
+        << QString("%1: ");
+    QTest::newRow("brokenSection")
+        << QByteArray("[Safety\nMaxRate=100\n") << true << QString("%1: ");
+#ifdef Q_OS_LINUX
+    QTest::newRow("noReadPermission")
+        << QByteArray("[Safety]\nMaxRate=100\n") << false << QString("%1: ");
+#endif
+}
+
+void TestDroneParams::badSettingStopsTheStart()
+{
+    QFETCH(QByteArray, ini);
+    QFETCH(bool, readable);
+    QFETCH(QString, error);
+
+    QTemporaryDir dir;
+    QFile file(dir.filePath("drone.ini"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(ini);
+    file.close();
+    if (!readable) {
+#ifdef Q_OS_LINUX
+        if (::geteuid() == 0)
+            QSKIP("root reads every file");
+#endif
+        QVERIFY(file.setPermissions(QFileDevice::Permissions()));
+    }
+
+    // What Drone::init() does before anything else
+    const QSettings settings(file.fileName(), QSettings::IniFormat);
+    QString problem;
+    QVERIFY(!SafetyPolicy::fromSettings(settings, &problem));
+    if (error.contains("%1"))
+        error = error.arg(QDir::toNativeSeparators(settings.fileName()));
+    QVERIFY2(problem.startsWith(error), qPrintable(problem));
+    QVERIFY2(!problem.contains("secret"), qPrintable(problem));
+}
+
+void TestDroneParams::missingFileStarts()
+{
+    QTemporaryDir dir;
+    const QSettings settings(dir.filePath("drone.ini"), QSettings::IniFormat);
+
+    QString problem;
+    const auto policy = SafetyPolicy::fromSettings(settings, &problem);
+    QVERIFY2(policy, qPrintable(problem));
+    QCOMPARE(policy->maxBitsPerSec, 0.);
+    QVERIFY(policy->targets.isEmpty());
 }
 
 QTEST_APPLESS_MAIN(TestDroneParams)

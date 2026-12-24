@@ -1442,6 +1442,43 @@ private slots:
                     "4 engine_failed");
     }
 
+    void cutTransmitIsAFailure_data()
+    {
+        QTest::addColumn<QString>("engine");    // empty: drone sends no manifest
+        QTest::addColumn<QByteArray>("outcome");
+        QTest::newRow("pcap port") << "pcap" << QByteArray("4 transmit_stopped");
+        QTest::newRow("no manifests")
+            << QString() << QByteArray("4 transmit_stopped");
+        QTest::newRow("external engine")
+            << "trex-stl" << QByteArray("4 engine_failed");
+    }
+
+    // drone stopped the port at its limit of time: the run did not end well
+    void cutTransmitIsAFailure()
+    {
+        QFETCH(QString, engine);
+        QFETCH(QByteArray, outcome);
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.txError = QStringLiteral(
+            "stopped after 60 s, the limit of Safety/MaxDuration");
+        if (engine.isEmpty()) {
+            drone.grantsCapabilities = false;
+        } else {
+            EngineCapabilities caps = FakeDrone::capabilities();
+            caps.engineId = engine;
+            drone.manifests[1] = QJsonDocument(caps.toJson()).toJson();
+        }
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "1", "--streams", ostm});
+        CLI_COMPARE(run, outcome.constData());
+        QVERIFY(run.out.contains("limit of Safety/MaxDuration"));
+    }
+
     void rateIsReported_data()
     {
         QTest::addColumn<bool>("streams"); // --streams, not a scenario

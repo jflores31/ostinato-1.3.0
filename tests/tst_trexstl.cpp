@@ -938,6 +938,79 @@ private slots:
         QVERIFY(!engine.backend.isStarting());
     }
 
+    // drone does not see the frames of TRex: with a list of targets, nothing
+    void engineWithTargetsRefused()
+    {
+        Engine engine(fakeSettings("fake-ok"));
+        engine.add(frameStream());
+        SafetyPolicy policy;
+        policy.targets.append(QHostAddress::parseSubnet("10.0.0.0/8"));
+        engine.port.setSafetyPolicy(policy);
+
+        const BackendResult result = engine.backend.prepare();
+
+        QVERIFY(!result.ok);
+        QCOMPARE(result.error,
+                 "drone cannot see the frames of this engine, and "
+                 "Safety/AllowedTargets in drone.ini sets a limit");
+        QCOMPARE(engine.backend.state(), JobState::Failed);
+        QVERIFY(!engine.backend.start().ok);
+        QVERIFY(!engine.backend.isStarting());
+    }
+
+    void engineOverTheRateRefused_data()
+    {
+        QTest::addColumn<QList<double>>("rates");   // packets/s of 64 bytes
+        QTest::addColumn<bool>("interleaved");
+        QTest::addColumn<QString>("problem");       // empty: prepared
+
+        const QString limit(" over the 500 of Safety/MaxPacketRate in "
+                            "drone.ini");
+        QTest::newRow("the fastest stream") << QList<double>{100, 1000}
+            << false << "stream 2 would send 1000 packets/s," + limit;
+        QTest::newRow("one stream at a time") << QList<double>{400, 400}
+            << false << QString();
+        QTest::newRow("all the streams at once") << QList<double>{400, 400}
+            << true << "the schedule of the port would send 800 packets/s,"
+                       + limit;
+        QTest::newRow("top speed") << QList<double>{100, 0} << true
+            << "stream 2 is at top speed, and Safety/MaxPacketRate in "
+               "drone.ini sets a limit: give it a rate";
+    }
+
+    void engineOverTheRateRefused()
+    {
+        QFETCH(QList<double>, rates);
+        QFETCH(bool, interleaved);
+        QFETCH(QString, problem);
+
+        Engine engine(fakeSettings("fake-ok"));
+        for (int i = 0; i < rates.size(); i++) {
+            OstProto::Stream stream = frameStream();
+            stream.mutable_stream_id()->set_id(quint32(i + 1));
+            stream.mutable_core()->set_ordinal(quint32(i));
+            stream.mutable_control()->set_packets_per_sec(rates.at(i));
+            engine.add(stream);
+        }
+        if (interleaved) {
+            OstProto::Port port;
+            port.set_transmit_mode(OstProto::kInterleavedTransmit);
+            engine.port.modify(port);
+        }
+        SafetyPolicy policy;
+        policy.maxPacketsPerSec = 500;
+        engine.port.setSafetyPolicy(policy);
+
+        const BackendResult result = engine.backend.prepare();
+
+        QCOMPARE(result.error, problem);
+        QCOMPARE(result.ok, problem.isEmpty());
+        if (!problem.isEmpty()) {
+            QVERIFY(!engine.backend.start().ok);
+            QVERIFY(!engine.backend.isStarting());
+        }
+    }
+
     void badStatsLine_data()
     {
         QTest::addColumn<QByteArray>("line");

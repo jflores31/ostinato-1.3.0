@@ -53,6 +53,16 @@ public:
     int stopCalls() const { return stopCalls_; }
     // Called while the list is built (from clearPacketList()) and stopped
     std::function<void()> hook;
+    // The packet sets of the last list and what drone gave for each, kept when
+    // a test asks: it allocates for each packet
+    struct Sent { long sec, nsec; QByteArray frame; };
+    struct Set { qint64 repeats; long delaySec, delayNsec; QList<Sent> packets; };
+    bool keepSets = false;
+    QList<Set> sets;
+    bool ethernet = true;
+    bool framesAreEthernet() const override { return ethernet; }
+    // 256 on Windows, 16 on Linux; 1 here
+    void setMinPacketSetSize(ulong packets) { minPacketSetSize_ = packets; }
 
     void setPacketListMemoryLimit(quint64 bytes) override { limit_ = bytes; }
     quint64 packetListMemoryLimit() const override { return limit_; }
@@ -90,14 +100,18 @@ public:
         appendedBytes_ = 0;
         packetSets_ = 0;
         limitReached_ = false;
+        sets.clear();
         if (hook)
             hook();
     }
-    void loopNextPacketSet(qint64, qint64, long, long) override
+    void loopNextPacketSet(qint64, qint64 repeats, long sec, long nsec) override
     {
         packetSets_++;
+        if (keepSets)
+            sets.append({repeats, sec, nsec, {}});
     }
-    bool appendToPacketList(long, long, const uchar *packet, int length) override
+    bool appendToPacketList(long sec, long nsec, const uchar *packet,
+                            int length) override
     {
         if (length < 0 || length > kMaxPktSize)
             return false;
@@ -106,6 +120,9 @@ public:
             return false;
         }
         std::memcpy(copy_, packet, size_t(length));
+        if (keepSets && !sets.isEmpty())
+            sets.last().packets.append({sec, nsec,
+                QByteArray(reinterpret_cast<const char*>(packet), length)});
         appendedPackets_++;
         appendedBytes_ += quint64(length);
         return true;
