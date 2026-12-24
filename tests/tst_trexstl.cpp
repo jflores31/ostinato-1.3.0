@@ -45,6 +45,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QThread>
 
 #include <atomic>
+#include <limits>
 #include <memory>
 
 extern ProtocolManager *OstProtocolManager;
@@ -705,6 +706,42 @@ private slots:
                 "frame %1\nTRex  %2\ndrone %3").arg(i)
                 .arg(QString(frame.toHex()), QString(drone.toHex()))));
         }
+    }
+
+    void scriptOfNegativeSize_data()
+    {
+        QTest::addColumn<int>("size");
+        QTest::newRow("before the frame") << -100;
+        QTest::newRow("far before it") << -100000000;
+        QTest::newRow("beyond the range") << (std::numeric_limits<int>::max)();
+    }
+
+    // The script comes from the network: the modifier behind it must not be
+    // written outside the frame
+    void scriptOfNegativeSize()
+    {
+        QFETCH(int, size);
+        OstProto::Stream stream = frameStream(0);
+        stream.mutable_protocol()->RemoveLast();
+        auto *script = addProtocol(stream,
+                                   OstProto::Protocol::kUserScriptFieldNumber);
+        script->MutableExtension(OstProto::userScript)->set_program(
+            "protocol.protocolFrameSize = function() { return "
+            + std::to_string(size) + "; }\n"
+            "protocol.protocolFrameValue = function() { return []; }\n");
+        addProtocol(stream, OstProto::Protocol::kPayloadFieldNumber);
+        addField(stream, OstProto::Protocol::kPayloadFieldNumber,
+                 OstProto::VariableField::kCounter8, 0,
+                 OstProto::VariableField::kIncrement);
+
+        QString problem;
+        const QJsonObject job =
+            jobOf({stream}, OstProto::kSequentialTransmit, &problem);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        const QJsonArray fields = job.value("streams").toArray().at(0)
+                                      .toObject().value("fields").toArray();
+        QCOMPARE(fields.size(), 1);
+        QCOMPARE(fields.at(0).toObject().value("offset").toInt(), 34);
     }
 
     void refused_data()

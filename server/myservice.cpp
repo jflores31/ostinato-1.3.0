@@ -770,6 +770,7 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
 {
     //qDebug("In %s", Q_FUNC_INFO);
 
+    QSet<int> answered;     // each port once, as in getCapabilities()
     for (int i = 0; i < request->port_id_size(); i++)
     {
         int     portId;
@@ -780,6 +781,9 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
         portId = request->port_id(i).id();
         if ((portId < 0) || (portId >= portInfo.size()))
             continue; // XXX: no way to inform RPC caller of invalid port
+        if (answered.contains(portId))
+            continue;
+        answered.insert(portId);
 
         s = response->add_port_stats();
         s->mutable_port_id()->set_id(request->port_id(i).id());

@@ -146,6 +146,11 @@ Sin Python, los del script dan `QSKIP`, que no cuenta como pasado.
   - un TCP o UDP detrás de dos cabeceras IP se rechaza: TRex calcularía su checksum con las direcciones de fuera;
   - `common/abstractprotocol.cpp`, fuera del alcance: un modificador de 16 o 32 bits leía su campo sin alinear, un fallo de 1.3.0 que `linux-asan` detectó con las tramas de este adaptador.
 
+### Después del commit (`117e632`)
+La revisión automática de seguridad del commit encontró dos fallos, corregidos en el commit siguiente:
+- **Escritura fuera del buffer en drone.** Un script de usuario podía declarar un tamaño negativo, y el modificador de detrás se calculaba en una posición anterior a la trama. Mi revisión no lo vio. Ahora un tamaño fuera de 0 a 65535 cuenta como 0 (`common/userscript.cpp`), y el adaptador comprueba además la posición.
+- **Respuesta desproporcionada.** `getStats` respondía tantas veces como se repitiera un puerto, ahora también con `tx_error`. Responde una vez por puerto.
+
 ## Riesgos y rollback
 - **Sin probar con un TRex real.** El cliente falso sigue su documentación y su código públicos, consultados el 2026-12-23. `ENGINE_ADAPTERS.md` lleva la lista de lo que hay que comprobar en el laboratorio:
   - si `ibg` se mide desde el principio o desde el final de la ráfaga;

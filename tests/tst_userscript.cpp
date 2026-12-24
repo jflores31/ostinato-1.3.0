@@ -17,6 +17,8 @@
 #include <QThread>
 #include <QtTest>
 
+#include <limits>
+
 extern ProtocolManager *OstProtocolManager;
 
 namespace {
@@ -166,6 +168,8 @@ private slots:
     void validScript();
     void syntaxErrorReportsLine();
     void missingFrameValue();
+    void frameSizeOutOfRange_data();
+    void frameSizeOutOfRange();
     void runtimeException();
     void enumsFromMetaObject();
 
@@ -244,6 +248,35 @@ void TestUserScript::missingFrameValue()
     QVERIFY(!proto.isScriptValid());
     QCOMPARE(proto.userScriptErrorText(), QString("protocolFrameValue not set"));
     QCOMPARE(proto.protocolFrameSize(0), 0);
+}
+
+void TestUserScript::frameSizeOutOfRange_data()
+{
+    QTest::addColumn<int>("size");
+    QTest::addColumn<int>("expected");
+
+    QTest::newRow("negative") << -100 << 0;
+    QTest::newRow("lowest") << (std::numeric_limits<int>::min)() << 0;
+    QTest::newRow("empty") << 0 << 0;
+    QTest::newRow("largest frame") << 65535 << 65535;
+    QTest::newRow("over it") << 65536 << 0;
+    QTest::newRow("highest") << (std::numeric_limits<int>::max)() << 0;
+}
+
+// The place of every protocol behind the script is calculated with it
+void TestUserScript::frameSizeOutOfRange()
+{
+    QFETCH(int, size);
+    QFETCH(int, expected);
+    StreamBase stream;
+    UserScriptProtocol proto(&stream);
+    setProgram(proto, QString(
+        "protocol.protocolFrameSize = function(index) { return %1; }\n"
+        "protocol.protocolFrameValue = function(index) { return []; }\n")
+        .arg(size));
+
+    QVERIFY2(proto.isScriptValid(), qPrintable(proto.userScriptErrorText()));
+    QCOMPARE(proto.protocolFrameSize(0), expected);
 }
 
 void TestUserScript::runtimeException()

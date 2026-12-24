@@ -322,6 +322,23 @@ private slots:
         QCOMPARE(response.port_capabilities(1).port_id().id(), 0u);
     }
 
+    // With tx_error an answer is much longer than the id that asks for it
+    void getStatsAnswersEachPortOnce()
+    {
+        MyService service;
+        OstProto::PortIdList request;
+        OstProto::PortStatsList response;
+        for (uint port : {1u, 0u, 1u, 1u, 0u})
+            request.add_port_id()->set_id(port);
+
+        service.getStats(nullptr, &request, &response,
+                         google::protobuf::NewCallback(&nothing));
+
+        QCOMPARE(response.port_stats_size(), 2);
+        QCOMPARE(response.port_stats(0).port_id().id(), 1u);
+        QCOMPARE(response.port_stats(1).port_id().id(), 0u);
+    }
+
     void getPortConfigSkipsInvalidPorts_data() { addInvalidIdRows(); }
     void getPortConfigSkipsInvalidPorts()
     {

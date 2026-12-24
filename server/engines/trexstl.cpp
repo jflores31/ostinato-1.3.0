@@ -146,12 +146,13 @@ QList<Field> fieldsOf(const StreamBase &stream, int length, Headers *headers,
             Field field;
             field.size = 1 << vf.type();
             // drone skips a field that does not fit in its protocol
-            const quint64 end = quint64(vf.offset()) + quint64(field.size);
-            if (end > quint64(protocol->protocolFrameSize()))
+            const qint64 at = protocol->protocolFrameOffset()
+                              + qint64(vf.offset());
+            if (qint64(vf.offset()) + field.size
+                        > protocol->protocolFrameSize()
+                    || at < 0 || at + field.size > length)
                 continue;
-            field.offset = protocol->protocolFrameOffset() + int(vf.offset());
-            if (field.offset + field.size > length)
-                continue;
+            field.offset = int(at);
 
             const quint32 top = field.size == 4
                 ? 0xffffffffu : (1u << (8 * field.size)) - 1;
@@ -233,7 +234,7 @@ QJsonValue checksumOf(const Headers &headers, const QByteArray &packet,
     }
 
     const auto skip = [&](int at) {
-        for (int b = at; b < at + 2 && b < packet.size(); b++)
+        for (int b = qMax(at, 0); b < at + 2 && b < packet.size(); b++)
             (*ignored)[b] = char(0xff);
     };
     const int l3 = headers.ip->protocolFrameOffset();
