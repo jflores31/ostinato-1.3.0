@@ -12,13 +12,15 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>
-"""One transmission of drone on a port of a TRex server.
+"""One transmission of drone on a TRex server: the streams of one port (STL), or
+TCP connections between the two ports of the server (ASTF, "astf" in the job).
 
 The job file is data (numbers, fixed names, frames in hex), never code. Each
 event is a JSON line on stdout: running, stats every second and end, or error
 (exit code 1). Closing stdin stops the traffic.
 """
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -102,29 +104,67 @@ def watch_stdin(closed):
         closed.set()
 
 
-def run(args):
-    sys.path.insert(0, args.client_path)
-    import trex.stl.api as api
-
-    with open(args.job, encoding='utf-8') as job_file:
-        job = json.load(job_file)
-    streams = [make_stream(api, i, s) for i, s in enumerate(job['streams'])]
-
+def watch():
     closed = threading.Event()
     threading.Thread(target=watch_stdin, args=(closed,), daemon=True).start()
+    return closed
 
-    ports = [args.port]
-    client = api.STLClient(username='ostinato-drone', server=args.server)
+
+def refuse_if_closed(closed):
+    # no traffic after drone gave up on this start
+    if closed.is_set():
+        raise RuntimeError('stopped before the traffic started')
+
+
+@contextlib.contextmanager
+def connected(client):
     try:
         client.connect()
+        yield
+    finally:
+        try:
+            client.disconnect(stop_traffic=True, release_ports=True)
+        except Exception as error:  # must not hide the error that got us here
+            print('disconnect: %s' % error)
+
+
+def wait_for_traffic(client, closed, counters, started, deadline=None,
+                     **ports):
+    """Reports the counters every second until the traffic ends; stops it when
+    stdin closes or at the deadline. Returns (stopped by stdin, cut)."""
+    due = started + 1
+    cut = False
+    while not closed.wait(0.1) and client.is_traffic_active(**ports):
+        if deadline is not None and time.monotonic() >= deadline:
+            cut = True
+            break
+        if time.monotonic() >= due:
+            emit('stats', **counters())
+            due += 1
+
+    stopped = closed.is_set()
+    if (stopped or cut) and client.is_traffic_active(**ports):
+        client.stop(**ports)
+    client.wait_on_traffic(**ports)
+    return stopped, cut
+
+
+def run_stl(args, job):
+    if args.port is None:
+        raise ValueError('a STL job needs --port')
+    import trex.stl.api as api
+
+    streams = [make_stream(api, i, s) for i, s in enumerate(job['streams'])]
+
+    closed = watch()
+    ports = [args.port]
+    client = api.STLClient(username='ostinato-drone', server=args.server)
+    with connected(client):
         client.acquire(ports=ports, force=False)
         client.remove_all_streams(ports=ports)
         client.clear_stats(ports=ports)
         client.add_streams(streams, ports=ports)
-
-        # no traffic after drone gave up on this start
-        if closed.is_set():
-            raise RuntimeError('stopped before the traffic started')
+        refuse_if_closed(closed)
 
         started = time.monotonic()
         client.start(ports=ports, mult='1', force=False, duration=-1)
@@ -136,36 +176,106 @@ def run(args):
             values['seconds'] = round(time.monotonic() - started, 3)
             return values
 
-        due = started + 1
-        while not closed.wait(0.1) and client.is_traffic_active(ports=ports):
-            if time.monotonic() >= due:
-                emit('stats', **counters())
-                due += 1
-
-        stopped = closed.is_set()
-        if stopped and client.is_traffic_active(ports=ports):
-            client.stop(ports=ports)
-        client.wait_on_traffic(ports=ports)
+        stopped, _ = wait_for_traffic(client, closed, counters, started,
+                                      ports=ports)
         emit('end', stopped=stopped, **counters())
-    finally:
-        try:
-            client.disconnect(stop_traffic=True, release_ports=True)
-        except Exception as error:  # must not hide the error that got us here
-            print('disconnect: %s' % error)
+
+
+def astf_profile(api, astf):
+    def addresses(client_or_server):
+        return api.ASTFIPGenDist(
+            ip_range=astf[client_or_server + '_range'], distribution='seq')
+
+    ip_gen = api.ASTFIPGen(dist_client=addresses('client'),
+                           dist_server=addresses('server'))
+    request, response = astf['request_bytes'], astf['response_bytes']
+    client = api.ASTFProgram()
+    client.send(b'q', size=request, fill=b'q')
+    client.recv(response)
+    server = api.ASTFProgram()
+    server.recv(request)
+    server.send(b'r', size=response, fill=b'r')
+    return api.ASTFProfile(default_ip_gen=ip_gen, templates=api.ASTFTemplate(
+        client_template=api.ASTFTCPClientTemplate(
+            ip_gen=ip_gen, program=client, port=astf['port'],
+            cps=astf['cps']),
+        server_template=api.ASTFTCPServerTemplate(
+            program=server, assoc=api.ASTFAssociation(
+                rules=api.ASTFAssociationRule(port=astf['port'])))))
+
+
+def run_astf(args, job):
+    import trex.astf.api as api
+
+    astf = job['astf']
+    profile = astf_profile(api, astf)
+    closed = watch()
+    client = api.ASTFClient(username='ostinato-drone', server=args.server)
+    with connected(client):
+        client.acquire(force=False)     # ASTF takes every port
+        # with more pairs TRex adds 1.0.0.0 to the addresses on each one
+        ports = len(client.get_all_ports())
+        if ports != 2:
+            raise RuntimeError('the TRex server has to have exactly 2 ports '
+                               'for ASTF, and it has %d' % ports)
+        client.clear_profile()
+        client.load_profile(profile)
+        client.clear_stats()
+        refuse_if_closed(closed)
+
+        started = time.monotonic()
+        client.start(mult=1, duration=astf['duration'])
+        deadline = time.monotonic() + astf['duration'] + astf['close_timeout']
+        emit('running')
+
+        said = []       # what the end line says went wrong
+
+        def counters():
+            stats = client.get_traffic_stats(skip_zero=False)
+            _, errors = client.is_traffic_stats_error(stats)
+            found = [(side, name, stats[side][name])
+                     for side in ('client', 'server')
+                     for name in sorted(errors.get(side, {}))]
+            said[:] = [', '.join('%s %s %s' % error for error in found)]
+            return dict(
+                attempted=stats['client']['tcps_connattempt'],
+                established=stats['client']['tcps_connects'],
+                closed=stats['client']['tcps_closed'],
+                errors=sum(value for _, _, value in found),
+                seconds=round(time.monotonic() - started, 3))
+
+        stopped, cut = wait_for_traffic(client, closed, counters, started,
+                                        deadline)
+        values = counters()
+        if cut:
+            said.append('connections still open %g s after the end were cut'
+                        % astf['close_timeout'])
+        emit('end', stopped=stopped,
+             message='; '.join(filter(None, said)), **values)
+
+
+def run(args):
+    sys.path.insert(0, args.client_path)
+    with open(args.job, encoding='utf-8') as job_file:
+        job = json.load(job_file)
+    (run_astf if 'astf' in job else run_stl)(args, job)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--client-path', required=True)
     parser.add_argument('--server', required=True)
-    parser.add_argument('--port', type=int, required=True)
+    parser.add_argument('--port', type=int)     # STL
     parser.add_argument('--job', required=True)
     args = parser.parse_args()
 
     try:
         run(args)
     except BaseException as error:  # whatever it is, drone is told
-        emit('error', message=str(error) or type(error).__name__)
+        # str() of an ASTFError is a dump of Python with paths
+        brief = getattr(error, 'brief', None)
+        emit('error', message=(brief() if brief else str(error))
+             or type(error).__name__)
         return 1
     return 0
 

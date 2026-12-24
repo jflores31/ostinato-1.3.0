@@ -77,4 +77,10 @@ void EnginePort::updateCounters()
     stats_.rxErrors = counters.rxErrors;
     stats_.txFailures = counters.txFailures;
     stats_.txAttempts = counters.txPkts + counters.txFailures;
+
+    const EngineCounters rates = engine_->rates();
+    stats_.txPps = rates.txPkts;
+    stats_.txBps = rates.txBytes;
+    stats_.rxPps = rates.rxPkts;
+    stats_.rxBps = rates.rxBytes;
 }

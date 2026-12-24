@@ -18,7 +18,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "trexstl.h"
 
 #include "abstractprotocol.h"
-#include "externaljob.h"
 #include "framevalueattrib.h"
 #include "ip4.pb.h"
 #include "pcapbackend.h"    // packetListErrorText()
@@ -29,12 +28,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "tcp.pb.h"
 #include "udp.pb.h"
 
-#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
-#include <QTemporaryDir>
 
 #include <algorithm>
 #include <cmath>
@@ -46,13 +43,21 @@ namespace {
 constexpr int kMaxStreams = 10000;
 constexpr int kMaxListValues = 65535;
 constexpr int kComparedFrames = 64;
-constexpr qint64 kMaxCounter = qint64(1) << 53;     // exact in JSON
-constexpr int kMaxMessage = 500;
 
 const QString kUnsupported = QStringLiteral("unsupported_feature");
 const QString kOutOfRange = QStringLiteral("out_of_range");
 
 struct JobProblem { QString code, text; };
+
+// of the lines of the script, in the order of EngineCounters
+const QStringList kCounters{"opackets", "obytes", "ipackets", "ibytes",
+                            "oerrors", "ierrors"};
+
+EngineCounters countersOf(const QList<quint64> &values)
+{
+    return {values.value(0), values.value(1), values.value(2), values.value(3),
+            values.value(4), values.value(5)};
+}
 
 // What a modifier does to the template, as the job says it
 struct Field
@@ -415,49 +420,6 @@ QJsonObject makeJob(const QList<const StreamBase*> &streams,
 
 } // namespace
 
-std::optional<TrexEvent> parseTrexEvent(const QByteArray &line)
-{
-    const QJsonObject json = QJsonDocument::fromJson(line).object();
-    const QString name = json.value("event").toString();
-    TrexEvent event;
-    if (name == "running")
-        return event;
-    if (name == "error") {
-        const QJsonValue message = json.value("message");
-        if (!message.isString())
-            return std::nullopt;
-        event.kind = TrexEvent::Error;
-        event.message = message.toString().left(kMaxMessage);
-        return event;
-    }
-    if (name != "stats" && name != "end")
-        return std::nullopt;
-    event.kind = name == "end" ? TrexEvent::End : TrexEvent::Stats;
-
-    static constexpr struct {
-        const char *name;
-        quint64 EngineCounters::*member;
-    } kCounters[] = {
-        {"opackets", &EngineCounters::txPkts},
-        {"obytes", &EngineCounters::txBytes},
-        {"ipackets", &EngineCounters::rxPkts},
-        {"ibytes", &EngineCounters::rxBytes},
-        {"oerrors", &EngineCounters::txFailures},
-        {"ierrors", &EngineCounters::rxErrors}};
-    for (const auto &counter : kCounters) {
-        // -1: missing, of another type or not a whole number of 64 bits
-        const qint64 value =
-            json.value(QLatin1String(counter.name)).toInteger(-1);
-        if (value < 0 || value > kMaxCounter)
-            return std::nullopt;
-        event.counters.*counter.member = quint64(value);
-    }
-    event.seconds = json.value("seconds").toDouble(-1);
-    if (!(event.seconds >= 0 && event.seconds <= 1e9))
-        return std::nullopt;
-    return event;
-}
-
 EngineCapabilities trexStlCapabilities()
 {
     EngineCapabilities caps;
@@ -495,18 +457,8 @@ QJsonObject trexStlJob(const QList<const StreamBase*> &streams,
     return job;
 }
 
-struct TrexStlBackend::Run
-{
-    QTemporaryDir dir;          // the job file
-    bool running = false, ended = false, stopRequested = false;
-    QString error;              // why it failed, as a line said it
-    EngineCounters counters;
-    double seconds = 0;
-    ExternalJob job;            // last: ends before what onLine() writes
-};
-
 TrexStlBackend::TrexStlBackend(EnginePort *port,
-                               const TrexStlSettings &settings, int trexPort)
+                               const TrexSettings &settings, int trexPort)
     : port_(port), settings_(settings), trexPort_(trexPort)
 {
     port_->setEngine(this);
@@ -606,92 +558,30 @@ BackendResult TrexStlBackend::start()
         return {};
     }
 
-    auto run = std::make_unique<Run>();
-    const QString jobPath = run->dir.filePath("job.json");
-    QFile file(jobPath);
-    if (!run->dir.isValid() || !file.open(QIODevice::WriteOnly)
-            || file.write(json_) != json_.size() || !file.flush()) {
-        const QString text = "TRex: cannot write the job file";
-        job_.moveTo(JobState::Failed, text);
-        return {false, text, {}};
+    auto run = std::make_unique<TrexScript>(settings_, kCounters);
+    const QString why =
+        run->start(json_, {"--port=" + QString::number(trexPort_)});
+    if (!why.isEmpty()) {
+        job_.moveTo(JobState::Failed, why);
+        return {false, why, {}};
     }
-    file.close();
-
-    ExternalJobSpec spec;
-    spec.program = settings_.python;
-    spec.arguments = QStringList{"-I", "-B", settings_.script,
-        "--client-path=" + settings_.clientPath,
-        "--server=" + settings_.server,
-        "--port=" + QString::number(trexPort_), "--job=" + jobPath};
-    spec.workDir = run->dir.path();
-    spec.silenceTimeoutMs = settings_.silenceTimeoutMs;
-    spec.stopGraceMs = settings_.stopGraceMs;
-
     run_ = std::move(run);
-    Run *current = run_.get();
-    current->job.start(spec, [this, current](const QByteArray &line) {
-        onLine(*current, line);
-    });
     return {};
-}
-
-void TrexStlBackend::onLine(Run &run, const QByteArray &line)
-{
-    const std::optional<TrexEvent> event = parseTrexEvent(line);
-
-    QMutexLocker lock(&mutex_);
-    if (run.ended || !run.error.isEmpty())
-        return;
-    if (!event) {
-        run.error = "TRex: the script wrote a line that cannot be read";
-        qWarning("%s", qPrintable(run.error));
-        run.job.requestStop();
-        return;
-    }
-    switch (event->kind) {
-    case TrexEvent::Running:
-        run.running = true;
-        QFile::remove(run.dir.filePath("job.json"));    // read by now
-        break;
-    case TrexEvent::End:
-        run.ended = true;
-        [[fallthrough]];
-    case TrexEvent::Stats: {
-        // a process outside drone counts: they must not go down
-        EngineCounters &c = run.counters;
-        const EngineCounters &n = event->counters;
-        c = {qMax(c.txPkts, n.txPkts), qMax(c.txBytes, n.txBytes),
-             qMax(c.rxPkts, n.rxPkts), qMax(c.rxBytes, n.rxBytes),
-             qMax(c.txFailures, n.txFailures),
-             qMax(c.rxErrors, n.rxErrors)};
-        run.seconds = event->seconds;
-        break;
-    }
-    case TrexEvent::Error:
-        run.error = "TRex: " + event->message;
-        if (run.running)
-            run.error += "; the TRex server may still be transmitting";
-        qWarning("%s", qPrintable(run.error));
-        break;
-    }
 }
 
 void TrexStlBackend::requestStop()
 {
-    if (run_ && run_->job.isRunning()) {
-        run_->stopRequested = true;
-        run_->job.requestStop();
-    }
+    if (run_)
+        run_->requestStop();
 }
 
 // Waits for the final counters. What broke is told by the call that stops
 BackendResult TrexStlBackend::stop()
 {
     requestStop();
-    if (!run_ || !run_->stopRequested)
+    if (!run_ || !run_->stopRequested())
         return {};
-    run_->job.waitForEnd(-1);
-    run_->stopRequested = false;
+    run_->waitForEnd();
     const QString why = failure();
     if (why.isEmpty())
         return {};
@@ -700,55 +590,17 @@ BackendResult TrexStlBackend::stop()
 
 QString TrexStlBackend::failure() const
 {
-    if (!run_)
-        return {};
-    const bool alive = run_->job.isRunning();   // false: all lines are in
-    QMutexLocker lock(&mutex_);
-    if (!run_->error.isEmpty())
-        return run_->error;
-    if (alive || run_->ended)
-        return {};
-
-    const ExternalJobEnd end = run_->job.end();
-    if (!end.started)
-        return "TRex: the Python of Engines/TRex/Python could not be run";
-    QString why;
-    if (end.silent) {
-        why = QStringLiteral("the script said nothing for %1 s")
-                  .arg(settings_.silenceTimeoutMs / 1000.0);
-    } else if (end.killed) {
-        why = "the script had to be killed";
-    } else {
-        why = end.crashed ? QStringLiteral("the script crashed")
-            : QStringLiteral("the script ended with code %1")
-                  .arg(end.exitCode);
-        const QByteArray last = end.errorTail.trimmed();
-        if (!last.isEmpty())
-            why += ": " + QString::fromUtf8(
-                last.mid(last.lastIndexOf('\n') + 1).right(kMaxMessage));
-    }
-    return "TRex: " + why + "; the TRex server may still be transmitting";
+    return run_ ? run_->failure() : QString();
 }
 
 JobState TrexStlBackend::state() const
 {
-    if (!run_)
-        return job_.state();
-    const bool alive = run_->job.isRunning();
-    QMutexLocker lock(&mutex_);
-    if (!run_->error.isEmpty())
-        return JobState::Failed;
-    if (alive)
-        return run_->running ? JobState::Running : JobState::Preparing;
-    return run_->ended ? JobState::Completed : JobState::Failed;
+    return run_ ? run_->state() : job_.state();
 }
 
 bool TrexStlBackend::isStarting() const
 {
-    if (!run_ || !run_->job.isRunning())
-        return false;
-    QMutexLocker lock(&mutex_);
-    return !run_->running && run_->error.isEmpty();
+    return run_ && run_->isStarting();
 }
 
 bool TrexStlBackend::isTransmitting() const
@@ -760,10 +612,9 @@ bool TrexStlBackend::isTransmitting() const
 
 EngineCounters TrexStlBackend::counters() const
 {
-    QMutexLocker lock(&mutex_);
     EngineCounters sum = total_;
     if (run_) {
-        const EngineCounters &c = run_->counters;
+        const EngineCounters c = countersOf(run_->counters());
         sum = {sum.txPkts + c.txPkts, sum.txBytes + c.txBytes,
                sum.rxPkts + c.rxPkts, sum.rxBytes + c.rxBytes,
                sum.txFailures + c.txFailures, sum.rxErrors + c.rxErrors};
@@ -773,8 +624,12 @@ EngineCounters TrexStlBackend::counters() const
 
 double TrexStlBackend::lastDuration() const
 {
-    QMutexLocker lock(&mutex_);
-    return run_ ? run_->seconds : lastSeconds_;
+    return run_ ? run_->seconds() : lastSeconds_;
+}
+
+EngineCounters TrexStlBackend::rates() const
+{
+    return run_ ? countersOf(run_->rates()) : EngineCounters();
 }
 
 void TrexStlBackend::retire()
@@ -800,19 +655,21 @@ void TrexStlBackend::cleanup()
 }
 
 QList<TrexPort> createTrexPorts(const QSettings &settings,
-                                const QString &scriptPath, int firstId)
+                                const QString &scriptPath, int firstId,
+                                QString *problem)
 {
+    problem->clear();
     if (!settings.contains(kTrexPythonKey) && !settings.contains(kTrexPortsKey))
         return {};
 
-    TrexStlSettings trex;
+    TrexSettings trex;
     trex.python = settings.value(kTrexPythonKey).toString();
     trex.script = scriptPath;
     trex.clientPath = settings.value(kTrexClientPathKey).toString();
     trex.server = settings.value(kTrexServerKey, trex.server).toString();
 
-    const auto refuse = [](const char *why) {
-        qWarning("No TRex ports: %s", why);
+    const auto refuse = [problem](const char *why) {
+        *problem = why;
         return QList<TrexPort>();
     };
     const QFileInfo python(trex.python), client(trex.clientPath);

@@ -61,6 +61,7 @@ qt_add_executable(drone
     packetbuffer.cpp
     externaljob.cpp
     engines/engineport.cpp
+    engines/trexscript.cpp
     engines/trexstl.cpp
 )
 target_include_directories(drone PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

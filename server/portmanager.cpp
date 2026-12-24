@@ -36,6 +36,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QHostAddress>
 #include <QStringList>
 
+#include <cstdio>
+
 PortManager *PortManager::instance_ = NULL;
 
 #if defined(Q_OS_WIN32)
@@ -156,9 +158,16 @@ PortManager::PortManager()
     }
 
     // After the pcap ports, which keep their numbers
+    QString trexProblem;
     const QList<TrexPort> trexPorts = createTrexPorts(*appSettings,
         QCoreApplication::applicationDirPath()
-            + "/engines/trex/ost_trex_run.py", int(portList_.size()));
+            + "/engines/trex/ost_trex_run.py", int(portList_.size()),
+        &trexProblem);
+    // not qWarning(): a Release drone without -d discards it
+    if (!trexProblem.isEmpty()) {
+        fprintf(stderr, "No TRex ports: %s\n", qPrintable(trexProblem));
+        fflush(stderr);
+    }
     for (const TrexPort &trex : trexPorts) {
         trex.port->init();
         portList_.append(trex.port);

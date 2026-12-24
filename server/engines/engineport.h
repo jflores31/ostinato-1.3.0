@@ -38,6 +38,8 @@ public:
     virtual bool isTransmitting() const = 0;    // starting or running
     virtual EngineCounters counters() const = 0; // they never go down
     virtual double lastDuration() const = 0;    // seconds
+    // per second; zeros unless it transmits
+    virtual EngineCounters rates() const = 0;
 };
 
 // A port of an external engine: no pcap, no capture, no device emulation and no

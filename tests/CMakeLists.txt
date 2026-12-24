@@ -496,6 +496,7 @@ ost_add_test(tst_trexstl
     SOURCES ${PROJECT_SOURCE_DIR}/server/drone.h
         ${PROJECT_SOURCE_DIR}/server/myservice.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/engineport.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/trexscript.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/trexstl.cpp
         ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
         ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
@@ -507,6 +508,22 @@ target_compile_definitions(tst_trexstl PRIVATE
     OST_TREX_JOBS="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/jobs")
 if(Python3_Interpreter_FOUND)
     target_compile_definitions(tst_trexstl PRIVATE OST_PYTHON3="${Python3_EXECUTABLE}")
+endif()
+
+# The TRex ASTF adapter: its profile and job, its run and the ASTF side of the script,
+# with the same fake TRex client; without Python 3 the tests that run it are skipped
+ost_add_test(tst_trexastf
+    SOURCES ${PROJECT_SOURCE_DIR}/server/engines/trexastf.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/trexscript.cpp
+        ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostproto)
+target_compile_definitions(tst_trexastf PRIVATE
+    OST_TREX_SCRIPT="${PROJECT_SOURCE_DIR}/server/engines/trex/ost_trex_run.py"
+    OST_TREX_FAKE="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/fake"
+    OST_TREX_JOBS="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/jobs")
+if(Python3_Interpreter_FOUND)
+    target_compile_definitions(tst_trexastf PRIVATE OST_PYTHON3="${Python3_EXECUTABLE}")
 endif()
 
 # TX baseline (OST-400): QBENCHMARK of the TX helpers and of the build of the packet

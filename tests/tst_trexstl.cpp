@@ -65,8 +65,9 @@ PortManager *PortManager::instance_ = nullptr;
 PortManager::PortManager()
 {
     const QSettings settings(droneIni, QSettings::IniFormat);
+    QString problem;
     const QList<TrexPort> ports = createTrexPorts(settings,
-        QStringLiteral(OST_TREX_SCRIPT), 0);
+        QStringLiteral(OST_TREX_SCRIPT), 0, &problem);
     for (const TrexPort &trex : ports) {
         trex.port->init();
         portList_ << trex.port;
@@ -352,7 +353,7 @@ void fixChecksums(QByteArray &frame, const QJsonObject &checksum)
 // An EnginePort and its backend on the fake TRex client
 struct Engine
 {
-    explicit Engine(const TrexStlSettings &settings)
+    explicit Engine(const TrexSettings &settings)
         : port(0, "trex:1"), backend(&port, settings, 1) {}
 
     void add(const OstProto::Stream &proto)
@@ -373,9 +374,9 @@ struct Engine
     TrexStlBackend backend;
 };
 
-TrexStlSettings fakeSettings(const QString &server)
+TrexSettings fakeSettings(const QString &server)
 {
-    TrexStlSettings settings;
+    TrexSettings settings;
 #ifdef OST_PYTHON3
     settings.python = QStringLiteral(OST_PYTHON3);
 #endif
@@ -930,16 +931,13 @@ private slots:
         QFETCH(QByteArray, line);
         QFETCH(bool, good);
 
-        const std::optional<TrexEvent> event = parseTrexEvent(line);
+        const std::optional<TrexEvent> event = parseTrexEvent(line,
+            {"opackets", "obytes", "ipackets", "ibytes", "oerrors",
+             "ierrors"});
         QCOMPARE(event.has_value(), good);
         if (event && (event->kind == TrexEvent::Stats
                       || event->kind == TrexEvent::End)) {
-            QCOMPARE(event->counters.txPkts, 1u);
-            QCOMPARE(event->counters.txBytes, 2u);
-            QCOMPARE(event->counters.rxPkts, 3u);
-            QCOMPARE(event->counters.rxBytes, 4u);
-            QCOMPARE(event->counters.txFailures, 5u);
-            QCOMPARE(event->counters.rxErrors, 6u);
+            QCOMPARE(event->counters, (QList<quint64>{1, 2, 3, 4, 5, 6}));
             QCOMPARE(event->seconds, 1.5);
         }
     }
@@ -1048,6 +1046,106 @@ private slots:
         QVERIFY(engine.backend.stop().ok);
     }
 
+    void ratesWhileTransmitting()
+    {
+        NEEDS_PYTHON();
+        for (const char *server : {"fake-endless", "fake-ok"}) {
+            Engine engine(fakeSettings(server));
+            engine.add(frameStream());
+            QCOMPARE(engine.stats().txPps, 0u);
+            QVERIFY(engine.backend.prepare().ok);
+            QVERIFY(engine.backend.start().ok);
+
+            if (server == QByteArray("fake-endless")) {
+                QTRY_VERIFY_WITH_TIMEOUT(engine.stats().txPps > 0, 20000);
+                const AbstractPort::PortStats stats = engine.stats();
+                QVERIFY(stats.txBps > stats.txPps);
+                QVERIFY(stats.rxPps > 0 && stats.rxBps > stats.rxPps);
+                engine.backend.requestStop();
+                QVERIFY(engine.backend.stop().ok);
+            } else {    // ends by itself
+                QTRY_COMPARE_WITH_TIMEOUT(engine.backend.state(),
+                                          JobState::Completed, 20000);
+            }
+            const AbstractPort::PortStats stats = engine.stats();
+            QVERIFY(stats.txPkts > 0);
+            QCOMPARE(stats.txPps, 0u);
+            QCOMPARE(stats.txBps, 0u);
+            QCOMPARE(stats.rxPps, 0u);
+            QCOMPARE(stats.rxBps, 0u);
+        }
+    }
+
+    void ratesOfTwoLines_data()
+    {
+        QTest::addColumn<QByteArray>("lines");
+        QTest::addColumn<QList<quint64>>("rates");
+
+        // opackets = n, obytes = 2n, ipackets = 3n, ibytes = 4n
+        const auto line = [](qint64 n, double seconds,
+                             const char *event = "stats") {
+            return QStringLiteral("{\"event\": \"%1\", \"opackets\": %2, "
+                "\"obytes\": %3, \"ipackets\": %4, \"ibytes\": %5, "
+                "\"oerrors\": 0, \"ierrors\": 0, \"seconds\": %6}\n")
+                .arg(QLatin1String(event)).arg(n).arg(2 * n).arg(3 * n)
+                .arg(4 * n).arg(seconds).toLatin1();
+        };
+        const auto rates = [](quint64 r) {
+            return QList<quint64>{r, 2 * r, 3 * r, 4 * r, 0, 0};
+        };
+        const quint64 top = quint64(1) << 53;
+
+        QTest::newRow("first line, against second 0")
+            << line(100, 2) << rates(50);
+        QTest::newRow("two lines")
+            << line(100, 1) + line(400, 3) << rates(150);
+        QTest::newRow("the same seconds")
+            << line(100, 1) + line(400, 1) << rates(0);
+        QTest::newRow("seconds that go back")
+            << line(100, 2) + line(400, 1) << rates(0);
+        QTest::newRow("counters that go back")
+            << line(400, 1) + line(100, 2) << rates(0);
+        QTest::newRow("at second 0") << line(100, 0) << rates(0);
+        QTest::newRow("almost no time")
+            << line(100, 1e-300) << QList<quint64>{top, top, top, top, 0, 0};
+        QTest::newRow("after the end line")
+            << line(100, 1) + line(400, 3, "end") << rates(0);
+    }
+
+    void ratesOfTwoLines()
+    {
+        NEEDS_PYTHON();
+        QFETCH(QByteArray, lines);
+        QFETCH(QList<quint64>, rates);
+
+        // writes the lines of the job file, then "running": all are read
+        TrexSettings settings = fakeSettings("fake-ok");
+        settings.script = logDir_.filePath("lines.py");
+        QVERIFY(writeFile(settings.script,
+            "import os, sys\n"
+            "with open(sys.argv[-1].split('=', 1)[1]) as job:\n"
+            "    sys.stdout.write(job.read())\n"
+            "sys.stdout.flush()\n"
+            "while os.read(0, 4096):\n"
+            "    pass\n"));
+        TrexScript script(settings, {"opackets", "obytes", "ipackets",
+                                     "ibytes", "oerrors", "ierrors"});
+        QByteArray job = lines;
+        const bool ends = lines.contains("\"end\"");
+        if (!ends)      // nothing is read after an end line
+            job += "{\"event\": \"running\"}\n";
+        QCOMPARE(script.start(job, {}), QString());
+        if (ends) {
+            QTRY_COMPARE_WITH_TIMEOUT(script.seconds(), 3.0, 20000);
+        } else {
+            QTRY_COMPARE_WITH_TIMEOUT(script.state(), JobState::Running,
+                                      20000);
+        }
+        QCOMPARE(script.rates(), rates);
+        script.requestStop();
+        script.waitForEnd();
+    }
+
     void nothingToSend()
     {
         Engine engine(fakeSettings("fake-ok"));
@@ -1084,7 +1182,7 @@ private slots:
         QFETCH(QString, failure);
         QFETCH(bool, mayStillSend);
 
-        TrexStlSettings settings = fakeSettings(server);
+        TrexSettings settings = fakeSettings(server);
         if (server == "fake-hang")
             settings.silenceTimeoutMs = 1500;
         if (server == "no-python")
@@ -1112,7 +1210,7 @@ private slots:
     void killedAtStop()
     {
         NEEDS_PYTHON();
-        TrexStlSettings settings = fakeSettings("fake-stuck");
+        TrexSettings settings = fakeSettings("fake-stuck");
         settings.stopGraceMs = 1000;
         Engine engine(settings);
         engine.add(frameStream());
@@ -1136,26 +1234,34 @@ private slots:
         QTest::addColumn<QString>("clientPath");
         QTest::addColumn<QString>("ports");
         QTest::addColumn<QString>("server");
+        QTest::addColumn<QString>("key");       // the one the problem names
 
         const QString file = QStringLiteral(OST_TREX_SCRIPT); // any file
         const QString dir = QStringLiteral(OST_TREX_FAKE);
         const auto row = [&](const char *name, const QString &python,
-                             const QString &clientPath) {
-            QTest::newRow(name) << python << clientPath << "0" << "trex1";
+                             const QString &clientPath,
+                             const char *key = "Python") {
+            QTest::newRow(name)
+                << python << clientPath << "0" << "trex1" << key;
         };
         row("relative Python", "python3", dir);
         row("empty Python", "", dir);
         row("Python that does not exist", dir + "/none", dir);
         row("Python that is a folder", dir, dir);
-        row("relative client path", file, ".");
-        row("empty client path", file, "");
-        row("client path that does not exist", file, dir + "/none");
-        QTest::newRow("no ports") << file << dir << "" << "trex1";
-        QTest::newRow("port 256") << file << dir << "0,256" << "trex1";
-        QTest::newRow("port twice") << file << dir << "1,1" << "trex1";
-        QTest::newRow("not a number") << file << dir << "a" << "trex1";
-        QTest::newRow("server as an option") << file << dir << "0" << "-x";
-        QTest::newRow("server with a space") << file << dir << "0" << "a b";
+        row("relative client path", file, ".", "ClientPath");
+        row("empty client path", file, "", "ClientPath");
+        row("client path that does not exist", file, dir + "/none",
+            "ClientPath");
+        const auto other = [&](const char *name, const char *ports,
+                               const char *server, const char *key) {
+            QTest::newRow(name) << file << dir << ports << server << key;
+        };
+        other("no ports", "", "trex1", "Ports");
+        other("port 256", "0,256", "trex1", "Ports");
+        other("port twice", "1,1", "trex1", "Ports");
+        other("not a number", "a", "trex1", "Ports");
+        other("server as an option", "0", "-x", "Server");
+        other("server with a space", "0", "a b", "Server");
     }
 
     void relativePathRefused()
@@ -1164,6 +1270,7 @@ private slots:
         QFETCH(QString, clientPath);
         QFETCH(QString, ports);
         QFETCH(QString, server);
+        QFETCH(QString, key);
 
         QSettings settings(logDir_.filePath("refused.ini"),
                            QSettings::IniFormat);
@@ -1171,18 +1278,23 @@ private slots:
         settings.setValue(kTrexClientPathKey, clientPath);
         settings.setValue(kTrexPortsKey, ports);
         settings.setValue(kTrexServerKey, server);
-        QTest::ignoreMessage(QtWarningMsg,
-                             QRegularExpression("^No TRex ports: "));
-        QVERIFY(createTrexPorts(settings, QStringLiteral(OST_TREX_SCRIPT), 3)
-                    .isEmpty());
+        // the caller prints it: a warning of Qt is lost in a Release drone
+        QTest::failOnWarning();
+        QString problem;
+        QVERIFY(createTrexPorts(settings, QStringLiteral(OST_TREX_SCRIPT), 3,
+                                &problem).isEmpty());
+        QVERIFY2(problem.startsWith("Engines/TRex/" + key + ' '),
+                 qPrintable(problem));
     }
 
     void portsFromSettings()
     {
         QSettings none(logDir_.filePath("none.ini"), QSettings::IniFormat);
         QTest::failOnWarning();
-        QVERIFY(createTrexPorts(none, QStringLiteral(OST_TREX_SCRIPT), 3)
-                    .isEmpty());
+        QString problem = "of before";
+        QVERIFY(createTrexPorts(none, QStringLiteral(OST_TREX_SCRIPT), 3,
+                                &problem).isEmpty());
+        QCOMPARE(problem, QString());
 
         const QString path = logDir_.filePath("drone.ini");
         QVERIFY(writeFile(path, "[Engines]\nTRex\\Python="
@@ -1190,7 +1302,8 @@ private slots:
             "\nTRex\\Ports=0,1\n"));
         QSettings settings(path, QSettings::IniFormat);
         const QList<TrexPort> ports = createTrexPorts(settings,
-            QStringLiteral(OST_TREX_SCRIPT), 3);
+            QStringLiteral(OST_TREX_SCRIPT), 3, &problem);
+        QCOMPARE(problem, QString());
         QCOMPARE(ports.size(), 2);
         for (int i = 0; i < 2; i++) {
             QCOMPARE(ports.at(i).port->id(), 3 + i);

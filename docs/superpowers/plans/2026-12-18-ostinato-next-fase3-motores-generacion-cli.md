@@ -782,6 +782,8 @@ std::optional<BackendStats> parseTrexStats(const QByteArray &stdoutJson, QString
 
 ### Tarea OST-407b: adaptador TRex ASTF (ENG-004)
 
+> El diseño final está en el brief `docs/ai/implementation-briefs/OST-407b-trex-astf.md`: el perfil es un archivo de datos y no un programa de Python, y los nombres de los tests son los del brief.
+
 **Archivos:** crear `server/engines/trexastf.{h,cpp}`, `tests/tst_trexastf.cpp` y referencias en `tests/data/trex/`. Modificar `server/engines/trex/ost_trex_run.py` (modo ASTF) y `ENGINE_ADAPTERS.md`.
 
 **Alcance:** el adaptador (perfil, validación, estadísticas y proceso) probado con el motor falso. ASTF no son streams, así que no entra por el RPC de streams de hoy: un cliente lo podrá lanzar con la API de trabajos de AUT-005 (Fase 4), y hasta entonces no hay sección `astf` en el escenario. `ENGINE_ADAPTERS.md` lo dice.
@@ -797,16 +799,16 @@ struct AstfStats { quint64 established, attempted, errors; double cps; };
 std::optional<AstfStats> parseAstfStats(const QByteArray &json, QString *error);
 ```
 
-- [ ] **Paso 1: tests que fallan:**
+- [x] **Paso 1: tests que fallan:**
   - `profileMatchesReference`;
   - `rejectsBadCidrAndZeroCps_data`;
   - `parseStats_data`;
   - `errorStatesReported`: el motor falso con conexiones fallidas da un error que dice cuántas;
   - `cleanupAfterCancel`.
-- [ ] **Paso 2:** ver que fallan.
-- [ ] **Paso 3:** implementar.
-- [ ] **Paso 4:** ctest en las cinco configuraciones.
-- [ ] **Paso 5:** commit `feat: TRex ASTF adapter for stateful client and server profiles`.
+- [x] **Paso 2:** ver que fallan.
+- [x] **Paso 3:** implementar.
+- [x] **Paso 4:** ctest en las cinco configuraciones.
+- [x] **Paso 5:** commit `feat: TRex ASTF adapter for stateful client and server profiles`.
 
 ---
 
