@@ -97,7 +97,7 @@ Con un "apruebo" vale mi recomendación en todas. Si alguna no te convence, bast
 |---|---|---|
 | `rpc_features` | bit 2 `kRpcFeatureLeases` | OST-505 |
 | `OstService`, al final | `acquireLease(LeaseRequest) returns (LeaseReply)`, `releaseLease(LeaseRequest) returns (Ack)` | OST-505 |
-| mensajes nuevos | `LeaseRequest { repeated PortId port_id = 1; optional string owner = 2; optional uint32 ttl_ms = 3; optional bytes lease_id = 4; optional bool take_away = 5; }`, `LeaseReply { optional bytes lease_id = 1; optional uint32 ttl_ms = 2; optional string error = 3; }` | OST-505 |
+| mensajes nuevos | `LeaseRequest { repeated PortId port_id = 1; optional string owner = 2; optional uint32 ttl_ms = 3; optional bytes lease_id = 4; optional bool take_away = 5; }`, `LeaseReply { optional bytes lease_id = 1; optional uint32 ttl_ms = 2; optional string error_code = 3; optional string notes = 4; }`; `Ack.error_code = 3` | OST-505 |
 | `PortState` | `lease_owner = 4` (string), `lease_ttl_ms = 5` (uint32) | OST-505 |
 | `OstService`, al final | `startEngineJob(EngineJobRequest) returns (Ack)`, `stopEngineJob(PortIdList) returns (Ack)`, `getEngineJob(PortIdList) returns (EngineJobStatus)` | OST-504b |
 | mensajes nuevos | `EngineJobRequest { repeated PortId port_id = 1; optional string kind = 2; optional string profile_json = 3; }`, `EngineJobStatus { optional string status_json = 1; }` | OST-504b |
@@ -339,11 +339,11 @@ public:
 ```
 
 **Decisiones:**
-- **Sin reserva, todo como hoy.** Con ella, solo la conexión dueña puede cambiar el puerto: las 14 RPC de escritura, y `getCaptureBuffer`, que para la captura. Leer está siempre permitido. **Parar también:** un botón de emergencia no pide permiso.
+- **Sin reserva, todo como hoy.** Con ella, solo la conexión dueña puede configurar el puerto o enviar por él: 13 RPC. Leer y capturar están siempre permitidos. **Parar también:** un botón de emergencia no pide permiso.
 - **Una reserva ajena se puede quitar, a propósito.** Un cliente olvidado puede renovarla para siempre. `releaseLease` con `port_id` y `take_away` la rompe entera: para el tráfico como al caducar, su dueño recibe `lease_expired`, y queda en stderr y en el registro con quién la quitó. La GUI lo ofrece en el menú del puerto y pide confirmación con el nombre del dueño. No pide un permiso aparte porque drone no tiene papeles: quien pasa el token ya puede todo. **La reserva ordena a clientes que cooperan; no defiende de uno autenticado y hostil**, y `SAFETY.md` lo dice.
 - **Todo o nada:** `acquireLease` de varios puertos los da todos o ninguno, y nombra al que lo tiene.
 - El `lease_id` son 16 bytes al azar. Quien lo presenta desde otra conexión recupera la reserva: así una reconexión no la pierde (nuestros clientes lo hacen antes que nada, y si ya no vale, paran). No sale en logs ni en `PortState`.
-- **Vida:** entre 5 s y 5 min, 30 s si no se dice. Al caducar, drone para envío y captura de esos puertos y lo cuenta en stderr y en el registro.
+- **Vida:** entre 5 s y 5 min, 30 s si no se dice. Al caducar, drone para el envío de esos puertos, y la captura si la empezó el dueño, y lo cuenta en stderr y en el registro.
 - **Mientras drone atiende una llamada del dueño, su reserva no caduca**, y el plazo empieza de nuevo al acabar. Preparar una lista grande puede durar más que la reserva.
 - **Quien pierde una reserva no vuelve a ser un cliente sin reserva.** Sus escrituras en esos puertos reciben `lease_expired` hasta que pida otra. Si no, un arranque que llega tarde enviaría sin vigilante.
 - **Orden de cerrojos:** el del puerto primero, el de la tabla después. `access()` se consulta **con el cerrojo del puerto cogido**. Al caducar, la tabla da la reserva por perdida y **luego** se coge el cerrojo del puerto para parar. Así, el arranque que llegó antes se para y el que llega después se rechaza.
@@ -537,7 +537,7 @@ std::optional<ApiKey> ApiKeys::authenticate(QByteArrayView bearer) const;   // c
 
 **Decisiones:**
 - Estados: los de `JobState` más `reserving` (§31.2) y `lost`. Un trabajo es un hilo con un `ScenarioRunner`. 16 en marcha; el siguiente recibe 429.
-- **Reserva todos sus puertos en orden fijo** antes de tocar nada, y la renueva cada tercio de su vida. Un puerto reservado por otro: 409 con el dueño.
+- **Reserva todos sus puertos en orden fijo** antes de tocar nada, y la renueva cada tercio de su vida. Un puerto reservado por otro: 409 con el dueño. Renueva una vez más antes de dar un resultado por bueno, y no para nada en un drone cuya reserva ha perdido (OST-505).
 - **Reservas por la API:** su id es un UUID del Controller; el `lease_id` de drone, que es secreto, no sale nunca. Repetir el `POST` con la misma clave la renueva. Solo la suelta quien la pidió o un `admin`. Un trabajo usa las que su creador ya tiene sobre esos puertos y pide las que falten.
 - El escenario se guarda tal como llegó con su SHA-256. Un drone que no está dado de alta en el Controller: 422.
 - **Topes de D5** en `controller.ini` (`Limits/MaxRate`, `Limits/MaxDuration`), con `policyIssues()` de OST-507a: el Controller compila también `server/safetypolicy.cpp`, que no depende de drone. `"override_limits": true` pide `admin` y queda en el registro.

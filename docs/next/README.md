@@ -1,6 +1,6 @@
 # Documents of Ostinato Next
 
-Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04; updated in OST-107 (Phase 2) and OST-408 (Phase 3).
+Status: Phase 1 (OST-010), base commit 61c49b8, 2026-12-04; updated in OST-107 (Phase 2), OST-408 (Phase 3) and OST-501 (Phase 4).
 
 Each row names the document and the Plan Maestro section 16.2 row it answers.
 
@@ -25,6 +25,7 @@ Each row names the document and the Plan Maestro section 16.2 row it answers.
 | [ADR-0003-rpc-token.md](ADR-0003-rpc-token.md) | decision: an optional shared token on the drone RPC (OST-018) | ADR |
 | [ADR-0004-rpc-v2.md](ADR-0004-rpc-v2.md) | decision: RPC v2, with call ids, deadlines, `done` once and optional TLS on the same port (OST-301) | ADR |
 | [ADR-0005-traffic-backend.md](ADR-0005-traffic-backend.md) | decision: the `TrafficBackend` contract and the capability manifest of each port, with `getCapabilities` behind `rpc_features` bit 1 (OST-402) | ADR |
+| [ADR-0006-controller.md](ADR-0006-controller.md) | decision: `ostinato-controller` as a separate program, port leases in drone, SQLite, API keys with roles, limits and the audit log (OST-501) | ADR |
 | [FINDINGS-1.3.0.md](FINDINGS-1.3.0.md) | status of the 17 findings and the 12 upstream corrections | findings |
 
 Documents planned for later phases: PERFORMANCE_BASELINE.
