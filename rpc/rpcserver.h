@@ -62,18 +62,21 @@ signals:
     void closed();
     void notifyClients(int notifType, SharedProtobufMessage notifData);
 
+    //! A connection ended (its number, from 1, as in RpcPeer)
+    void connectionClosed(quint64 connectionId);
+
     //! Emitted when the count of open connections drops to 0
     void lastClientDisconnected();
 
 protected:
     void incomingConnection(qintptr socketDescriptor);
 
-private slots:
-    void onConnectionClosed();
-
 private:
+    void onConnectionClosed(quint64 connectionId);
+
     ::google::protobuf::Service *service;
     int connections_ = 0;
+    quint64 lastConnectionId_ = 0;
     RpcTlsMode tlsMode_ = RpcTlsMode::Off;
     QSslConfiguration tlsConfig_;
     int tlsHandshakeTimeoutMs_ = kRpcTlsHandshakeTimeoutMs;

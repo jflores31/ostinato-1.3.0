@@ -61,6 +61,7 @@ qt_add_executable(drone
     packetbuffer.cpp
     externaljob.cpp
     jobstore.cpp
+    leasetable.cpp
     nicinventory.cpp
     engines/engineport.cpp
     engines/enginescript.cpp

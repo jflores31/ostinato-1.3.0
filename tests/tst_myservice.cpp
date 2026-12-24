@@ -26,9 +26,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "enginecapabilities.h"
 #include "mac.pb.h"
 #include "myservice.h"
+#include "pbrpccommon.h"
+#include "pbrpccontroller.h"
 #include "pcapbackend.h"
 #include "portmanager.h"
 #include "protocolmanager.h"
+#include "rpcserver.h"
 #include "streamtiming.h"
 #include "version.h"
 
@@ -38,11 +41,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QJsonObject>
 #include <QLoggingCategory>
 #include <QScopeGuard>
+#include <QSemaphore>
 #include <QSysInfo>
+#include <QTcpSocket>
 #include <QTest>
+#include <QThread>
 #include <QTimeZone>
+#include <QtEndian>
 
 #include <algorithm>
+#include <atomic>
 
 extern ProtocolManager *OstProtocolManager;
 
@@ -71,13 +79,38 @@ struct NamedPort : BenchPort
     }
 };
 
+// The engine of the port is still starting, for as long as the test says so
+std::atomic<bool> engineStarting{false};
+
+// PcapBackend, which is never "starting", as an external engine can be
+class SlowBackend : public TrafficBackend
+{
+public:
+    explicit SlowBackend(AbstractPort *port) : pcap_(port) {}
+    EngineCapabilities capabilities() const override
+    {
+        return pcap_.capabilities();
+    }
+    QList<ValidationIssue> validate() const override { return pcap_.validate(); }
+    BackendResult prepare() override { return pcap_.prepare(); }
+    BackendResult start() override { return pcap_.start(); }
+    BackendResult stop() override { return pcap_.stop(); }
+    BackendStats snapshot() const override { return pcap_.snapshot(); }
+    JobState state() const override { return pcap_.state(); }
+    void cleanup() override { pcap_.cleanup(); }
+    bool isStarting() const override { return engineStarting; }
+
+private:
+    PcapBackend pcap_;
+};
+
 } // namespace
 
 PortManager::PortManager()
 {
     portList_ << new BenchPort(0) << new NamedPort(1, "lo");
     for (AbstractPort *port : std::as_const(portList_))
-        backendList_ << new PcapBackend(port);
+        backendList_ << new SlowBackend(port);
 
     // what the start of drone would have found, for agent_json
     excluded_ = {{"docker0", "", "filtered"},
@@ -412,6 +445,264 @@ OstProto::PortStats portStats(MyService &service, uint port)
                      google::protobuf::NewCallback(&nothing));
     return response.port_stats(0);
 }
+
+// The clock of the leases, in ms: no test waits for a term
+std::atomic<qint64> testNow{0};
+qint64 clockNow() { return testNow; }
+
+// The controller of a connection, as the server gives one to each call
+struct Caller
+{
+    explicit Caller(quint64 id)
+    {
+        controller.setPeer({id, "127.0.0.1", quint16(50000 + id)});
+    }
+    PbRpcController controller{new OstProto::Void, new OstProto::Void};
+};
+
+const std::string kLeasedNote = "Port 0: leased by \"ana\"\n";
+const std::string kLostNote = "Port 0: the lease expired or was taken away\n";
+
+const google::protobuf::MethodDescriptor *method(const char *name)
+{
+    return OstProto::OstService::descriptor()->FindMethodByName(name);
+}
+
+OstProto::PortIdList ids(const QList<uint> &ports)
+{
+    OstProto::PortIdList list;
+    for (uint port : ports)
+        list.add_port_id()->set_id(port);
+    return list;
+}
+
+// A method that answers with an Ack, called as the server calls it
+OstProto::Ack ackOf(MyService &service, Caller &caller, const char *name,
+                    const google::protobuf::Message &request)
+{
+    OstProto::Ack ack;
+    service.CallMethod(method(name), &caller.controller, &request, &ack,
+                       google::protobuf::NewCallback(&nothing));
+    return ack;
+}
+
+OstProto::LeaseRequest leaseOf(const QList<uint> &ports, quint32 ttl = 10000)
+{
+    OstProto::LeaseRequest request;
+    for (uint port : ports)
+        request.add_port_id()->set_id(port);
+    request.set_owner("ana");
+    request.set_ttl_ms(ttl);
+    return request;
+}
+
+OstProto::LeaseReply leaseReply(MyService &service, Caller &caller,
+                                const OstProto::LeaseRequest &request)
+{
+    OstProto::LeaseReply reply;
+    service.CallMethod(method("acquireLease"), &caller.controller, &request,
+                       &reply, google::protobuf::NewCallback(&nothing));
+    return reply;
+}
+
+OstProto::LeaseReply acquire(MyService &service, Caller &caller,
+                             const QList<uint> &ports)
+{
+    return leaseReply(service, caller, leaseOf(ports));
+}
+
+OstProto::LeaseReply renew(MyService &service, Caller &caller,
+                           const std::string &id)
+{
+    OstProto::LeaseRequest request;
+    request.set_lease_id(id);
+    return leaseReply(service, caller, request);
+}
+
+OstProto::Ack release(MyService &service, Caller &caller,
+                      const std::string &id)
+{
+    OstProto::LeaseRequest request;
+    request.set_lease_id(id);
+    return ackOf(service, caller, "releaseLease", request);
+}
+
+OstProto::Ack takeAway(MyService &service, Caller &caller,
+                       const QList<uint> &ports)
+{
+    OstProto::LeaseRequest request = leaseOf(ports);
+    request.set_take_away(true);
+    return ackOf(service, caller, "releaseLease", request);
+}
+
+// A request of each method that writes port 0, which has stream 1 and device
+// group 1
+std::unique_ptr<google::protobuf::Message> writeRequest(const QByteArray &name)
+{
+    std::unique_ptr<google::protobuf::Message> request(
+        google::protobuf::MessageFactory::generated_factory()
+            ->GetPrototype(method(name)->input_type())->New());
+    if (name == "modifyPort") {
+        auto *port = static_cast<OstProto::PortConfigList&>(*request)
+                         .add_port();
+        port->mutable_port_id()->set_id(0);
+        port->set_user_name("intruder");
+    } else if (name == "addStream" || name == "deleteStream") {
+        auto &list = static_cast<OstProto::StreamIdList&>(*request);
+        list.mutable_port_id()->set_id(0);
+        list.add_stream_id()->set_id(name == "addStream" ? 2 : 1);
+    } else if (name == "modifyStream") {
+        auto &list = static_cast<OstProto::StreamConfigList&>(*request);
+        list.mutable_port_id()->set_id(0);
+        OstProto::Stream *stream = list.add_stream();
+        stream->mutable_stream_id()->set_id(1);
+        stream->mutable_core()->set_frame_len(128);
+    } else if (name == "addDeviceGroup" || name == "deleteDeviceGroup") {
+        auto &list = static_cast<OstProto::DeviceGroupIdList&>(*request);
+        list.mutable_port_id()->set_id(0);
+        list.add_device_group_id()->set_id(name == "addDeviceGroup" ? 2 : 1);
+    } else if (name == "modifyDeviceGroup") {
+        auto &list = static_cast<OstProto::DeviceGroupConfigList&>(*request);
+        list.mutable_port_id()->set_id(0);
+        addConfig(list, 1, 3);
+    } else if (name == "clearStreamStats") {
+        static_cast<OstProto::StreamGuidList&>(*request)
+            .mutable_port_id_list()->add_port_id()->set_id(0);
+    } else if (name == "build") {
+        static_cast<OstProto::BuildConfig&>(*request)
+            .mutable_port_id()->set_id(0);
+    } else {
+        static_cast<OstProto::PortIdList&>(*request).add_port_id()->set_id(0);
+    }
+    return request;
+}
+
+// All that a write may change of port 0
+std::string stateOf(MyService &service)
+{
+    OstProto::StreamIdList streams;
+    streams.mutable_port_id()->set_id(0);
+    OstProto::DeviceGroupIdList groups;
+    groups.mutable_port_id()->set_id(0);
+    for (uint id : {1, 2}) {
+        streams.add_stream_id()->set_id(id);
+        groups.add_device_group_id()->set_id(id);
+    }
+    OstProto::StreamConfigList streamConfigs;
+    service.getStreamConfig(nullptr, &streams, &streamConfigs,
+                            google::protobuf::NewCallback(&nothing));
+    OstProto::DeviceGroupConfigList groupConfigs;
+    service.getDeviceGroupConfig(nullptr, &groups, &groupConfigs,
+                                 google::protobuf::NewCallback(&nothing));
+    return portConfig(service, {0}).DebugString() + streamConfigs.DebugString()
+        + groupConfigs.DebugString() + portStats(service, 0).DebugString()
+        + streamStats(service, 0).DebugString()
+        + std::to_string(benchPort(0)->startCalls());
+}
+
+// Holds the thread that calls the hook of a port, the first time only. The
+// port outlives it: the hook goes with the gate
+struct Gate
+{
+    explicit Gate(BenchPort *gated) : port(gated)
+    {
+        port->hook = [this]() {
+            if (!used.exchange(true)) {
+                entered.release();
+                go.acquire();
+            }
+        };
+    }
+    ~Gate() { port->hook = nullptr; }
+    Q_DISABLE_COPY_MOVE(Gate)
+
+    BenchPort *port;
+    QSemaphore entered, go;
+    std::atomic<bool> used{false};
+};
+
+// A v1 client of a server: the frames as they are on the wire
+struct WireClient
+{
+    QTcpSocket socket;
+
+    // The whole frame of the reply; empty if none came
+    QByteArray call(const char *name,
+                    const google::protobuf::Message &request)
+    {
+        const std::string body = request.SerializeAsString();
+        QByteArray frame(PB_HDR_SIZE, 0);
+        qToBigEndian<quint16>(PB_MSG_TYPE_REQUEST, frame.data());
+        qToBigEndian<quint16>(quint16(method(name)->index()), frame.data() + 2);
+        qToBigEndian<quint32>(quint32(body.size()), frame.data() + 4);
+        socket.write(frame + QByteArray::fromStdString(body));
+
+        QByteArray reply;
+        const bool complete = QTest::qWaitFor([&]() {
+            reply += socket.readAll();
+            return reply.size() >= PB_HDR_SIZE
+                && reply.size() >= qsizetype(PB_HDR_SIZE
+                        + qFromBigEndian<quint32>(reply.constData() + 4));
+        }, 5000);
+        return complete ? reply : QByteArray();
+    }
+
+    template <typename Reply>
+    Reply reply(const char *name, const google::protobuf::Message &request)
+    {
+        const QByteArray frame = call(name, request);
+        Reply message;
+        if (frame.size() >= PB_HDR_SIZE
+                && !message.ParseFromArray(frame.constData() + PB_HDR_SIZE,
+                                           int(frame.size() - PB_HDR_SIZE)))
+            message.Clear();
+        return message;
+    }
+
+    // With no rpc_features, as 1.3.0
+    bool connectTo(const RpcServer &server)
+    {
+        socket.connectToHost(QHostAddress::LocalHost, server.serverPort());
+        if (!socket.waitForConnected(5000))
+            return false;
+        OstProto::VersionInfo info;
+        info.set_version(version);
+        const auto compat =
+            reply<OstProto::VersionCompatibility>("checkVersion", info);
+        return compat.result() == OstProto::VersionCompatibility::kCompatible
+            && compat.has_result();
+    }
+};
+
+// drone's server for a service, told of the end of each connection
+struct Served
+{
+    RpcServer server{false};
+    int closed = 0;
+
+    bool serve(MyService &service)
+    {
+        QObject::connect(&server, &RpcServer::connectionClosed, &service,
+            [this, &service](quint64 id) {
+                service.connectionClosed(id);
+                closed++;
+            });
+        return server.registerService(&service, QHostAddress::LocalHost, 0);
+    }
+
+    // Before the service goes: no connection thread is left
+    bool close(const QList<WireClient*> &clients)
+    {
+        const int open = int(std::count_if(clients.begin(), clients.end(),
+            [](WireClient *c) {
+                return c->socket.state() != QAbstractSocket::UnconnectedState;
+            }));
+        const int before = closed;
+        for (WireClient *client : clients)
+            client->socket.abort();
+        return QTest::qWaitFor([&]() { return closed >= before + open; }, 5000);
+    }
+};
 
 } // namespace
 
@@ -1192,6 +1483,563 @@ private slots:
         QCOMPARE(stats.tx_duration(), 2.5);
         QVERIFY(!stats.has_tx_windows() && !stats.has_tx_window_pps_min()
                 && !stats.has_tx_window_pps_max());
+    }
+
+    void writesNeedTheLease_data()
+    {
+        QTest::addColumn<QByteArray>("name");
+        QTest::addColumn<bool>("lost");
+        for (const char *name : {"modifyPort", "addStream", "deleteStream",
+                 "modifyStream", "startTransmit", "clearStats",
+                 "addDeviceGroup", "deleteDeviceGroup", "modifyDeviceGroup",
+                 "resolveDeviceNeighbors", "clearDeviceNeighbors",
+                 "clearStreamStats", "build"}) {
+            QTest::addRow("%s, leased", name) << QByteArray(name) << false;
+            QTest::addRow("%s, lost", name) << QByteArray(name) << true;
+        }
+    }
+
+    void writesNeedTheLease()
+    {
+        QFETCH(QByteArray, name);
+        QFETCH(bool, lost);
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1), b(2);
+        addStream(service, 0);
+        addGroups(service, {1});
+        receive(0, 1, {}, 1);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        // The stream again: the port is dirty, so a build would show
+        ackOf(service, a, "modifyStream", [] {
+            auto request = writeRequest("modifyStream");
+            static_cast<OstProto::StreamConfigList&>(*request)
+                .mutable_stream(0)->mutable_core()->set_frame_len(64);
+            return std::move(*static_cast<OstProto::StreamConfigList*>(
+                                 request.get()));
+        }());
+
+        Caller &holder = lost ? b : a;
+        QVERIFY(acquire(service, holder, {0}).has_lease_id());
+        if (lost) {
+            testNow = 10000;
+            service.expireLeases();
+        }
+        int builds = 0;
+        benchPort(0)->hook = [&builds]() { builds++; };
+        const std::string before = stateOf(service);
+
+        const OstProto::Ack ack = ackOf(service, b, name, *writeRequest(name));
+
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(ack.error_code(),
+                 std::string(lost ? "lease_expired" : "port_leased"));
+        QCOMPARE(ack.notes(), lost ? kLostNote : kLeasedNote);
+        QVERIFY(!b.controller.Failed());
+        QCOMPARE(stateOf(service), before);
+        QCOMPARE(builds, 0);
+    }
+
+    void readsStopsAndCapturesNeedNone()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1), b(2);
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        QCOMPARE(ackOf(service, a, "startTransmit", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        QCOMPARE(ackOf(service, b, "startCapture", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY(benchPort(0)->isCaptureOn());
+        QCOMPARE(ackOf(service, b, "stopCapture", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY(!benchPort(0)->isCaptureOn());
+        OstProto::PortId port;
+        port.set_id(0);
+        OstProto::CaptureBuffer buffer;
+        service.getCaptureBuffer(&b.controller, &port, &buffer,
+                                 google::protobuf::NewCallback(&nothing));
+        QVERIFY(!b.controller.Failed());
+        QVERIFY(benchPort(0)->isTransmitOn());
+
+        QCOMPARE(ackOf(service, b, "stopTransmit", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY(!benchPort(0)->isTransmitOn());
+    }
+
+    void otherPortsOfTheCallGoOn()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1), b(2);
+        addStream(service, 0);
+        addStream(service, 1);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+
+        OstProto::PortConfigList config;
+        for (uint id : {0, 1}) {
+            OstProto::Port *port = config.add_port();
+            port->mutable_port_id()->set_id(id);
+            port->set_user_name("tester");
+        }
+        OstProto::Ack ack = ackOf(service, b, "modifyPort", config);
+        QCOMPARE(ack.error_code(), std::string("port_leased"));
+        QCOMPARE(ack.notes(), kLeasedNote);
+        QCOMPARE(portConfig(service, {0}).port(0).user_name(), std::string());
+        QCOMPARE(portConfig(service, {1}).port(0).user_name(),
+                 std::string("tester"));
+
+        ack = ackOf(service, b, "startTransmit", ids({0, 1}));
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(ack.notes(), kLeasedNote);     // once, for its two passes
+        QCOMPARE(benchPort(0)->startCalls(), 0);
+        QCOMPARE(benchPort(1)->startCalls(), 1);
+
+        ack = ackOf(service, b, "clearStats", ids({0, 1}));
+        QCOMPARE(ack.notes(), kLeasedNote);
+        QCOMPARE(portStats(service, 1).tx_pkts(), quint64(0));
+
+        // A lease that was lost is what the code tells, whatever comes after
+        QVERIFY(acquire(service, b, {1}).has_lease_id());
+        testNow = 10000;
+        service.expireLeases();
+        Caller c(3);
+        QVERIFY(acquire(service, c, {0}).has_lease_id());
+        QVERIFY(acquire(service, c, {1}).has_lease_id());
+        ack = ackOf(service, b, "clearStats", ids({1, 0}));
+        QCOMPARE(ack.error_code(), std::string("lease_expired"));
+        QCOMPARE(ack.notes(),
+                 "Port 1: the lease expired or was taken away\n" + kLeasedNote);
+    }
+
+    void expiryStopsTransmitAndTheOwnersCapture()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1);
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        const OstProto::LeaseReply lease = acquire(service, a, {0, 1});
+        QVERIFY(lease.has_lease_id());
+        QCOMPARE(lease.ttl_ms(), 10000u);
+        QCOMPARE(portStats(service, 0).state().lease_owner(),
+                 std::string("ana"));
+        QCOMPARE(portStats(service, 0).state().lease_ttl_ms(), 10000u);
+        ackOf(service, a, "startTransmit", ids({0}));
+        ackOf(service, a, "startCapture", ids({1}));
+
+        testNow = 9999;
+        service.expireLeases();
+        QVERIFY(benchPort(0)->isTransmitOn());
+        QVERIFY(benchPort(1)->isCaptureOn());
+
+        testNow = 10000;
+        service.expireLeases();
+        QVERIFY(!benchPort(0)->isTransmitOn());
+        QVERIFY(!benchPort(1)->isCaptureOn());
+        const OstProto::PortState state = portStats(service, 0).state();
+        QVERIFY(!state.has_lease_owner() && !state.has_lease_ttl_ms());
+        QCOMPARE(ackOf(service, a, "clearStats", ids({0})).error_code(),
+                 std::string("lease_expired"));
+        QCOMPARE(renew(service, a, lease.lease_id()).error_code(),
+                 std::string("lease_expired"));
+    }
+
+    void expiryLeavesTheCaptureOfOthers()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1), b(2);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        ackOf(service, b, "startCapture", ids({0}));
+        // Already running: still not the owner's
+        ackOf(service, a, "startCapture", ids({0}));
+
+        testNow = 10000;
+        service.expireLeases();
+
+        QVERIFY(benchPort(0)->isCaptureOn());
+    }
+
+    void captureOfAnOldOwnerIsNotStopped()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1), b(2);
+        const OstProto::LeaseReply lease = acquire(service, a, {0});
+        ackOf(service, a, "startCapture", ids({0}));
+        QCOMPARE(release(service, a, lease.lease_id()).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY(benchPort(0)->isCaptureOn());   // releasing stops nothing
+        QVERIFY(acquire(service, b, {0}).has_lease_id());
+
+        testNow = 10000;
+        service.expireLeases();
+
+        QVERIFY(benchPort(0)->isCaptureOn());
+    }
+
+    void takeAwayStopsAndTellsTheOwner()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1), b(2);
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        const OstProto::LeaseReply lease = acquire(service, a, {0, 1});
+        ackOf(service, a, "startTransmit", ids({0}));
+
+        // The whole lease, by one of its ports
+        QCOMPARE(takeAway(service, b, {1}).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        QVERIFY(!benchPort(0)->isTransmitOn());
+        QCOMPARE(ackOf(service, a, "clearStats", ids({0})).error_code(),
+                 std::string("lease_expired"));
+        QCOMPARE(renew(service, a, lease.lease_id()).error_code(),
+                 std::string("lease_expired"));
+        QVERIFY(acquire(service, b, {0, 1}).has_lease_id());
+    }
+
+    void expiryDuringStartLeavesNoTraffic_data()
+    {
+        QTest::addColumn<QByteArray>("when");
+        QTest::newRow("expired before") << QByteArray("before");
+        QTest::newRow("overdue during") << QByteArray("during");
+        QTest::newRow("taken away during") << QByteArray("taken");
+        QTest::newRow("expired after") << QByteArray("after");
+    }
+
+    void expiryDuringStartLeavesNoTraffic()
+    {
+        QFETCH(QByteArray, when);
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1), b(2), c(3);
+        BenchPort *bench = benchPort(0);
+        bench->keepTransmitting(true);
+        addStream(service, 0);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+
+        OstProto::Ack ack;
+        const auto start = [&]() {
+            ack = ackOf(service, a, "startTransmit", ids({0}));
+        };
+        if (when == "before") {
+            testNow = 10000;
+            service.expireLeases();
+            start();
+            QCOMPARE(ack.error_code(), std::string("lease_expired"));
+            QCOMPARE(bench->startCalls(), 0);
+        } else if (when == "after") {
+            start();
+            QVERIFY(bench->isTransmitOn());
+        } else {
+            Gate gate(bench);  // prepare() of the start stays in it
+            std::unique_ptr<QThread> starter(QThread::create(start)), other;
+            const auto join = qScopeGuard([&]() {
+                gate.go.release();
+                starter->wait();
+                if (other)
+                    other->wait();
+            });
+            starter->start();
+            QVERIFY(gate.entered.tryAcquire(1, 5000));
+            if (when == "during") {
+                // A call in progress keeps its lease: nothing to stop
+                testNow = 60000;
+                other.reset(QThread::create([&]() { service.expireLeases(); }));
+                other->start();
+                QVERIFY(other->wait(5000));
+            } else {
+                other.reset(QThread::create([&]() {
+                    takeAway(service, b, {0});
+                }));
+                other->start();
+                // Broken in the table, and waiting for the port
+                QTRY_VERIFY(acquire(service, c, {0}).notes().find(
+                                "being stopped") != std::string::npos);
+            }
+            gate.go.release();
+            QVERIFY(starter->wait(5000));
+            QVERIFY(other->wait(5000));
+            QCOMPARE(ack.status(), OstProto::Ack::kRpcSuccess);
+            QCOMPARE(bench->isTransmitOn(), when == "during");
+        }
+
+        testNow += 10000;
+        service.expireLeases();
+        QVERIFY(!bench->isTransmitOn());
+    }
+
+    void newOwnerIsNotStoppedByTheOldExpiry()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1), b(2);
+        BenchPort *bench = benchPort(0);
+        bench->keepTransmitting(true);
+        addStream(service, 0);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        ackOf(service, a, "startTransmit", ids({0}));
+
+        testNow = 10000;
+        Gate gate(bench);  // the stop of the expiry stays in it
+        std::unique_ptr<QThread> expiry(QThread::create(
+            [&]() { service.expireLeases(); }));
+        const auto join = qScopeGuard([&]() {
+            gate.go.release();
+            expiry->wait();
+        });
+        expiry->start();
+        QVERIFY(gate.entered.tryAcquire(1, 5000));
+        QCOMPARE(acquire(service, b, {0}).error_code(),
+                 std::string("port_leased"));
+        gate.go.release();
+        QVERIFY(expiry->wait(5000));
+
+        QVERIFY(acquire(service, b, {0}).has_lease_id());
+        QCOMPARE(ackOf(service, b, "startTransmit", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+        testNow += 9999;
+        service.expireLeases();
+        QVERIFY(bench->isTransmitOn());
+    }
+
+    void transmittingPortIsNotLeased()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1), b(2);
+        benchPort(1)->keepTransmitting(true);
+        addStream(service, 1);
+        QCOMPARE(startTransmit(service, 1).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        const OstProto::LeaseReply reply = acquire(service, a, {0, 1});
+
+        QCOMPARE(reply.error_code(), std::string("port_busy"));
+        QCOMPARE(reply.notes(),
+                 std::string("Port 1: transmitting without a lease"));
+        QVERIFY(!reply.has_lease_id());
+        QVERIFY(!portStats(service, 0).state().has_lease_owner());
+        QVERIFY(!portStats(service, 1).state().has_lease_owner());
+        testNow = 60000;
+        service.expireLeases();
+        QVERIFY(benchPort(1)->isTransmitOn());
+        QVERIFY(acquire(service, b, {0}).has_lease_id());
+    }
+
+    void capturingPortIsLeased()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1), b(2);
+        ackOf(service, b, "startCapture", ids({0}));
+
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        QVERIFY(benchPort(0)->isCaptureOn());
+    }
+
+    void lostCallerStopsNobody_data()
+    {
+        QTest::addColumn<bool>("hadLease");
+        QTest::newRow("taken away") << true;
+        QTest::newRow("never had one") << false;
+    }
+
+    // While a start waits for its engine the port goes to someone else: what
+    // the new owner sends is left alone
+    void lostCallerStopsNobody()
+    {
+        QFETCH(bool, hadLease);
+        testNow = 0;
+        MyService service(clockNow);
+        service.setEngineStartTimeout(1000);
+        Caller a(1), b(2);
+        BenchPort *bench = benchPort(0);
+        bench->keepTransmitting(hadLease);  // else it ends, and can be leased
+        addStream(service, 0);
+        if (hadLease)
+            QVERIFY(acquire(service, a, {0}).has_lease_id());
+        engineStarting = true;
+        const auto restore = qScopeGuard([]() { engineStarting = false; });
+
+        OstProto::Ack ack;
+        std::unique_ptr<QThread> starter(QThread::create([&]() {
+            ack = ackOf(service, a, "startTransmit", ids({0}));
+        }));
+        const auto join = qScopeGuard([&]() { starter->wait(); });
+        starter->start();
+        QTRY_COMPARE(bench->startCalls(), 1);
+        QTRY_COMPARE(bench->isTransmitOn(), hadLease);
+        if (hadLease)
+            QCOMPARE(takeAway(service, b, {0}).status(),
+                     OstProto::Ack::kRpcSuccess);
+        const int stops = bench->stopCalls();
+        QVERIFY(acquire(service, b, {0}).has_lease_id());
+        // The new owner's start does not wait; then its engine is "starting"
+        // again while the deadline of the old one passes
+        bench->keepTransmitting(true);
+        engineStarting = false;
+        QCOMPARE(ackOf(service, b, "startTransmit", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+        engineStarting = true;
+        QVERIFY(starter->wait(5000));
+
+        QVERIFY(bench->isTransmitOn());
+        QCOMPARE(bench->stopCalls(), stops);
+        QCOMPARE(ack.error_code(),
+                 std::string(hadLease ? "lease_expired" : "port_leased"));
+        QCOMPARE(ack.notes(), hadLease ? kLostNote : kLeasedNote);
+    }
+
+    void leaseRequestsAreChecked()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1);
+
+        for (const QList<uint> &ports :
+             {QList<uint>{0, 9}, QList<uint>{0xFFFFFFFFu}, QList<uint>{}}) {
+            const OstProto::LeaseReply reply = acquire(service, a, ports);
+            QCOMPARE(reply.error_code(), std::string("invalid_request"));
+            QVERIFY(!reply.notes().empty());
+            QVERIFY(!reply.has_lease_id());
+        }
+        QCOMPARE(acquire(service, a, {0, 9}).notes(),
+                 std::string("Port 9: no such port"));
+        QVERIFY(!portStats(service, 0).state().has_lease_owner());
+
+        // Missing, 0, too short and too long
+        const std::pair<std::optional<quint32>, quint32> terms[] = {
+            {std::nullopt, 30000}, {0, 30000}, {1, 5000},
+            {4000000000u, 300000}};
+        for (const auto &[asked, granted] : terms) {
+            OstProto::LeaseRequest request = leaseOf({0});
+            if (asked)
+                request.set_ttl_ms(*asked);
+            else
+                request.clear_ttl_ms();
+            const OstProto::LeaseReply reply = leaseReply(service, a, request);
+            QCOMPARE(reply.ttl_ms(), granted);
+            QCOMPARE(release(service, a, reply.lease_id()).status(),
+                     OstProto::Ack::kRpcSuccess);
+        }
+
+        const OstProto::LeaseReply wrong = renew(service, a, "not a lease");
+        QCOMPARE(wrong.error_code(), std::string("lease_expired"));
+        QVERIFY(!wrong.has_lease_id());
+        OstProto::Ack ack = release(service, a, "not a lease");
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(ack.error_code(), std::string("lease_expired"));
+
+        // No lease to take away: nothing to do
+        QCOMPARE(takeAway(service, a, {0}).status(),
+                 OstProto::Ack::kRpcSuccess);
+        ack = takeAway(service, a, {9});
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(ack.notes(), std::string("Port 9: no such port\n"));
+        QVERIFY(!ack.has_error_code());
+    }
+
+    // The lease is of who knows its id, on whatever connection
+    void leaseSurvivesReconnect()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Served served;
+        QVERIFY(served.serve(service));
+        WireClient a, b, c;
+        QVERIFY(a.connectTo(served.server));
+        const auto lease =
+            a.reply<OstProto::LeaseReply>("acquireLease", leaseOf({0}));
+        QVERIFY(lease.has_lease_id());
+        QVERIFY(served.close({&a}));
+
+        QVERIFY(b.connectTo(served.server));
+        QCOMPARE(b.reply<OstProto::Ack>("clearStats", ids({0})).error_code(),
+                 std::string("port_leased"));
+        OstProto::LeaseRequest renewal;
+        renewal.set_lease_id(lease.lease_id());
+        QCOMPARE(b.reply<OstProto::LeaseReply>("acquireLease", renewal)
+                     .lease_id(), lease.lease_id());
+        QCOMPARE(b.reply<OstProto::Ack>("clearStats", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY(c.connectTo(served.server));
+        QCOMPARE(c.reply<OstProto::Ack>("clearStats", ids({0})).error_code(),
+                 std::string("port_leased"));
+
+        QVERIFY(served.close({&b, &c}));
+    }
+
+    void clientWithoutTheBitSeesTodaysFrames()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Served served;
+        QVERIFY(served.serve(service));
+        WireClient old, owner;
+        QVERIFY(old.connectTo(served.server));
+
+        // With no lease: an Ack of success is its status and nothing else
+        QByteArray expected = QByteArray::fromHex("00020000000000020800");
+        qToBigEndian<quint16>(quint16(method("clearStats")->index()),
+                              expected.data() + 2);
+        QCOMPARE(old.call("clearStats", ids({0})), expected);
+        const auto state = old.reply<OstProto::PortStatsList>("getStats",
+            ids({0})).port_stats(0).state();
+        QVERIFY(!state.has_lease_owner() && !state.has_lease_ttl_ms());
+
+        QVERIFY(owner.connectTo(served.server));
+        QVERIFY(owner.reply<OstProto::LeaseReply>("acquireLease",
+                    leaseOf({0})).has_lease_id());
+        const auto ack = old.reply<OstProto::Ack>("clearStats", ids({0}));
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(ack.notes(), kLeasedNote);
+
+        QVERIFY(served.close({&old, &owner}));
+    }
+
+    void leaseIdIsNotLogged()
+    {
+        static QMutex mutex;
+        static QStringList logged;
+        logged.clear();
+        const auto previous = qInstallMessageHandler(
+            [](QtMsgType, const QMessageLogContext &, const QString &text) {
+                QMutexLocker lock(&mutex);
+                logged << text;
+            });
+        const auto restore = qScopeGuard([previous]() {
+            qInstallMessageHandler(previous);
+        });
+
+        testNow = 0;
+        MyService service(clockNow);
+        Served served;
+        QVERIFY(served.serve(service));
+        WireClient client;
+        QVERIFY(client.connectTo(served.server));
+        const auto lease =
+            client.reply<OstProto::LeaseReply>("acquireLease", leaseOf({0}));
+        QVERIFY(lease.has_lease_id());
+        OstProto::LeaseRequest request;
+        request.set_lease_id(lease.lease_id());
+        client.reply<OstProto::LeaseReply>("acquireLease", request);
+        QCOMPARE(client.reply<OstProto::Ack>("releaseLease", request).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QVERIFY(served.close({&client}));
+
+        QMutexLocker lock(&mutex);
+        const QString all = logged.join('\n');
+        // Two replies and two requests carry it
+        QCOMPARE(all.count("lease_id: "), 4);
+        QCOMPARE(all.count("lease_id: \"<redacted>\""), 4);
     }
 };
 

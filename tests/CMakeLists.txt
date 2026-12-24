@@ -209,6 +209,12 @@ ost_add_test(tst_streamstatsmodel
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS ostproto ostversion Qt6::Widgets)
 
+# Port reservations of drone, with the clock of the test (server/leasetable.*)
+ost_add_test(tst_leasetable
+    SOURCES ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
+
 # RPC client channel: call timeout, message limit, bounded queue (rpc/pbrpcchannel.cpp)
 ost_add_test(tst_pbrpcchannel
     LIBS pbrpc ostproto Qt6::Network)
@@ -572,6 +578,7 @@ find_package(Python3 COMPONENTS Interpreter)
 ost_add_test(tst_trexstl
     SOURCES ${PROJECT_SOURCE_DIR}/server/drone.h
         ${PROJECT_SOURCE_DIR}/server/myservice.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/engineport.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/enginescript.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/scriptbackend.cpp
@@ -654,6 +661,7 @@ ost_add_test(tst_txbench
 ost_add_test(tst_myservice
     SOURCES ${PROJECT_SOURCE_DIR}/server/drone.h
         ${PROJECT_SOURCE_DIR}/server/myservice.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
         ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
         ${PROJECT_SOURCE_DIR}/server/nicinventory.cpp
         ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}

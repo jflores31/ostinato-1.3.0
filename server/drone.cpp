@@ -30,6 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QDir>
 #include <QFileInfo>
 #include <QMetaType>
+#include <QTimer>
 
 #include <cstdio>
 
@@ -162,6 +163,13 @@ bool Drone::init(const QString &environmentToken)
 
     connect(service, SIGNAL(notification(int, SharedProtobufMessage)), 
             rpcServer, SIGNAL(notifyClients(int, SharedProtobufMessage)));
+
+    // Port leases (ADR-0006): all in the main thread
+    connect(rpcServer, &RpcServer::connectionClosed,
+            service, &MyService::connectionClosed);
+    auto *leaseTimer = new QTimer(this);
+    connect(leaseTimer, &QTimer::timeout, service, &MyService::expireLeases);
+    leaseTimer->start(1000);
 
     if (appSettings->value(kRpcServerStopTxOnLastDisconnect, false).toBool()) {
         // Direct connection: both live in the main thread, so no new

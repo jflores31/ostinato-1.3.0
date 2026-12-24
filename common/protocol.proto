@@ -209,6 +209,8 @@ message Ack {
     }
     required RpcStatus status = 1;
     optional string notes = 2;
+    // Why a port was refused: port_leased or lease_expired
+    optional string error_code = 3;
 }
 
 message PortId {
@@ -273,6 +275,26 @@ message PortState {
     optional LinkState link_state = 1 [default = LinkStateUnknown];
     optional bool is_transmit_on = 2 [default = false];
     optional bool is_capture_on = 3 [default = false];
+    // Only while the port is leased
+    optional string lease_owner = 4;
+    optional uint32 lease_ttl_ms = 5;
+}
+
+// New lease: port_id. Renewal and release: lease_id
+message LeaseRequest {
+    repeated PortId port_id = 1;
+    optional string owner = 2;      // shown to other users
+    optional uint32 ttl_ms = 3;     // 5000 to 300000; 30000 if missing
+    optional bytes lease_id = 4;
+    optional bool take_away = 5;    // releaseLease with port_id: break their leases
+}
+
+message LeaseReply {
+    optional bytes lease_id = 1;    // a secret of its owner
+    optional uint32 ttl_ms = 2;
+    // port_leased, port_busy, lease_expired or invalid_request
+    optional string error_code = 3;
+    optional string notes = 4;
 }
 
 message PortStats {
@@ -486,6 +508,10 @@ service OstService {
 
     // Capability manifest of each port (ADR-0005); kRpcFeatureCapabilities
     rpc getCapabilities(PortIdList) returns (PortCapabilitiesList);
+
+    // Port reservations (ADR-0006); kRpcFeatureLeases
+    rpc acquireLease(LeaseRequest) returns (LeaseReply);
+    rpc releaseLease(LeaseRequest) returns (Ack);
 
     // XXX: Add new RPCs at the end only to preserve backward compatibility
 }

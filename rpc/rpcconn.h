@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _RPC_CONNECTION_H
 #define _RPC_CONNECTION_H
 
+#include "pbrpccontroller.h"
 #include "rpcframe.h"
 #include "rpctls.h"
 #include "sharedprotobufmessage.h"
@@ -28,7 +29,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QSslConfiguration>
 
 // forward declarations
-class PbRpcController;
 class QSslSocket;
 class QTimer;
 namespace google {
@@ -48,11 +48,13 @@ class RpcConnection : public QObject
 
 public:
     // 'tlsMode': what to do with a client that starts a TLS handshake or does
-    // not (see rpctls.h); the handshake must end within 'tlsHandshakeMs'
+    // not (see rpctls.h); the handshake must end within 'tlsHandshakeMs'.
+    // 'connectionId': RpcPeer::connectionId of its calls
     RpcConnection(qintptr socketDescriptor, ::google::protobuf::Service *service,
                   RpcTlsMode tlsMode = RpcTlsMode::Off,
                   const QSslConfiguration &tlsConfig = QSslConfiguration(),
-                  int tlsHandshakeMs = kRpcTlsHandshakeTimeoutMs);
+                  int tlsHandshakeMs = kRpcTlsHandshakeTimeoutMs,
+                  quint64 connectionId = 0);
     virtual ~RpcConnection();
 
     static void connIdMsgHandler(QtMsgType type,
@@ -108,6 +110,7 @@ private:
 
     ::google::protobuf::Service *service;
     ::google::protobuf::io::CopyingOutputStreamAdaptor *outStream;
+    RpcPeer peer_;
 
     // The frame of the connection: v1 until the reply to checkVersion
     // negotiates v2 (rpc/rpcframe.h)

@@ -30,6 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QHostAddress>
 #include <QBuffer>
 #include <QEventLoop>
+#include <QScopeGuard>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QtEndian>
@@ -275,6 +276,7 @@ private slots:
     // v2
     void checkVersionAloneOnTheWire();
     void v1PeerStaysV1();
+    void leaseIdOfAReplyIsNotLogged();
     void capabilitiesBitAloneStaysV1();
     void responsesMatchedById();
     void unknownCallIdAborts_data();
@@ -974,6 +976,38 @@ void TestPbRpcChannel::v1PeerStaysV1()
     QCOMPARE(raw, frame(PB_MSG_TYPE_REQUEST, quint16(next.methodIndex()),
                         QByteArray()));
     QCOMPARE(int(channel_->framing()), int(RpcFraming::V1));
+}
+
+// The secret of a lease does not reach the log of the client
+void TestPbRpcChannel::leaseIdOfAReplyIsNotLogged()
+{
+    static QStringList logged;
+    logged.clear();
+    const auto previous = qInstallMessageHandler(
+        [](QtMsgType, const QMessageLogContext &, const QString &text) {
+            logged << text;
+        });
+    const auto restore = qScopeGuard([previous]() {
+        qInstallMessageHandler(previous);
+    });
+
+    connectChannel();
+    Call acquire("acquireLease");
+    acquire.start(channel_);
+    QTRY_COMPARE(pollSeen(RpcFraming::V1), 1);
+    OstProto::LeaseReply reply;
+    reply.set_lease_id("s3cret-lease-0123");
+    reply.set_ttl_ms(30000);
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, quint16(acquire.methodIndex()),
+                       QByteArray::fromStdString(reply.SerializeAsString())));
+    peer_->flush();
+    QTRY_COMPARE(acquire.closure.runs, 1);
+    QVERIFY(!acquire.controller.Failed());
+
+    const QString all = logged.join('\n');
+    QVERIFY(all.contains("ttl_ms: 30000"));
+    QVERIFY(!all.contains("s3cret"));
+    QVERIFY(all.contains("lease_id: \"<redacted>\""));
 }
 
 // The capabilities bit does not ask for the v2 frame

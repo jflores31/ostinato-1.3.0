@@ -140,6 +140,29 @@ private slots:
         QCOMPARE(rpcRedactedDebugString(portId), portId.DebugString());
     }
 
+    // 'lease_id' is a secret too, in requests and in replies
+    void redactedDebugStringLeaseId()
+    {
+        OstProto::LeaseRequest request;
+        request.set_owner("kept");
+        OstProto::LeaseReply reply;
+        reply.set_notes("kept");
+        QCOMPARE(rpcRedactedDebugString(request), request.DebugString());
+        QCOMPARE(rpcRedactedDebugString(reply), reply.DebugString());
+
+        request.set_lease_id("s3cret-lease-0123");
+        reply.set_lease_id("s3cret-lease-0123");
+        for (const std::string &text : {rpcRedactedDebugString(request),
+                                        rpcRedactedDebugString(reply)}) {
+            QVERIFY(text.find("s3cret") == std::string::npos);
+            QVERIFY(text.find("<redacted>") != std::string::npos);
+            QVERIFY(text.find("kept") != std::string::npos);
+        }
+        // The original messages are untouched
+        QCOMPARE(request.lease_id(), std::string("s3cret-lease-0123"));
+        QCOMPARE(reply.lease_id(), std::string("s3cret-lease-0123"));
+    }
+
     void versionCheck_data()
     {
         using C = OstProto::VersionCompatibility;
@@ -364,7 +387,7 @@ private slots:
 
         QTest::newRow("all the bits: the supported ones")
             << QByteArray() << QByteArray() << "1.3.0" << true
-            << quint32(0xFFFF) << VersionCheck::Accepted << true << quint32(3);
+            << quint32(0xFFFF) << VersionCheck::Accepted << true << quint32(7);
         QTest::newRow("bit 0")
             << QByteArray() << QByteArray() << "1.3.0" << true << quint32(1)
             << VersionCheck::Accepted << true << quint32(1);
@@ -374,8 +397,11 @@ private slots:
         QTest::newRow("bits 0 and 1")
             << QByteArray() << QByteArray() << "1.3.0" << true << quint32(3)
             << VersionCheck::Accepted << true << quint32(3);
+        QTest::newRow("bit 2: leases")
+            << QByteArray() << QByteArray() << "1.3.0" << true << quint32(4)
+            << VersionCheck::Accepted << true << quint32(4);
         QTest::newRow("only reserved bits")
-            << QByteArray() << QByteArray() << "1.3.0" << true << quint32(0xFC)
+            << QByteArray() << QByteArray() << "1.3.0" << true << quint32(0xF8)
             << VersionCheck::Accepted << true << quint32(0);
         QTest::newRow("offers 0")
             << QByteArray() << QByteArray() << "1.3.0" << true << quint32(0)

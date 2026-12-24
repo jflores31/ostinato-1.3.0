@@ -65,7 +65,8 @@ RpcConnection::RpcConnection(qintptr socketDescriptor,
                              ::google::protobuf::Service *service,
                              RpcTlsMode tlsMode,
                              const QSslConfiguration &tlsConfig,
-                             int tlsHandshakeMs)
+                             int tlsHandshakeMs,
+                             quint64 connectionId)
     : socketDescriptor(socketDescriptor),
       tlsMode_(tlsMode),
       tlsConfig_(tlsConfig),
@@ -79,6 +80,8 @@ RpcConnection::RpcConnection(qintptr socketDescriptor,
 
     isCompatCheckDone = false;
     isNotifEnabled = true;
+
+    peer_.connectionId = connectionId;
 }
 
 RpcConnection::~RpcConnection()
@@ -114,6 +117,9 @@ void RpcConnection::start()
 
     connId.setLocalData(new QString(id.arg(clientSock->peerAddress().toString())
                                       .arg(clientSock->peerPort())));
+    // Kept: the socket forgets them once disconnected
+    peer_.address = clientSock->peerAddress().toString();
+    peer_.port = clientSock->peerPort();
 
     qDebug("accepting new connection from %s: %d", 
             qPrintable(clientSock->peerAddress().toString()),
@@ -238,7 +244,7 @@ void RpcConnection::sendRpcReply(
         qWarning("response missing required fields!! <----");
         qDebug("response = \n%s"
                "missing = \n%s---->",
-                response->DebugString().c_str(),
+                rpcRedactedDebugString(*response).c_str(),
                 response->InitializationErrorString().c_str());
         qFatal("exiting");
         goto _exit;
@@ -257,7 +263,7 @@ void RpcConnection::sendRpcReply(
         qDebug("method = %d:%s\nresp = %s\n%s---->",
             pendingMethodId, method ? std::string(method->name()).c_str() : "",
             method ? std::string(method->output_type()->name()).c_str() : "",
-            response->DebugString().c_str());
+            rpcRedactedDebugString(*response).c_str());
     }
 
     clientSock->write(msg, hdrLen);
@@ -651,6 +657,7 @@ bool RpcConnection::serveOneRequest()
     }
 
     controller = new PbRpcController(req, resp);
+    controller->setPeer(peer_);
 
     //qDebug("before service->callmethod()");
 

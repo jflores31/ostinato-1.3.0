@@ -53,6 +53,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QThread>
 
 #include <algorithm>
+#include <cstdio>
 #include <map>
 
 
@@ -60,6 +61,13 @@ extern Drone *drone;
 #include "version.h"
 
 namespace {
+
+// A call with no controller (tests) is of a connection that is not known
+quint64 connectionOf(::google::protobuf::RpcController *controller)
+{
+    return controller ?
+        static_cast<PbRpcController*>(controller)->peer().connectionId : 0;
+}
 
 // The ids of a request, each one once and in the order they first come: an id
 // repeated all over a 64 MiB request would ask for several GB of replies
@@ -144,7 +152,8 @@ QByteArray agentJson(const QList<AbstractPort*> &ports,
 
 } // namespace
 
-MyService::MyService()
+MyService::MyService(std::function<qint64()> nowMs)
+    : leases_(std::move(nowMs))
 {
     PortManager *portManager = PortManager::instance();
     int n = portManager->portCount();
@@ -156,6 +165,7 @@ MyService::MyService()
 #else
         portLock.append(new QReadWriteLock());
 #endif
+        ownerCapture_.append(false);
     }
 }
 
@@ -168,11 +178,205 @@ MyService::~MyService()
     delete PortManager::instance();
 }
 
-bool MyService::isTransmitOn(int portId) const
+void MyService::CallMethod(const ::google::protobuf::MethodDescriptor *method,
+    ::google::protobuf::RpcController *controller,
+    const ::google::protobuf::Message *request,
+    ::google::protobuf::Message *response,
+    ::google::protobuf::Closure *done)
 {
-    // another client may be preparing the port
-    QReadLocker lock(portLock.at(portId));
-    return portInfo.at(portId)->isTransmitOn();
+    // Read now: done->Run() deletes the controller
+    const quint64 connection = connectionOf(controller);
+    leases_.callStarted(connection);
+    OstProto::OstService::CallMethod(method, controller, request, response,
+                                     done);
+    leases_.callEnded(connection);
+}
+
+QString MyService::leaseRefusal(int portId,
+    ::google::protobuf::RpcController *controller, OstProto::Ack *ack)
+{
+    switch (leases_.access(portId, connectionOf(controller))) {
+    case LeaseTable::Access::Free:
+    case LeaseTable::Access::Owner:
+        break;
+    case LeaseTable::Access::Lost:
+        ack->set_error_code("lease_expired");
+        return QString("Port %1: the lease expired or was taken away\n")
+                   .arg(portId);
+    case LeaseTable::Access::Leased: {
+        // A lease that was lost is what the caller has to know first
+        if (ack->error_code() != "lease_expired")
+            ack->set_error_code("port_leased");
+        const auto holder = leases_.holder(portId);
+        if (!holder)
+            return QString("Port %1: being stopped after its lease\n")
+                       .arg(portId);
+        // One arg() call: the owner may hold a "%1"
+        return QString("Port %1: leased by \"%2\"\n")
+                   .arg(QString::number(portId), holder->owner);
+    }
+    }
+    return QString();
+}
+
+bool MyService::refusedByLease(int portId,
+    ::google::protobuf::RpcController *controller, OstProto::Ack *ack)
+{
+    const QString notes = leaseRefusal(portId, controller, ack);
+    if (notes.isEmpty())
+        return false;
+    ack->set_status(OstProto::Ack::kRpcError);
+    ack->set_notes(notes.toStdString());
+    return true;
+}
+
+void MyService::acquireLease(::google::protobuf::RpcController* controller,
+    const ::OstProto::LeaseRequest* request,
+    ::OstProto::LeaseReply* response,
+    ::google::protobuf::Closure* done)
+{
+    const quint64 connection = connectionOf(controller);
+    const int ttlMs = int(qMin<quint32>(request->ttl_ms(),
+                                        LeaseTable::kMaxTtlMs));
+    LeaseTable::Grant grant;
+
+    qDebug("In %s", Q_FUNC_INFO);
+
+    if (request->has_lease_id()) {
+        grant = leases_.renew(
+            QByteArray::fromStdString(request->lease_id()), ttlMs, connection);
+    }
+    else {
+        const QList<int> ports = uniqueIds(request->port_id());
+        for (int portId : ports) {
+            if ((portId < 0) || (portId >= portInfo.size())) {
+                grant.code = "invalid_request";
+                grant.error = QString("Port %1: no such port").arg(portId);
+                break;
+            }
+        }
+        if (grant.code.isEmpty())
+            grant = leases_.acquire(ports,
+                QString::fromStdString(request->owner()), ttlMs, connection);
+
+        // Reserved first and looked at after: no transmit comes in between
+        for (int portId : std::as_const(grant.ports)) {
+            QWriteLocker lock(portLock[portId]);
+            ownerCapture_[portId] = false;  // of an older owner
+            // Who did not reserve it is not to be stopped when it expires
+            if (grant.code.isEmpty() && portInfo[portId]->isTransmitOn()) {
+                grant.code = "port_busy";
+                grant.error = QString("Port %1: transmitting without a lease")
+                                  .arg(portId);
+            }
+        }
+        if (grant.code == "port_busy")
+            leases_.release(grant.id);
+    }
+
+    if (grant.code.isEmpty()) {
+        response->set_lease_id(grant.id.constData(), size_t(grant.id.size()));
+        response->set_ttl_ms(quint32(grant.ttlMs));
+    }
+    else {
+        response->set_error_code(grant.code.toStdString());
+        response->set_notes(grant.error.toStdString());
+    }
+    done->Run();
+}
+
+void MyService::releaseLease(::google::protobuf::RpcController* controller,
+    const ::OstProto::LeaseRequest* request,
+    ::OstProto::Ack* response,
+    ::google::protobuf::Closure* done)
+{
+    QString notes;
+
+    qDebug("In %s", Q_FUNC_INFO);
+
+    if (request->take_away()) {
+        const QList<int> ports = uniqueIds(request->port_id());
+        for (int portId : ports)
+            if ((portId < 0) || (portId >= portInfo.size()))
+                notes += QString("Port %1: no such port\n").arg(portId);
+
+        const auto *call = static_cast<PbRpcController*>(controller);
+        const RpcPeer peer = call ? call->peer() : RpcPeer();
+        stopBroken(leases_.takeAway(ports), QString("taken away by %1:%2")
+                       .arg(peer.address).arg(peer.port));
+    }
+    else if (!leases_.release(
+                 QByteArray::fromStdString(request->lease_id()))) {
+        response->set_error_code("lease_expired");
+        notes = "the lease expired or does not exist";
+    }
+
+    if (notes.isEmpty())
+        response->set_status(OstProto::Ack::kRpcSuccess);
+    else {
+        response->set_status(OstProto::Ack::kRpcError);
+        response->set_notes(notes.toStdString());
+    }
+    done->Run();
+}
+
+void MyService::expireLeases()
+{
+    stopBroken(leases_.takeExpired(), "expired");
+}
+
+void MyService::connectionClosed(quint64 connectionId)
+{
+    leases_.connectionClosed(connectionId);
+}
+
+void MyService::stopBroken(const QList<LeaseTable::Broken> &broken,
+    const QString &how)
+{
+    if (broken.isEmpty())
+        return;
+
+    PortManager *manager = PortManager::instance();
+    QList<int> ports;
+    for (const LeaseTable::Broken &lease : broken)
+        ports += lease.ports;
+
+    // All asked to stop first, so that they stop side by side
+    QList<int> sending;
+    for (int portId : std::as_const(ports)) {
+        QWriteLocker lock(portLock[portId]);
+        if (portInfo[portId]->isTransmitOn())
+            sending.append(portId);
+        manager->backend(portId)->requestStop();
+    }
+    for (int portId : std::as_const(ports)) {
+        QWriteLocker lock(portLock[portId]);
+        const BackendResult result = manager->backend(portId)->stop();
+        if (ownerCapture_[portId]) {
+            portInfo[portId]->stopCapture();
+            ownerCapture_[portId] = false;
+        }
+        lock.unlock();
+        if (!result.ok)     // not qWarning: drone silences it without -d
+            fprintf(stderr, "Port %d: %s\n", portId, qPrintable(result.error));
+    }
+    // Also after a failed stop: the port would never have an owner again
+    leases_.stopped(ports);
+
+    for (const LeaseTable::Broken &lease : broken) {
+        QStringList all, stopped;
+        for (int portId : lease.ports) {
+            all << QString::number(portId);
+            if (sending.contains(portId))
+                stopped << QString::number(portId);
+        }
+        QString line = QString("Lease of \"%1\" on port %2 %3")
+                           .arg(lease.owner, all.join(", "), how);
+        if (!stopped.isEmpty())
+            line += ": stopped port " + stopped.join(", ");
+        fprintf(stderr, "%s\n", qPrintable(line));
+    }
+    fflush(stderr);
 }
 
 void MyService::getPortIdList(::google::protobuf::RpcController* /*controller*/,
@@ -248,7 +452,7 @@ void MyService::getCapabilities(::google::protobuf::RpcController* /*controller*
     done->Run();
 }
 
-void MyService::modifyPort(::google::protobuf::RpcController* /*controller*/,
+void MyService::modifyPort(::google::protobuf::RpcController* controller,
     const ::OstProto::PortConfigList* request,
     ::OstProto::Ack *response,
     ::google::protobuf::Closure* done)
@@ -273,6 +477,13 @@ void MyService::modifyPort(::google::protobuf::RpcController* /*controller*/,
             bool dirty;
 
             portLock[id]->lockForWrite();
+            const QString refusal = leaseRefusal(id, controller, response);
+            if (!refusal.isEmpty()) {
+                portLock[id]->unlock();
+                error = true;
+                notes += refusal;
+                continue;
+            }
             if (!portInfo[id]->canModify(port, &dirty)) {
                 portLock[id]->unlock();
                 qDebug("Port %d cannot be modified - stop tx and retry", id);
@@ -394,10 +605,12 @@ void MyService::addStream(::google::protobuf::RpcController* controller,
     if ((portId < 0) || (portId >= portInfo.size()))
         goto _invalid_port;
 
-    if (isTransmitOn(portId))
+    portLock[portId]->lockForWrite();
+    if (refusedByLease(portId, controller, response))
+        goto _unlock;
+    if (portInfo[portId]->isTransmitOn())
         goto _port_busy;
 
-    portLock[portId]->lockForWrite();
     for (int i = 0; i < request->stream_id_size(); i++)
     {
         StreamBase    *stream;
@@ -434,6 +647,8 @@ _port_busy:
     controller->SetFailed(QString("Port %1 add stream: operation disallowed on "
                                   "transmitting port")
                             .arg(portId).toStdString());
+_unlock:
+    portLock[portId]->unlock();
     goto _exit;
 
 _invalid_port:
@@ -458,10 +673,12 @@ void MyService::deleteStream(::google::protobuf::RpcController* controller,
     if ((portId < 0) || (portId >= portInfo.size()))
         goto _invalid_port;
 
-    if (isTransmitOn(portId))
+    portLock[portId]->lockForWrite();
+    if (refusedByLease(portId, controller, response))
+        goto _unlock;
+    if (portInfo[portId]->isTransmitOn())
         goto _port_busy;
 
-    portLock[portId]->lockForWrite();
     for (int i = 0; i < request->stream_id_size(); i++) {
         if (!portInfo[portId]->deleteStream(request->stream_id(i).id())) {
             error = true;
@@ -484,6 +701,8 @@ void MyService::deleteStream(::google::protobuf::RpcController* controller,
 _port_busy:
     controller->SetFailed(QString("Port %1 delete stream: operation disallowed "                                  "on transmitting port")
                             .arg(portId).toStdString());
+_unlock:
+    portLock[portId]->unlock();
     goto _exit;
 _invalid_port:
     controller->SetFailed(QString("Port %1 delete stream: invalid port")
@@ -507,10 +726,12 @@ void MyService::modifyStream(::google::protobuf::RpcController* controller,
     if ((portId < 0) || (portId >= portInfo.size()))
         goto _invalid_port;
 
-    if (isTransmitOn(portId))
+    portLock[portId]->lockForWrite();
+    if (refusedByLease(portId, controller, response))
+        goto _unlock;
+    if (portInfo[portId]->isTransmitOn())
         goto _port_busy;
 
-    portLock[portId]->lockForWrite();
     for (int i = 0; i < request->stream_size(); i++)
     {
         quint32 sid = request->stream(i).stream_id().id();
@@ -540,6 +761,8 @@ void MyService::modifyStream(::google::protobuf::RpcController* controller,
 _port_busy:
     controller->SetFailed(QString("Port %1 modify stream: operation disallowed "                                  "on transmitting port")
                             .arg(portId).toStdString());
+_unlock:
+    portLock[portId]->unlock();
     goto _exit;
 _invalid_port:
     controller->SetFailed(QString("Port %1 modify stream: invalid port")
@@ -548,7 +771,7 @@ _exit:
     done->Run();
 }
 
-void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
+void MyService::startTransmit(::google::protobuf::RpcController* controller,
     const ::OstProto::PortIdList* request,
     ::OstProto::Ack* response,
     ::google::protobuf::Closure* done)
@@ -565,6 +788,7 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
     // XXX: clear stream stats on ALL ports in user provided list before
     // starting Tx on any of them
     const QList<int> portIds = uniqueIds(request->port_id());
+    QList<int> refused;     // by their lease: nothing of them is touched
     for (int portId : portIds)
     {
         if ((portId < 0) || (portId >= portInfo.size())) {
@@ -575,6 +799,14 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
         }
 
         portLock[portId]->lockForWrite();
+        const QString refusal = leaseRefusal(portId, controller, response);
+        if (!refusal.isEmpty()) {
+            portLock[portId]->unlock();
+            error = true;
+            notes += refusal;
+            refused.append(portId);
+            continue;
+        }
         portInfo[portId]->resetStreamStatsAll();
         portLock[portId]->unlock();
         // Also what this port sent and others received
@@ -584,12 +816,21 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
     QList<int> starting;    // by this call, their engine not up yet
     for (int portId : portIds)
     {
-        if ((portId < 0) || (portId >= portInfo.size())) {
+        if ((portId < 0) || (portId >= portInfo.size())
+                || refused.contains(portId)) {
             continue;
         }
 
         BackendResult result;
         portLock[portId]->lockForWrite();
+        // Asked again: the lease may have changed since the first pass
+        const QString refusal = leaseRefusal(portId, controller, response);
+        if (!refusal.isEmpty()) {
+            portLock[portId]->unlock();
+            error = true;
+            notes += refusal;
+            continue;
+        }
         TrafficBackend *backend = PortManager::instance()->backend(portId);
         // A port that transmits is left alone: its packet list is in use
         if (backend->state() != JobState::Running) {
@@ -612,7 +853,7 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
     }
 
     if (!starting.isEmpty()) {
-        const QString failed = waitForEngines(starting);
+        const QString failed = waitForEngines(starting, controller, response);
         error = error || !failed.isEmpty();
         notes += failed;
     }
@@ -627,12 +868,20 @@ void MyService::startTransmit(::google::protobuf::RpcController* /*controller*/,
     done->Run();
 }
 
-QString MyService::waitForEngines(const QList<int> &ports)
+QString MyService::waitForEngines(const QList<int> &ports,
+    ::google::protobuf::RpcController *controller, OstProto::Ack *ack)
 {
     PortManager *manager = PortManager::instance();
-    const auto isStarting = [this, manager](int portId) {
+    const quint64 connection = connectionOf(controller);
+    // Another one may have the port by now: it is left alone
+    const auto taken = [this, connection](int portId) {
+        const LeaseTable::Access access = leases_.access(portId, connection);
+        return access == LeaseTable::Access::Lost
+            || access == LeaseTable::Access::Leased;
+    };
+    const auto isStarting = [this, manager, &taken](int portId) {
         QReadLocker lock(portLock[portId]);
-        return manager->backend(portId)->isStarting();
+        return !taken(portId) && manager->backend(portId)->isStarting();
     };
     const QDeadlineTimer deadline(engineStartTimeoutMs_);
     while (std::any_of(ports.cbegin(), ports.cend(), isStarting)
@@ -643,7 +892,7 @@ QString MyService::waitForEngines(const QList<int> &ports)
     QList<int> late;
     for (int portId : ports) {
         QWriteLocker lock(portLock[portId]);
-        if (manager->backend(portId)->isStarting()) {
+        if (!taken(portId) && manager->backend(portId)->isStarting()) {
             manager->backend(portId)->requestStop();
             late.append(portId);
         }
@@ -652,17 +901,20 @@ QString MyService::waitForEngines(const QList<int> &ports)
     QString notes;
     for (int portId : ports) {
         QString text;
+        QWriteLocker lock(portLock[portId]);
+        if (taken(portId)) {
+            notes += leaseRefusal(portId, controller, ack);
+            continue;
+        }
         if (late.contains(portId)) {
-            QWriteLocker lock(portLock[portId]);
             const BackendResult stopped = manager->backend(portId)->stop();
             text = QString("the engine did not start in %1 s")
                        .arg(engineStartTimeoutMs_ / 1000.0);
             if (!stopped.ok)    // it may still be transmitting
                 text += "; " + stopped.error;
-        } else {
-            QReadLocker lock(portLock[portId]);
+        } else
             text = manager->backend(portId)->failure();
-        }
+        lock.unlock();
         if (!text.isEmpty())
             notes += QString("Port %1: ").arg(portId) + text + "\n";
     }
@@ -745,7 +997,7 @@ int MyService::stopTransmitOnAllPorts()
     return stopped;
 }
 
-void MyService::startCapture(::google::protobuf::RpcController* /*controller*/,
+void MyService::startCapture(::google::protobuf::RpcController* controller,
     const ::OstProto::PortIdList* request,
     ::OstProto::Ack* response,
     ::google::protobuf::Closure* done)
@@ -768,6 +1020,11 @@ void MyService::startCapture(::google::protobuf::RpcController* /*controller*/,
         }
 
         portLock[portId]->lockForWrite();
+        // A capture already running stays with whoever started it
+        if (!portInfo[portId]->isCaptureOn())
+            ownerCapture_[portId] =
+                leases_.access(portId, connectionOf(controller))
+                    == LeaseTable::Access::Owner;
         portInfo[portId]->startCapture();
         portLock[portId]->unlock();
     }
@@ -868,7 +1125,11 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
         portLock[portId]->lockForRead();
         st->set_link_state(portInfo[portId]->linkState()); 
         st->set_is_transmit_on(portInfo[portId]->isTransmitOn()); 
-        st->set_is_capture_on(portInfo[portId]->isCaptureOn()); 
+        st->set_is_capture_on(portInfo[portId]->isCaptureOn());
+        if (const auto holder = leases_.holder(portId)) {
+            st->set_lease_owner(holder->owner.toStdString());
+            st->set_lease_ttl_ms(quint32(holder->ttlMs));
+        }
 
         portInfo[portId]->stats(&stats);
         // None while it transmits: the TX thread writes it when it ends
@@ -914,7 +1175,7 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
     done->Run();
 }
 
-void MyService::clearStats(::google::protobuf::RpcController* /*controller*/,
+void MyService::clearStats(::google::protobuf::RpcController* controller,
     const ::OstProto::PortIdList* request,
     ::OstProto::Ack* response,
     ::google::protobuf::Closure* done)
@@ -937,7 +1198,13 @@ void MyService::clearStats(::google::protobuf::RpcController* /*controller*/,
         }
 
         portLock[portId]->lockForWrite();
-        portInfo[portId]->resetStats();
+        const QString refusal = leaseRefusal(portId, controller, response);
+        if (refusal.isEmpty())
+            portInfo[portId]->resetStats();
+        else {
+            error = true;
+            notes += refusal;
+        }
         portLock[portId]->unlock();
     }
 
@@ -977,7 +1244,7 @@ void MyService::getStreamStats(
 }
 
 void MyService::clearStreamStats(
-    ::google::protobuf::RpcController* /*controller*/,
+    ::google::protobuf::RpcController* controller,
     const ::OstProto::StreamGuidList* request,
     ::OstProto::Ack* response,
     ::google::protobuf::Closure* done)
@@ -1000,6 +1267,13 @@ void MyService::clearStreamStats(
         }
 
         portLock[portId]->lockForWrite();
+        const QString refusal = leaseRefusal(portId, controller, response);
+        if (!refusal.isEmpty()) {
+            portLock[portId]->unlock();
+            error = true;
+            notes += refusal;
+            continue;
+        }
         if (request->stream_guid_size())
             for (int j = 0; j < request->stream_guid_size(); j++)
                 portInfo[portId]->resetStreamStats(
@@ -1047,10 +1321,12 @@ void MyService::build(::google::protobuf::RpcController* controller,
     if ((portId < 0) || (portId >= portInfo.size()))
         goto _invalid_port;
 
-    if (isTransmitOn(portId))
+    portLock[portId]->lockForWrite();
+    if (refusedByLease(portId, controller, response))
+        goto _unlock;
+    if (portInfo[portId]->isTransmitOn())
         goto _port_busy;
 
-    portLock[portId]->lockForWrite();
     if (portInfo[portId]->isDirty())
         frameError = portInfo[portId]->updatePacketList();
     portLock[portId]->unlock();
@@ -1068,6 +1344,8 @@ void MyService::build(::google::protobuf::RpcController* controller,
 _port_busy:
     controller->SetFailed(QString("Port %1 build: operation disallowed "                                  "on transmitting port")
                             .arg(portId).toStdString());
+_unlock:
+    portLock[portId]->unlock();
     goto _exit;
 _invalid_port:
     controller->SetFailed(QString("Port %1 build: invalid port")
@@ -1183,10 +1461,12 @@ void MyService::addDeviceGroup(
 
     devMgr = portInfo[portId]->deviceManager();
 
-    if (isTransmitOn(portId))
+    portLock[portId]->lockForWrite();
+    if (refusedByLease(portId, controller, response))
+        goto _unlock;
+    if (portInfo[portId]->isTransmitOn())
         goto _port_busy;
 
-    portLock[portId]->lockForWrite();
     for (int i = 0; i < request->device_group_id_size(); i++)
     {
         quint32 id = request->device_group_id(i).id();
@@ -1212,6 +1492,8 @@ _port_busy:
     controller->SetFailed(QString("Port %1 add device group: "
                                   "operation disallowed on transmitting port")
                             .arg(portId).toStdString());
+_unlock:
+    portLock[portId]->unlock();
     goto _exit;
 
 _invalid_port:
@@ -1241,10 +1523,12 @@ void MyService::deleteDeviceGroup(
 
     devMgr = portInfo[portId]->deviceManager();
 
-    if (isTransmitOn(portId))
+    portLock[portId]->lockForWrite();
+    if (refusedByLease(portId, controller, response))
+        goto _unlock;
+    if (portInfo[portId]->isTransmitOn())
         goto _port_busy;
 
-    portLock[portId]->lockForWrite();
     for (int i = 0; i < request->device_group_id_size(); i++) {
         quint32 id = request->device_group_id(i).id();
         if (!devMgr->deleteDeviceGroup(id)) {
@@ -1268,6 +1552,8 @@ _port_busy:
     controller->SetFailed(QString("Port %1 delete device group: "
                                   "operation disallowed on transmitting port")
                             .arg(portId).toStdString());
+_unlock:
+    portLock[portId]->unlock();
     goto _exit;
 _invalid_port:
     controller->SetFailed(QString("Port %1 delete device group: "
@@ -1296,15 +1582,17 @@ void MyService::modifyDeviceGroup(
 
     devMgr = portInfo[portId]->deviceManager();
 
-    if (isTransmitOn(portId))
-        goto _port_busy;
-
     // A group that is repeated is applied once, as its last appearance leaves
     // it: each one removes and makes up to 65536 devices
     for (int i = 0; i < request->device_group_size(); i++)
         last.insert(request->device_group(i).device_group_id().id(), i);
 
     portLock[portId]->lockForWrite();
+    if (refusedByLease(portId, controller, response))
+        goto _unlock;
+    if (portInfo[portId]->isTransmitOn())
+        goto _port_busy;
+
     // Those that shrink go first: what fits in the port once all are applied
     // is not refused halfway
     for (bool growing : {false, true}) {
@@ -1336,6 +1624,8 @@ _port_busy:
     controller->SetFailed(QString("Port %1 modify device group: "
                                   "operation disallowed on transmitting port")
                             .arg(portId).toStdString());
+_unlock:
+    portLock[portId]->unlock();
     goto _exit;
 _invalid_port:
     controller->SetFailed(QString("Port %1 modify device group: "
@@ -1376,7 +1666,7 @@ _invalid_port:
 }
 
 void MyService::resolveDeviceNeighbors(
-    ::google::protobuf::RpcController* /*controller*/,
+    ::google::protobuf::RpcController* controller,
     const ::OstProto::PortIdList* request,
     ::OstProto::Ack* response,
     ::google::protobuf::Closure* done)
@@ -1399,7 +1689,13 @@ void MyService::resolveDeviceNeighbors(
         }
 
         portLock[portId]->lockForWrite();
-        portInfo[portId]->resolveDeviceNeighbors();
+        const QString refusal = leaseRefusal(portId, controller, response);
+        if (refusal.isEmpty())
+            portInfo[portId]->resolveDeviceNeighbors();
+        else {
+            error = true;
+            notes += refusal;
+        }
         portLock[portId]->unlock();
     }
 
@@ -1417,7 +1713,7 @@ void MyService::resolveDeviceNeighbors(
 }
 
 void MyService::clearDeviceNeighbors(
-    ::google::protobuf::RpcController* /*controller*/,
+    ::google::protobuf::RpcController* controller,
     const ::OstProto::PortIdList* request,
     ::OstProto::Ack* response,
     ::google::protobuf::Closure* done)
@@ -1440,7 +1736,13 @@ void MyService::clearDeviceNeighbors(
         }
 
         portLock[portId]->lockForWrite();
-        portInfo[portId]->clearDeviceNeighbors();
+        const QString refusal = leaseRefusal(portId, controller, response);
+        if (refusal.isEmpty())
+            portInfo[portId]->clearDeviceNeighbors();
+        else {
+            error = true;
+            notes += refusal;
+        }
         portLock[portId]->unlock();
     }
 

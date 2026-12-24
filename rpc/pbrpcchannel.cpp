@@ -677,7 +677,7 @@ bool PbRpcChannel::handleBody(const QByteArray &body)
                 qDebug("method = %d:%s\nresp = %s\n%s\n---->",
                         methodId, std::string(call->method->name()).c_str(),
                         std::string(call->method->output_type()->name()).c_str(),
-                        target->DebugString().c_str());
+                        rpcRedactedDebugString(*target).c_str());
             }
 
             if (!target->IsInitialized())
@@ -685,7 +685,7 @@ bool PbRpcChannel::handleBody(const QByteArray &body)
                 qWarning("RpcChannel: missing required fields in response <----");
                 qDebug("resp = %s\n%s",
                         std::string(call->method->output_type()->name()).c_str(),
-                        target->DebugString().c_str());
+                        rpcRedactedDebugString(*target).c_str());
                 qDebug("error = \n%s\n--->",
                         target->InitializationErrorString().c_str());
 

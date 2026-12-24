@@ -29,6 +29,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 class QIODevice;
 
+// Server side: who calls
+struct RpcPeer {
+    quint64 connectionId = 0;   // 0: not known
+    QString address;
+    quint16 port = 0;
+};
+
 /*!
 PbRpcController takes ownership of the 'request' and 'response' messages and
 will delete them when it itself is destroyed
@@ -96,6 +103,8 @@ public:
     void SetFailed(const std::string &reason) 
         { SetFailed(QString::fromStdString(reason)); }
     QString ErrorString() const { return errStr; }
+    void setPeer(const RpcPeer &peer) { peer_ = peer; }
+    const RpcPeer &peer() const { return peer_; }
     bool IsCanceled() const { return false; };
     void NotifyOnCancel(::google::protobuf::Closure* /* callback */) {
         /*! \todo (MED) */ 
@@ -125,6 +134,7 @@ private:
     bool notif;
     QIODevice *blob;
     QString errStr;
+    RpcPeer peer_;
     ::google::protobuf::Message *request_;
     ::google::protobuf::Message *response_;
 

@@ -65,7 +65,8 @@ void RpcServer::incomingConnection(qintptr socketDescriptor)
     QThread *thread = new QThread;
     RpcConnection *conn = new RpcConnection(socketDescriptor, service,
                                             tlsMode_, tlsConfig_,
-                                            tlsHandshakeTimeoutMs_);
+                                            tlsHandshakeTimeoutMs_,
+                                            ++lastConnectionId_);
 
     thread->setObjectName("RPC");
     conn->moveToThread(thread);
@@ -86,16 +87,18 @@ void RpcServer::incomingConnection(qintptr socketDescriptor)
     // conn emits closed() from its own thread: this connection is queued
     connections_++;
     connect(conn, &RpcConnection::closed, this,
-            &RpcServer::onConnectionClosed);
+            [this, id = lastConnectionId_]() { onConnectionClosed(id); });
 
     thread->start();
 }
 
-void RpcServer::onConnectionClosed()
+void RpcServer::onConnectionClosed(quint64 connectionId)
 {
     Q_ASSERT(connections_ > 0);
     if (connections_ > 0)
         connections_--;
+
+    emit connectionClosed(connectionId);
 
     if (connections_ == 0)
         emit lastClientDisconnected();

@@ -136,9 +136,9 @@ public:
     double lastTransmitDuration() override { return lastDuration; }
     TxWindowStats txWindows() override { return windows; }
 
-    void startCapture() override {}
-    void stopCapture() override {}
-    bool isCaptureOn() override { return false; }
+    void startCapture() override { capturing_ = true; }
+    void stopCapture() override { capturing_ = false; }
+    bool isCaptureOn() override { return capturing_; }
     QIODevice* captureData() override { return nullptr; }
 
     void startDeviceEmulation() override {}
@@ -154,8 +154,9 @@ private:
     quint64 failFrom_ = ~quint64(0);
     bool keep_ = false;
     std::atomic<bool> transmitting_{false};
-    int startCalls_ = 0;
-    int stopCalls_ = 0;
+    std::atomic<bool> capturing_{false};
+    std::atomic<int> startCalls_{0};
+    std::atomic<int> stopCalls_{0};
     uchar copy_[kMaxPktSize];
 };
 

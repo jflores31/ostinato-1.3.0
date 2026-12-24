@@ -22,6 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "../common/protocol.pb.h"
 #include "../rpc/sharedprotobufmessage.h"
+#include "leasetable.h"
 
 #include <QByteArray>
 #include <QList>
@@ -37,8 +38,16 @@ class MyService: public QObject, public OstProto::OstService
 {
     Q_OBJECT
 public:
-    MyService();
+    // nowMs: the clock of the port leases; {}: a monotonic one (tests give one)
+    explicit MyService(std::function<qint64()> nowMs = {});
     virtual ~MyService();
+
+    // Around each call: the leases of its caller do not expire while it runs
+    virtual void CallMethod(const ::google::protobuf::MethodDescriptor *method,
+        ::google::protobuf::RpcController *controller,
+        const ::google::protobuf::Message *request,
+        ::google::protobuf::Message *response,
+        ::google::protobuf::Closure *done);
 
     // Token the clients must send in checkVersion (empty: none needed). Set
     // once by Drone::init(), before the server listens and so before any
@@ -187,6 +196,20 @@ public:
     //! many it stopped. Runs in the caller's thread.
     int stopTransmitOnAllPorts();
 
+    // Port reservations (ADR-0006, decision 2)
+    virtual void acquireLease(::google::protobuf::RpcController* controller,
+        const ::OstProto::LeaseRequest* request,
+        ::OstProto::LeaseReply* response,
+        ::google::protobuf::Closure* done);
+    virtual void releaseLease(::google::protobuf::RpcController* controller,
+        const ::OstProto::LeaseRequest* request,
+        ::OstProto::Ack* response,
+        ::google::protobuf::Closure* done);
+    //! Stops what the leases that expired leave. Runs in the caller's thread.
+    void expireLeases();
+    //! The end of a connection (RpcPeer::connectionId)
+    void connectionClosed(quint64 connectionId);
+
     friend quint64 getDeviceMacAddress(
             int portId, int streamId, int frameIndex);
     friend quint64 getNeighborMacAddress(
@@ -196,10 +219,21 @@ signals:
 
 private:
     QString frameValueErrorNotes(int portId, int error);
-    bool isTransmitOn(int portId) const;    // under the read lock of the port
     // Waits for the engines of these ports to start, with one deadline and no
-    // lock held in between; returns the notes of those that did not
-    QString waitForEngines(const QList<int> &ports);
+    // lock held in between; returns the notes of those that did not, or that are
+    // leased to another one meanwhile
+    QString waitForEngines(const QList<int> &ports,
+        ::google::protobuf::RpcController *controller, OstProto::Ack *ack);
+    // Both under the write lock of the port: whether its lease forbids the
+    // caller to change it. The first returns the line for the notes (empty: it
+    // may) and sets error_code; the second also fills the reply
+    QString leaseRefusal(int portId,
+        ::google::protobuf::RpcController *controller, OstProto::Ack *ack);
+    bool refusedByLease(int portId,
+        ::google::protobuf::RpcController *controller, OstProto::Ack *ack);
+    // Stops the ports of these leases; 'how' ends the line logged for each one
+    void stopBroken(const QList<LeaseTable::Broken> &broken,
+        const QString &how);
 
     /* 
      * NOTES:
@@ -213,6 +247,11 @@ private:
      */
     QList<AbstractPort*>    portInfo;
     QList<QReadWriteLock*>  portLock;
+
+    LeaseTable leases_;
+    // The capture of the port was started by the owner of its lease: it stops
+    // with the lease. Under the write lock of the port, as portInfo
+    QList<bool> ownerCapture_;
 
     QList<QByteArray> rpcTokens_;
     static constexpr int kEngineStartTimeoutMs = 10000;

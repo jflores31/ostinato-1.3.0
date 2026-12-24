@@ -50,6 +50,22 @@ class EmptyService : public OstProto::OstService
 {
 };
 
+// Records who calls checkVersion (read by the test after the reply)
+class PeerService : public VersionCheckService
+{
+public:
+    void checkVersion(::google::protobuf::RpcController *controller,
+                      const ::OstProto::VersionInfo *request,
+                      ::OstProto::VersionCompatibility *response,
+                      ::google::protobuf::Closure *done) override
+    {
+        peer = static_cast<PbRpcController*>(controller)->peer();
+        VersionCheckService::checkVersion(controller, request, response, done);
+    }
+
+    RpcPeer peer;
+};
+
 // incomingConnection() made public to feed it an invalid descriptor
 class TestRpcServer : public RpcServer
 {
@@ -152,6 +168,46 @@ private slots:
         QTest::qWait(200);
         QCOMPARE(last.count(), 1);
         QCOMPARE(server_->connectionCount(), 0);
+    }
+
+    // Who calls: connections are numbered from 1, never twice, and the end of
+    // each one is told before lastClientDisconnected()
+    void eachConnectionHasItsNumber()
+    {
+        PeerService service;
+        TestRpcServer server;
+        QVERIFY(server.registerService(&service, QHostAddress::LocalHost, 0));
+        QList<quint64> closed;  // 0 for lastClientDisconnected()
+        connect(&server, &RpcServer::connectionClosed, this,
+                [&closed](quint64 id) { closed << id; });
+        connect(&server, &RpcServer::lastClientDisconnected, this,
+                [&closed]() { closed << 0; });
+
+        QTcpSocket a, b;
+        connectTo(&a, server);
+        negotiate(&a, false);
+        QCOMPARE(service.peer.connectionId, quint64(1));
+        QCOMPARE(service.peer.address, QString("127.0.0.1"));
+        QCOMPARE(service.peer.port, a.localPort());
+
+        connectTo(&b, server);
+        negotiate(&b, false);
+        QCOMPARE(service.peer.connectionId, quint64(2));
+        QCOMPARE(service.peer.port, b.localPort());
+
+        closeClient(&a);
+        QTRY_COMPARE_WITH_TIMEOUT(closed, (QList<quint64>{1}), 5000);
+
+        // A number is not used again
+        QTcpSocket c;
+        connectTo(&c, server);
+        negotiate(&c, false);
+        QCOMPARE(service.peer.connectionId, quint64(3));
+
+        closeClient(&c);
+        QTRY_COMPARE_WITH_TIMEOUT(closed, (QList<quint64>{1, 3}), 5000);
+        closeClient(&b);
+        QTRY_COMPARE_WITH_TIMEOUT(closed, (QList<quint64>{1, 3, 2, 0}), 5000);
     }
 
     // The token of drone: a client without it is refused and disconnected

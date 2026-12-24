@@ -157,6 +157,17 @@ Limits:
 - Bursts over 1 s apart, or streams at different rates, pull the minimum and the maximum apart even when drone keeps to the schedule.
 - The interleaved schedule does not give every stream the rate asked (see [SCENARIO_FORMAT.md](SCENARIO_FORMAT.md#schedule)): the deviation shows it, and `Port.exact_interleaved_rates` (off by default) corrects it with a longer turn (`interleavedPlan()`, `server/packetlistcount.h`).
 
+## Port leases
+
+A lease (OST-505, [ADR-0006](ADR-0006-controller.md), decision 2) reserves ports for one client and stops them when it goes silent; what a user sees is in [SAFETY.md](SAFETY.md). `rpc_features` bit 2 (`kRpcFeatureLeases`) announces `acquireLease()` and `releaseLease()`.
+
+- **Who calls.** `RpcServer` numbers the connections from 1 and `RpcConnection` puts the number in the controller of each call (`RpcPeer`, `rpc/pbrpccontroller.h`). 0 is "not known", and never owns a lease.
+- **The table** (`server/leasetable.*`) is pure: ports, connections and a clock that the tests give. It has its own mutex and touches no port.
+- **The question** (`MyService::leaseRefusal()`) is asked by the 13 calls that write, under the write lock of the port and before anything changes. The answer is always an `Ack` with `kRpcError`, `notes` and `error_code`, never `SetFailed()`.
+- **Order of the locks:** the port first, the table after, never the other way round.
+- **A call in progress keeps its lease.** `MyService::CallMethod()` tells the table when each call starts and ends. It reads the number of the connection first: `done->Run()` deletes the controller.
+- **The end of a lease** (`MyService::stopBroken()`), by the 1 s timer of `Drone` in the main thread or by a `take_away` in the thread of who asks: the table marks the ports as being stopped, which belong to nobody; the service asks all of them to stop, waits for each one, and tells the table, also if a stop fails. So a stop never reaches the traffic of the next owner. For the same reason a start that waits for its engine leaves alone a port that is another one's by then (`waitForEngines()`).
+
 ## Invariants of the GUI (from CLAUDE.md)
 
 - `statsDock` is created at `client/mainwindow.cpp:129-135` and found again by `client/portstatswindow.cpp:349-358` (`findChild` and `tabifyDockWidget`). **[observed]**
@@ -172,6 +183,7 @@ Linux presets `linux-release`, `linux-clang-release` and `linux-asan` are in `CM
 - [ADR-0001-base.md](ADR-0001-base.md): this repository is the base of the product.
 - [ADR-0002-stack.md](ADR-0002-stack.md): the technology stack.
 - [ADR-0005-traffic-backend.md](ADR-0005-traffic-backend.md): the traffic backend contract and the engine capability manifest.
+- [ADR-0006-controller.md](ADR-0006-controller.md): the controller, its storage, the port leases and the API keys.
 
 ## Tasks already applied
 
