@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "protocol.pb.h"
 #include "xqlocale.h"
 
+#include <QApplication>
 #include <QtTest>
 
 #include <limits>
@@ -375,6 +376,14 @@ private slots:
     }
 };
 
-QTEST_MAIN(TestStreamStatsModel)
+int main(int argc, char *argv[])
+{
+    // The model reads the palette of the application: no display needed
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM"))
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    QApplication app(argc, argv);
+    TestStreamStatsModel test;
+    return QTest::qExec(&test, argc, argv);
+}
 
 #include "tst_streamstatsmodel.moc"
