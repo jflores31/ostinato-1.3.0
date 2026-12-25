@@ -120,7 +120,7 @@ One line of JSON for each entry, in `audit-000001.jsonl`, `audit-000002.jsonl` a
 | `stop` | that transmit is over | `port`, `result`, `client` if somebody stopped it, `error` if it failed |
 | `refused` | a start that drone did not take | `port`, `client`, `reason` |
 | `lease`, `lease_released`, `lease_expired`, `lease_taken` | port leases | `ports`, `owner`, `client`; `ttl_ms` in `lease` |
-| `auth_failed` | a client with a wrong token, or without the one it needs | `client` |
+| `auth_failed` | a client with a wrong token, or without the one it needs | `client`; `wait_s` if it was refused because it had to wait |
 | `capture_start`, `capture_read` | a client starts a capture, or downloads one | `port`, `client`; `owner` if another client holds the lease |
 
 - **`result`** of a `stop`: `completed` (it ended by itself), `stopped` (a client), `failed`, `limit` (`Safety/MaxDuration`), `lease_expired`, `lease_taken`, `last_client` (`StopTransmitOnLastDisconnect`) or `drone_exit`. What ends by itself is written up to a second later.
@@ -150,3 +150,33 @@ Each line has its number (`seq`) and the SHA-256 of the line before it (`prev`).
 - **A power cut** can take the last entries with it: drone gives each one to the system at once, but does not force it to the disk. A crash of drone loses none.
 - **Who can read it.** On Linux, only the user of drone (the folder 0700 and the files 0600, if drone makes them). On Windows they take the permissions of the folder they are in: choose one that not everybody can read.
 - It holds addresses, and the names that the owners of leases gave. Whoever runs drone decides how long to keep them.
+
+## Who gets in
+
+The token (`RpcServer/Token`) and TLS are in the [README](../../README.md). This is what drone does around them. There is nothing to set, except to change the token.
+
+### Wrong tokens
+
+After a wrong token, the address it came from waits: 1 s, then 2, 4, 8... up to 60 s, one step more with each wrong token. Until then drone refuses every token from that address, **the right one too**: if the right one got in, waiting would not slow anybody down. A right token after the wait, or 10 minutes without a wrong one, starts the count again.
+
+- A client that sends no token at all gets the usual refusal and does not make anybody wait: the GUI connects like that the first time.
+- The connections that are open already go on.
+- The GUI says how long it has to wait and connects again by itself with the same token. Disconnect Port Group stops that. `ostinato-cli` ends with `auth_failed`, exit code 3, and the text says how long.
+- **Whoever shares your address can keep you out:** another computer behind the same router, another user of the same computer, or, over IPv6, anybody in the same /64 network, which drone takes as one address. If one of them tries tokens without end, your client does not get in meanwhile.
+- **It does not replace a long token.** Who has many addresses tries more. A random one of 32 characters or more, as the README makes it, cannot be guessed.
+- Without a token there is nothing to guess, and nobody waits.
+
+### Changing the token
+
+1. In `drone.ini`, move the old token to `PreviousToken` and put the new one in `Token`, both under `[RpcServer]`. Start drone again.
+2. Change the token in each client, without hurry: drone takes either.
+3. Take `PreviousToken` out and start drone again. Until then the old token still opens it, and drone says so each time it starts.
+
+If the old token leaked, skip `PreviousToken`. drone does not start with a `PreviousToken` and no `Token`, or with the same one in both.
+
+### Connections
+
+- **64 at a time, and 32 from one address.** One more is closed with no answer, and drone says so on its console, once a minute at most. The client only sees that the connection closed: with TLS, the GUI may ask whether TLS is on in `drone.ini`, which is not the cause then. The GUI uses one for each port group and `ostinato-cli` one for each drone.
+- **10 s to say who it is.** A connection that has not passed the version check, with its token if there is one, is closed 10 s after it came in, with TLS or without it. The GUI and `ostinato-cli` do it at once. A client of your own has to send `checkVersion` as soon as it connects.
+- **Dead connections:** if the network goes down while a connection is idle, the system finds out and drone closes it, in about 2 hours with the usual settings of Windows and Linux. To stop the traffic of a client that is gone in seconds, use a lease.
+- The limits protect the memory and the threads of drone, not its availability: two addresses can take the 64 places.

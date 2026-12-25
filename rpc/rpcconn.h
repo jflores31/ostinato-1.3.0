@@ -47,10 +47,12 @@ class RpcConnection : public QObject
     Q_OBJECT
 
 public:
+    // 'versionCheckMs': the time the client has to pass checkVersion.
     // 'tlsMode': what to do with a client that starts a TLS handshake or does
     // not (see rpctls.h); the handshake must end within 'tlsHandshakeMs'.
     // 'connectionId': RpcPeer::connectionId of its calls
     RpcConnection(qintptr socketDescriptor, ::google::protobuf::Service *service,
+                  int versionCheckMs,
                   RpcTlsMode tlsMode = RpcTlsMode::Off,
                   const QSslConfiguration &tlsConfig = QSslConfiguration(),
                   int tlsHandshakeMs = kRpcTlsHandshakeTimeoutMs,
@@ -97,6 +99,7 @@ private slots:
 private:
     qintptr socketDescriptor;
     QSslSocket *clientSock;
+    int versionCheckMs_;    // to pass checkVersion, or the connection closes
 
     // TLS (rpctls.h): decided by the first byte
     RpcTlsMode tlsMode_;

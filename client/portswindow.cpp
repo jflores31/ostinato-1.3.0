@@ -557,8 +557,9 @@ void PortsWindow::updatePortViewActions(const QModelIndex& currentIndex)
 
         // By the state of the socket, not of the port group: once drone
         // refused the connection the latter is -1 and Connect must be on
-        const PortGroupConnectActions connectActions =
-            portGroupConnectActions(plm->portGroup(current).socketState());
+        const PortGroup &group = plm->portGroup(current);
+        const PortGroupConnectActions connectActions = portGroupConnectActions(
+            group.socketState(), group.isReconnectPending());
         actionConnect_Port_Group->setEnabled(connectActions.connect);
         actionDisconnect_Port_Group->setEnabled(connectActions.disconnect);
     }

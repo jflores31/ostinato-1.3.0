@@ -19,9 +19,18 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "rpcserver.h"
 
+#include "authpause.h"
 #include "rpcconn.h"
 
+#include <QTcpSocket>
 #include <QThread>
+
+#ifdef Q_OS_WIN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <sys/socket.h>
+#endif
 
 RpcServer::RpcServer(bool perConnLogs)
 {
@@ -62,8 +71,27 @@ bool RpcServer::registerService(::google::protobuf::Service *service,
 
 void RpcServer::incomingConnection(qintptr socketDescriptor)
 {
+    // The limit is looked at before there is a thread. A peer the system cannot
+    // name (no key) counts only in the total
+    QHostAddress peer;
+    sockaddr_storage address;
+    socklen_t size = sizeof(address);
+    if (getpeername(socketDescriptor,
+                    reinterpret_cast<sockaddr *>(&address), &size) == 0)
+        peer = QHostAddress(reinterpret_cast<const sockaddr *>(&address));
+    const QHostAddress key = peerKey(peer);
+    if (connections_ >= kMaxConnections
+            || (!key.isNull()
+                && peerConnections_.value(key) >= kMaxConnectionsPerPeer)) {
+        refuseConnection(socketDescriptor, peer);
+        return;
+    }
+    if (!key.isNull())
+        peerConnections_[key]++;
+
     QThread *thread = new QThread;
     RpcConnection *conn = new RpcConnection(socketDescriptor, service,
+                                            versionCheckTimeoutMs_,
                                             tlsMode_, tlsConfig_,
                                             tlsHandshakeTimeoutMs_,
                                             ++lastConnectionId_);
@@ -87,16 +115,39 @@ void RpcServer::incomingConnection(qintptr socketDescriptor)
     // conn emits closed() from its own thread: this connection is queued
     connections_++;
     connect(conn, &RpcConnection::closed, this,
-            [this, id = lastConnectionId_]() { onConnectionClosed(id); });
+            [this, id = lastConnectionId_, key]() {
+                onConnectionClosed(id, key);
+            });
 
     thread->start();
 }
 
-void RpcServer::onConnectionClosed(quint64 connectionId)
+// The one over the limit: closed with no reply. It is not a connection of the
+// server: no number, no count, no signal
+void RpcServer::refuseConnection(qintptr socketDescriptor,
+                                 const QHostAddress &peer)
+{
+    QTcpSocket socket;  // takes the descriptor, and closes it
+    socket.setSocketDescriptor(socketDescriptor);
+    socket.abort();
+
+    if (refusalSaid_.isValid() && refusalSaid_.elapsed() < 60000)
+        return;
+    refusalSaid_.start();
+    fprintf(stderr, "Connection from %s refused: too many open (limit: %d, and "
+            "%d from one address)\n", qPrintable(peer.toString()),
+            kMaxConnections, kMaxConnectionsPerPeer);
+    fflush(stderr);
+}
+
+void RpcServer::onConnectionClosed(quint64 connectionId,
+                                   const QHostAddress &key)
 {
     Q_ASSERT(connections_ > 0);
     if (connections_ > 0)
         connections_--;
+    if (!key.isNull() && --peerConnections_[key] <= 0)
+        peerConnections_.remove(key);
 
     emit connectionClosed(connectionId);
 

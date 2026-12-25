@@ -23,6 +23,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "rpctls.h"
 #include "sharedprotobufmessage.h"
 
+#include <QElapsedTimer>
+#include <QHash>
+#include <QHostAddress>
 #include <QSslConfiguration>
 #include <QTcpServer>
 
@@ -54,6 +57,8 @@ public:
     }
     //! For the tests: the time a TLS handshake may take (kRpcTlsHandshakeTimeoutMs)
     void setTlsHandshakeTimeout(int ms) { tlsHandshakeTimeoutMs_ = ms; }
+    //! For the tests: the time a connection has to pass checkVersion (10 s)
+    void setVersionCheckTimeout(int ms) { versionCheckTimeoutMs_ = ms; }
 
     //! Connections open now
     int connectionCount() const { return connections_; }
@@ -72,14 +77,22 @@ protected:
     void incomingConnection(qintptr socketDescriptor);
 
 private:
-    void onConnectionClosed(quint64 connectionId);
+    // Open at once, in all and from one peerKey() (rpc/authpause.h)
+    static constexpr int kMaxConnections = 64;
+    static constexpr int kMaxConnectionsPerPeer = 32;
+
+    void refuseConnection(qintptr socketDescriptor, const QHostAddress &peer);
+    void onConnectionClosed(quint64 connectionId, const QHostAddress &key);
 
     ::google::protobuf::Service *service;
     int connections_ = 0;
+    QHash<QHostAddress, int> peerConnections_;  // by peerKey()
+    QElapsedTimer refusalSaid_;                 // on stderr, once a minute
     quint64 lastConnectionId_ = 0;
     RpcTlsMode tlsMode_ = RpcTlsMode::Off;
     QSslConfiguration tlsConfig_;
     int tlsHandshakeTimeoutMs_ = kRpcTlsHandshakeTimeoutMs;
+    int versionCheckTimeoutMs_ = 10000;
 };
 
 #endif

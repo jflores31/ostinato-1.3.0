@@ -91,7 +91,7 @@ Add an **optional shared token**, checked in `checkVersion`, now. It is off by d
 - The prompt is the only way to change a remembered token. To forget one, answer the prompt without "Remember", or edit the settings.
 
 ### Risks
-- There is no rate limit (SEC-001), so tokens can be tried online. The 16-character minimum and the closed connection after each failure make that slow. A random token is recommended (the README gives a command to generate one).
+- There was no rate limit (SEC-001), so tokens could be tried online; since OST-507c an address that sends a wrong one waits (improvement 4). The 16-character minimum and the closed connection after each failure also make that slow. A random token is recommended (the README gives a command to generate one).
 - A wrong token used to look like a version problem. `auth_failed` and the prompt keep the two cases apart, and a test covers it.
 - `SECURITY_MODEL.md` has two stale citations, to fix in the same change: `:27` (the gate is now at `rpc/rpcconn.cpp:332-339`) and `:46` (`rpc/pbrpcchannel.cpp:77` no longer creates the socket).
 
@@ -104,11 +104,11 @@ Recorded on 2026-12-06 at the owner's request, before approval. The owner accept
 | 1 | Close the connection when `checkVersion` gets an invalid version too. Today `server/myservice.cpp:834-836` fails the call without `TriggerDisconnect()`. | Without a token, a client can retry `checkVersion` without limit. With a token, the check comes first and already closes. | OST-018 (accepted) |
 | 2 | One token prompt at a time. When a session opens several port groups that need a token, the prompts wait in a queue instead of stacking modal dialogs. | Decision 5 would otherwise open one modal dialog per port group at once. | OST-018 (accepted) |
 | 3 | An automatic token for the GUI's own drone. The GUI makes a random token at each start and hands it to drone through an environment variable, not the command line. | Protects a machine shared by several users without any setup. | Done in OST-021 |
-| 4 | A pause after a failed authentication from the same address, growing with each failure. | Slows down online guessing (SEC-001). | Phase 4 (SEC-001) |
+| 4 | A pause after a failed authentication from the same address, growing with each failure. | Slows down online guessing (SEC-001). | Done in OST-507c: 1, 2, 4... 60 s, the right token included; a missing token does not count ([SAFETY.md](SAFETY.md)) |
 | 5 | "Set token..." and "Forget token" in the port group menu. | Today the only way to change a token is the prompt, or editing the settings. | Done in OST-021 (they never connect or disconnect: the token is used from the next connection) |
 | 6 | Keep the GUI's token in the system key store: Credential Manager on Windows, libsecret on Linux. | Stronger than plain text in the registry or `ostinato.ini`. It needs a Linux dependency. | Phase 4 (SEC-001, SEC-005): see [ADR-0004](ADR-0004-rpc-v2.md), decision 8 |
 | 7 | TLS, and a challenge-response so the token never travels. | Without them the token travels in clear (see Negative). | TLS: [ADR-0004](ADR-0004-rpc-v2.md), decision 7 (OST-303b). Challenge-response: rejected while TLS covers it (ADR-0004, decision 9) |
-| 8 | Accept a second token while the first one is replaced. | Lets the token change without cutting every client at once. | Phase 4 |
+| 8 | Accept a second token while the first one is replaced. | Lets the token change without cutting every client at once. | Done in OST-507c: `RpcServer/PreviousToken` |
 | 9 | Leave drone's own RPC port out of captures on the loopback adapter. | drone's loopback captures record the RPC traffic, tokens included. | To evaluate; it changes what a capture contains |
 | 10 | Record failed authentications in the audit log. | SEC-005. | OST-507b (`auth_failed`, with the address of the client and never the token) |
 | 11 | Check the range of `server_port` when opening a session (`client/portswindow.cpp:217`). | The value is cast to `quint16` unchecked. Same code path, but unrelated to the token. | Small task of its own |

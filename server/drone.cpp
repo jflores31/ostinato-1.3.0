@@ -91,11 +91,13 @@ bool Drone::init(const QString &environmentToken)
     }
 
     QByteArray token;
+    QByteArray previousToken;
     QByteArray envToken;
-    if (!rpcTokenFromSetting(appSettings->value(kRpcServerToken), &token,
-                             &problem)) {
-        // Never prints the token itself
-        fprintf(stderr, "RpcServer/Token %s\n", qPrintable(problem));
+    if (!rpcTokensFromSettings(appSettings->value(kRpcServerToken),
+                               appSettings->value(kRpcServerPreviousToken),
+                               &token, &previousToken, &problem)) {
+        // Never prints a token
+        fprintf(stderr, "%s\n", qPrintable(problem));
         fflush(stderr);
         return false;
     }
@@ -109,6 +111,8 @@ bool Drone::init(const QString &environmentToken)
         QList<QByteArray> tokens;
         if (!token.isEmpty())
             tokens << token;
+        if (!previousToken.isEmpty())
+            tokens << previousToken;
         if (!envToken.isEmpty())
             tokens << envToken;
         service->setRpcTokens(tokens);
@@ -123,6 +127,9 @@ bool Drone::init(const QString &environmentToken)
         else
             fprintf(stderr, "Clients must send the token given in %s\n",
                     kRpcTokenEnvVar);
+        if (!previousToken.isEmpty())
+            fprintf(stderr, "RpcServer/PreviousToken still opens this drone: "
+                    "take it out when no client uses it\n");
         fflush(stderr);
     }
 

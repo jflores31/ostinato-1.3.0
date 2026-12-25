@@ -96,7 +96,30 @@ public:
                       ::OstProto::VersionCompatibility *response,
                       ::google::protobuf::Closure *done) override
     {
+        quint32 pause = 0;
+        bool paused = false;
+        {
+            QMutexLocker lock(&mutex_);
+            tokensSent_ << QByteArray::fromStdString(request->auth_token());
+            if (!pauses.isEmpty()) {
+                pause = pauses.takeFirst();
+                paused = true;
+            }
+        }
+        if (paused) { // as drone during the pause after wrong tokens
+            response->set_result(
+                OstProto::VersionCompatibility::kIncompatible);
+            response->set_auth_failed(true);
+            response->set_retry_after_sec(pause);
+            applyVersionCheck(VersionCheck::Refused, *request,
+                              static_cast<PbRpcController*>(controller));
+            done->Run();
+            return;
+        }
+
         OstProto::VersionInfo offered = *request;
+        if (otherVersion) // drone says it is incompatible with this client
+            offered.set_version("0.0.0");
         if (!grantsCapabilities)
             offered.set_rpc_features(offered.rpc_features()
                                      & ~kRpcFeatureCapabilities);
@@ -481,7 +504,16 @@ public:
         done->Run();
     }
 
+    // The token of each checkVersion so far (empty: none sent)
+    QList<QByteArray> tokensSent()
+    {
+        QMutexLocker lock(&mutex_);
+        return tokensSent_;
+    }
+
     // What a test sets
+    QList<quint32> pauses;      // retry_after_sec of the next checkVersion
+    bool otherVersion{false};   // checkVersion refuses the client's version
     quint32 firstPortId{1};     // 0: ids are positions, as a real drone's
     QString takeAwayRefusal;    // of releaseLease with take_away
     QList<quint32> takenAwayPorts; // read: of every releaseLease with take_away
@@ -594,6 +626,7 @@ private:
             transmitting = false;
     }
 
+    QList<QByteArray> tokensSent_;
     bool leased_{false};
     bool taken_{false};
     QDeadlineTimer term_;

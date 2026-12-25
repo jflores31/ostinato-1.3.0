@@ -43,6 +43,9 @@ message VersionCompatibility {
     // Absent when the client offered none (1.3.0, python-ostinato) or was
     // refused.
     optional uint32 rpc_features = 4;
+    // Seconds to wait before the next token. Only in a refusal for the pause
+    // after wrong tokens (rpc/authpause.h).
+    optional uint32 retry_after_sec = 5;
 }
 
 message StreamId {

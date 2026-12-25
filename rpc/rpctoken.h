@@ -131,6 +131,37 @@ inline bool rpcTokenFromSetting(const QVariant &value, QByteArray *token,
     return true;
 }
 
+// Reads RpcServer/Token and RpcServer/PreviousToken (empty: not set). False:
+// 'problem' is the line that stops the start of drone, with no token in it
+inline bool rpcTokensFromSettings(const QVariant &tokenValue,
+                                  const QVariant &previousValue,
+                                  QByteArray *token, QByteArray *previous,
+                                  QString *problem)
+{
+    if (!rpcTokenFromSetting(tokenValue, token, problem)) {
+        *problem = QString("RpcServer/Token %1").arg(*problem);
+        return false;
+    }
+    if (!rpcTokenFromSetting(previousValue, previous, problem)) {
+        *problem = QString("RpcServer/PreviousToken %1").arg(*problem);
+        return false;
+    }
+    if (previous->isEmpty())
+        return true;
+
+    // A change of token that is half done
+    if (token->isEmpty()) {
+        *problem = "RpcServer/PreviousToken needs RpcServer/Token: it is the "
+                   "token that clients may still use after a change";
+        return false;
+    }
+    if (*previous == *token) {
+        *problem = "RpcServer/PreviousToken is the same as RpcServer/Token";
+        return false;
+    }
+    return true;
+}
+
 // DebugString() of a message with its secrets, the 'auth_token' and 'lease_id'
 // fields, if it has them, replaced by "<redacted>" (so no log shows them). The
 // message is not modified: the dump is taken from a copy. It looks the fields

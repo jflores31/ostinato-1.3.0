@@ -42,6 +42,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <chrono>
 #include <vector>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <sys/socket.h>
+#endif
+
 namespace {
 
 // Every method keeps its default implementation (error "Method not
@@ -72,6 +79,21 @@ class TestRpcServer : public RpcServer
 public:
     TestRpcServer() : RpcServer(false) {}
     using RpcServer::incomingConnection;
+};
+
+// Keeps the descriptor of the last connection accepted
+class DescriptorServer : public RpcServer
+{
+public:
+    DescriptorServer() : RpcServer(false) {}
+    qintptr descriptor{-1};
+
+protected:
+    void incomingConnection(qintptr d) override
+    {
+        descriptor = d;
+        RpcServer::incomingConnection(d);
+    }
 };
 
 } // namespace
@@ -561,7 +583,212 @@ private slots:
         QCOMPARE(client.bytesAvailable(), qint64(0));
     }
 
+    // 64 connections at once, 32 from one address: the next one is closed
+    // without a reply
+    void connectionOverTheLimitIsClosed_data()
+    {
+        QTest::addColumn<int>("addresses");     // 127.0.0.1, .2 ...
+        QTest::addColumn<int>("perAddress");
+
+        QTest::newRow("from one address") << 1 << 32;
+        QTest::newRow("in all") << 4 << 16;     // none at its own limit
+    }
+
+    void connectionOverTheLimitIsClosed()
+    {
+        QFETCH(int, addresses);
+        QFETCH(int, perAddress);
+        const int total = addresses * perAddress;
+        server_->setVersionCheckTimeout(60000);
+
+        for (int i = 0; i < total; i++) {
+            connectFrom(1 + i % addresses);
+            QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), i + 1, 5000);
+        }
+
+        // From 127.0.0.1 in the first row, from a new address in the second
+        QTcpSocket *extra =
+            connectFrom(addresses == 1 ? 1 : addresses + 1);
+        QTRY_COMPARE_WITH_TIMEOUT(extra->state(),
+                                  QAbstractSocket::UnconnectedState, 5000);
+        QCOMPARE(extra->bytesAvailable(), qint64(0));
+        QCOMPARE(server_->connectionCount(), total);
+
+        if (addresses == 1) {   // another address is not the one at its limit
+            connectFrom(2);
+            QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), total + 1,
+                                      5000);
+        }
+    }
+
+    void closedConnectionLeavesItsPlace()
+    {
+        server_->setVersionCheckTimeout(60000);
+        for (int i = 0; i < 32; i++) {
+            connectFrom(1);
+            QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), i + 1, 5000);
+        }
+
+        closeClient(clients_.front());
+        QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), 31, 5000);
+
+        QTcpSocket *next = connectFrom(1);
+        QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), 32, 5000);
+        QTest::qWait(200);
+        QCOMPARE(next->state(), QAbstractSocket::ConnectedState);
+    }
+
+    // No number spent, and neither of the signals: with
+    // StopTransmitOnLastDisconnect they would stop the ports
+    void refusedConnectionIsNotCounted()
+    {
+        PeerService service;
+        TestRpcServer server;
+        server.setVersionCheckTimeout(60000);
+        QVERIFY(server.registerService(&service, QHostAddress::LocalHost, 0));
+        QSignalSpy closed(&server, &RpcServer::connectionClosed);
+        QSignalSpy last(&server, &RpcServer::lastClientDisconnected);
+
+        std::vector<QTcpSocket *> open;
+        for (int i = 0; i < 32; i++) {
+            open.push_back(connectFrom(1, &server));
+            QTRY_COMPARE_WITH_TIMEOUT(server.connectionCount(), i + 1, 5000);
+        }
+        QTcpSocket *extra = connectFrom(1, &server);
+        QTRY_COMPARE_WITH_TIMEOUT(extra->state(),
+                                  QAbstractSocket::UnconnectedState, 5000);
+        QTest::qWait(200);
+        QCOMPARE(server.connectionCount(), 32);
+        QCOMPARE(closed.count(), 0);
+        QCOMPARE(last.count(), 0);
+
+        closeClient(open.front());
+        QTRY_COMPARE_WITH_TIMEOUT(server.connectionCount(), 31, 5000);
+        negotiate(connectFrom(1, &server), false);
+        QCOMPARE(service.peer.connectionId, quint64(33));
+
+        // The connection threads use 'service' until they close
+        for (QTcpSocket *s : clients_)
+            s->abort();
+        QTRY_COMPARE_WITH_TIMEOUT(server.connectionCount(), 0, 5000);
+    }
+
+    // A connection that does not pass checkVersion in time is closed, with a
+    // token and without one, and also before a TLS handshake
+    void silentConnectionIsClosed_data()
+    {
+        QTest::addColumn<QByteArray>("token");
+        QTest::addColumn<int>("tls");
+
+        const QByteArray token = "0123456789abcdef";
+        QTest::newRow("token") << token << int(RpcTlsMode::Off);
+        QTest::newRow("no token") << QByteArray() << int(RpcTlsMode::Off);
+        QTest::newRow("TLS required") << token << int(RpcTlsMode::Required);
+    }
+
+    void silentConnectionIsClosed()
+    {
+        QFETCH(QByteArray, token);
+        QFETCH(int, tls);
+
+        VersionCheckService service;
+        service.token = token;
+        TestRpcServer server;
+        server.setTls(RpcTlsMode(tls), QSslConfiguration());
+        server.setVersionCheckTimeout(300);
+        QVERIFY(server.registerService(&service, QHostAddress::LocalHost, 0));
+
+        QTcpSocket client;
+        connectTo(&client, server);
+        QTRY_COMPARE_WITH_TIMEOUT(client.state(),
+                                  QAbstractSocket::UnconnectedState, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(server.connectionCount(), 0, 5000);
+    }
+
+    // Bytes do not start the time again
+    void slowConnectionIsClosed()
+    {
+        VersionCheckService service;
+        TestRpcServer server;
+        server.setVersionCheckTimeout(1000);
+        QVERIFY(server.registerService(&service, QHostAddress::LocalHost, 0));
+        QTcpSocket client;
+        connectTo(&client, server);
+
+        // A checkVersion of 100 bytes that comes one byte at a time, 6 s for
+        // the first 60
+        client.write(requestFrame(RpcFraming::V1, methodIndex("checkVersion"),
+                                  QByteArray(100, 'x')).left(8));
+        int sent = 0;
+        while (client.state() == QAbstractSocket::ConnectedState
+                && sent < 60) {
+            client.write("x", 1);
+            sent++;
+            QTest::qWait(100);
+        }
+        QCOMPARE(client.state(), QAbstractSocket::UnconnectedState);
+        QVERIFY2(sent < 60, qPrintable(QString::number(sent)));
+        QTRY_COMPARE_WITH_TIMEOUT(server.connectionCount(), 0, 5000);
+    }
+
+    void checkedConnectionStays()
+    {
+        PortIdsService service;
+        TestRpcServer server;
+        server.setVersionCheckTimeout(2000);
+        QVERIFY(server.registerService(&service, QHostAddress::LocalHost, 0));
+        QTcpSocket client;
+        connectTo(&client, server);
+        negotiate(&client, false);
+
+        QTest::qWait(3000);
+        QCOMPARE(client.state(), QAbstractSocket::ConnectedState);
+        QCOMPARE(server.connectionCount(), 1);
+        client.write(requestFrame(RpcFraming::V1, methodIndex("getPortIdList"),
+                                  QByteArray()));
+        Reply reply;
+        QVERIFY(readReply(&client, RpcFraming::V1, &reply));
+        QCOMPARE(int(reply.h.type), PB_MSG_TYPE_RESPONSE);
+        client.abort();
+        QTRY_COMPARE_WITH_TIMEOUT(server.connectionCount(), 0, 5000);
+    }
+
+    // A dead connection ends by itself, and leaves its place
+    void keepAliveIsOn()
+    {
+        VersionCheckService service;
+        DescriptorServer server;
+        QVERIFY(server.registerService(&service, QHostAddress::LocalHost, 0));
+        QTcpSocket client;
+        connectTo(&client, server);
+        negotiate(&client, false); // start() of the connection has run
+
+        int on = 0;
+        socklen_t size = sizeof(on);
+        QCOMPARE(getsockopt(server.descriptor, SOL_SOCKET, SO_KEEPALIVE,
+                            reinterpret_cast<char *>(&on), &size), 0);
+        QVERIFY(on != 0);
+
+        client.abort();
+        QTRY_COMPARE_WITH_TIMEOUT(server.connectionCount(), 0, 5000);
+    }
+
 private:
+    // A client of 'server' (server_ by default) from 127.0.0.'host'
+    QTcpSocket *connectFrom(int host, const RpcServer *server = nullptr)
+    {
+        if (!server)
+            server = server_;
+        auto *s = new QTcpSocket;
+        clients_.push_back(s);
+        if (!s->bind(QHostAddress(QString("127.0.0.%1").arg(host))))
+            qWarning("client did not bind: %s", qPrintable(s->errorString()));
+        s->connectToHost(QHostAddress::LocalHost, server->serverPort());
+        if (!s->waitForConnected(5000))
+            qWarning("client did not connect: %s", qPrintable(s->errorString()));
+        return s;
+    }
+
     void connectTo(QTcpSocket *client, const RpcServer &server)
     {
         client->connectToHost(QHostAddress::LocalHost, server.serverPort());

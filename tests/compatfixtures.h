@@ -74,6 +74,7 @@ inline std::vector<std::string> compatFieldsAfterFixtures()
 {
     return {"OstProto.VersionInfo.rpc_features",
             "OstProto.VersionCompatibility.rpc_features",
+            "OstProto.VersionCompatibility.retry_after_sec",
             "OstProto.Port.exact_interleaved_rates",
             "OstProto.PortStats.tx_attempts",
             "OstProto.PortStats.tx_failures",

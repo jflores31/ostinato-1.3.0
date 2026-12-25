@@ -1716,11 +1716,20 @@ void MyService::checkVersion(::google::protobuf::RpcController* controller,
 {
     qDebug("In %s", Q_FUNC_INFO);
 
-    applyVersionCheck(
-        checkClientVersion(rpcTokens_, QString(version), *request, response),
-        *request, static_cast<PbRpcController*>(controller));
-    if (response->auth_failed())
-        logEvent("auth_failed", {}, clientOf(controller));
+    PbRpcController *call = static_cast<PbRpcController*>(controller);
+    VersionCheck result;
+    {
+        const QMutexLocker locker(&authLock_);
+        result = checkClientVersion(rpcTokens_, QString(version), *request,
+            response, authPause_, QHostAddress(call->peer().address), nowMs_());
+    }
+    applyVersionCheck(result, *request, call);
+    if (response->auth_failed()) {
+        QJsonObject fields;
+        if (response->has_retry_after_sec())
+            fields.insert("wait_s", qint64(response->retry_after_sec()));
+        logEvent("auth_failed", fields, clientOf(controller));
+    }
 
     done->Run();
 }

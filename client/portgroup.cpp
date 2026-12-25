@@ -129,6 +129,8 @@ PortGroup::PortGroup(QString serverName, quint16 port)
 PortGroup::~PortGroup()
 {
     qDebug("PortGroup Destructor");
+    // No signal from here: the list may not hold this port group any more
+    reconnectTimer->stop();
     // Disconnect and free rpc channel etc.
     PortGroup::disconnectFromHost();
     // The channel first: the done() of the calls it still holds run when it is
@@ -154,6 +156,7 @@ void PortGroup::setConfigAtConnect(const OstProto::PortGroupContent *config)
 
 void PortGroup::connectToHost()
 {
+    reconnectTimer->stop(); // this is the attempt: none is left pending
     applyTlsSettings(rpcChannel->serverName(), rpcChannel->serverPort());
     reconnect = true;
     compat = kUnknown;
@@ -162,6 +165,7 @@ void PortGroup::connectToHost()
 
 void PortGroup::connectToHost(QString serverName, quint16 port)
 {
+    reconnectTimer->stop();
     applyTlsSettings(serverName, port);
     reconnect = true;
     compat = kUnknown;
@@ -209,6 +213,14 @@ const QString PortGroup::serverFullName() const
 {
     return serverPort() == DEFAULT_SERVER_PORT ?
         serverName() : QString("%1:%2").arg(serverName()).arg(serverPort());
+}
+
+void PortGroup::cancelReconnect()
+{
+    if (!reconnectTimer->isActive())
+        return;
+    reconnectTimer->stop();
+    emit portGroupDataChanged(mPortGroupId);
 }
 
 // ------------------------------------------------
@@ -292,7 +304,7 @@ void PortGroup::processVersionCompatibility(PbRpcController *controller)
         logError(id(), "Drone requires TLS: turn on Use TLS for this port "
                        "group");
         reconnect = false;
-        reconnectTimer->stop();
+        cancelReconnect();
         goto _error_exit;
     }
 
@@ -305,12 +317,29 @@ void PortGroup::processVersionCompatibility(PbRpcController *controller)
         goto _error_exit;
     }
 
+    // The pause of drone after wrong tokens: it did not look at the one sent,
+    // so it is not asked for again. Drone closes, and the reconnection waits
+    if (verCompat->result() == OstProto::VersionCompatibility::kIncompatible
+            && verCompat->auth_failed() && verCompat->has_retry_after_sec()) {
+        // From the network: from 1 s to the longest wait there is
+        const quint32 wait = qBound(quint32(1), verCompat->retry_after_sec(),
+                                    quint32(kMaxReconnectWaitTime / 1000));
+        logWarn(id(), QString("Too many wrong tokens from this address: "
+                              "trying again in %1 s").arg(wait));
+        reconnectAfter = int(wait) * 1000;
+        // The connection may be down already, with the timer running
+        if (reconnectTimer->isActive())
+            reconnectTimer->start(reconnectAfter);
+        goto _error_exit;
+    }
+
     if (verCompat->result() == OstProto::VersionCompatibility::kIncompatible
             && verCompat->auth_failed()) {
         logError(id(), "Drone needs a token: the token sent is missing or "
                        "wrong");
         compat = kIncompatible;
         reconnect = false;
+        reconnectTimer->stop(); // the disconnection may have started it
         emit portGroupDataChanged(mPortGroupId);
         emit authenticationRequired(mPortGroupId);
         goto _error_exit;
@@ -323,6 +352,7 @@ void PortGroup::processVersionCompatibility(PbRpcController *controller)
                             .arg(QString::fromStdString(verCompat->notes())));
         compat = kIncompatible;
         reconnect = false;
+        reconnectTimer->stop(); // before the box: its event loop would run it
         emit portGroupDataChanged(mPortGroupId);
 
         QMessageBox msgBox;
@@ -371,7 +401,6 @@ void PortGroup::on_rpcChannel_disconnected()
     atConnectPortConfig_.clear();
 
     emit portListChanged(mPortGroupId);
-    emit portGroupDataChanged(mPortGroupId);
 
     // Disconnected during apply? Restore UI.
     if (applyTimer_.isValid()) {
@@ -401,6 +430,8 @@ void PortGroup::on_rpcChannel_disconnected()
                             .arg(double(reconnectAfter)/1000.0));
         reconnectTimer->start(reconnectAfter);
     }
+    // After the timer: the views ask isReconnectPending()
+    emit portGroupDataChanged(mPortGroupId);
 
     if (connectWhenDisconnected_) {
         connectWhenDisconnected_ = false;
@@ -440,7 +471,7 @@ void PortGroup::on_rpcChannel_tlsCertificateUnknown(
                           "SHA-256 fingerprint %1").arg(
                               QString::fromLatin1(fingerprint)));
     reconnect = false;
-    reconnectTimer->stop();
+    cancelReconnect();
     pendingCertificate_ = fingerprint;
     emit certificateTrustRequired(mPortGroupId);
 }
@@ -455,14 +486,13 @@ void PortGroup::on_rpcChannel_tlsCertificateMismatch(
                         .arg(QString::fromLatin1(pinned),
                              QString::fromLatin1(presented)));
     reconnect = false;
-    reconnectTimer->stop();
+    cancelReconnect();
 }
 
 void PortGroup::on_rpcChannel_error(QAbstractSocket::SocketError socketError)
 {
     qDebug("%s: error %d %s:%u", __FUNCTION__, socketError,
             qPrintable(rpcChannel->serverName()), rpcChannel->serverPort());
-    emit portGroupDataChanged(mPortGroupId);
 
     // The handshake did not end: never goes on in clear text (the channel
     // retries with TLS, as long as the port group reconnects). Not when there
@@ -498,6 +528,8 @@ void PortGroup::on_rpcChannel_error(QAbstractSocket::SocketError socketError)
                             .arg(double(reconnectAfter)/1000.0));
         reconnectTimer->start(reconnectAfter);
     }
+    // After the timer: the views ask isReconnectPending()
+    emit portGroupDataChanged(mPortGroupId);
 }
 
 void PortGroup::on_rpcChannel_notification(int notifType, 

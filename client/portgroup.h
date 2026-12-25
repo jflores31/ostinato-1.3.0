@@ -26,6 +26,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QHostAddress>
 #include <QSet>
 #include <QTcpSocket>
+#include <QTimer>
 
 #include "../common/protocol.pb.h"
 #include "pbrpcchannel.h"
@@ -46,7 +47,6 @@ namespace OstProto {
 }
 
 class QFile;
-class QTimer;
 
 class PortGroup : public QObject {
     Q_OBJECT
@@ -99,8 +99,12 @@ public:
     void disconnectFromHost() {
         reconnect = false;
         connectWhenDisconnected_ = false;
+        cancelReconnect(); // also cancels a wait in course
         rpcChannel->tearDown();
     }
+
+    // A reconnection is waiting for its time: disconnectFromHost() cancels it
+    bool isReconnectPending() const { return reconnectTimer->isActive(); }
 
     // Connects, as soon as the channel is down if it is not yet. The token is
     // asked from rpcTokenMemory() at each connection, so the one entered a
@@ -244,6 +248,8 @@ private slots:
     void when_portListChanged(quint32 portGroupId);
 
 private:
+    // Stops the wait for a reconnection, if any, and tells the views
+    void cancelReconnect();
     void noteLeaseRefusal(const OstProto::Ack &ack);
     // setTls() of the channel for the drone host:port, as the settings say
     void applyTlsSettings(const QString &host, quint16 port);

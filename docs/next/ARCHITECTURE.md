@@ -193,6 +193,16 @@ A lease (OST-505, [ADR-0006](ADR-0006-controller.md), decision 2) reserves ports
 - **The destinations** (`TargetSummary`, `server/abstractport.h`) are gathered while the list is built, only with a log, with the reader of `checkTarget()` (`frameTarget()`): a start can use the list that an earlier `build` made.
 - **The reason a client gets has no path in it;** the path goes to the standard error of drone.
 
+## Who gets in
+
+OST-507c; what it does for whoever runs drone is in [SAFETY.md](SAFETY.md#who-gets-in).
+
+- **The pause after a wrong token** is `AuthPause` (`rpc/authpause.h`), a table of 1024 addresses at most with no lock and no clock of its own. `checkClientVersion()` (`server/versioncheck.h`) asks it, compares the token and writes the result down; `MyService::checkVersion()` calls it under one mutex, so that 32 connections at once do not try 32 tokens. That mutex is never taken with the lock of a port, and it is free again before the audit log is written.
+- **`peerKey()`** says who a peer is, for the pause and for the limit of connections: an IPv4 address (also when it comes mapped in IPv6), or the /64 of an IPv6 one.
+- **`VersionCompatibility.retry_after_sec`** is only in a refusal by the pause. Without it the reply is the one of before, byte for byte. In the GUI it goes to `reconnectAfter`, between 1 and 60 s whatever drone says, and no dialog opens. Any other refusal stops the reconnection: `disconnected()` comes before the reply is handled, so the timer is already running and `reconnect = false` is not enough. While a reconnection waits (`PortGroup::isReconnectPending()`) both Connect and Disconnect are on, and `portGroupDataChanged` comes after the timer starts or stops, because the menu asks it.
+- **The limit of connections** is in `RpcServer::incomingConnection()`, before the thread is made. A connection that is refused was never one: it does not count and emits neither `connectionClosed()` nor `lastClientDisconnected()`, which could stop transmits.
+- **The 10 s to pass the version check** are a timer of `RpcConnection`, started when the connection is, not with its first byte.
+
 ## Invariants of the GUI (from CLAUDE.md)
 
 - `statsDock` is created at `client/mainwindow.cpp:129-135` and found again by `client/portstatswindow.cpp:349-358` (`findChild` and `tabifyDockWidget`). **[observed]**

@@ -38,6 +38,8 @@ const QString kRpcServerAddress("RpcServer/Address");
 const QString kRpcServerStopTxOnLastDisconnect(
         "RpcServer/StopTransmitOnLastDisconnect");
 const QString kRpcServerToken("RpcServer/Token");
+// Also accepted while the clients move to a new Token
+const QString kRpcServerPreviousToken("RpcServer/PreviousToken");
 const QString kRpcServerTls("RpcServer/Tls");       // off, optional, required
 const QString kRpcServerTlsCertificate("RpcServer/TlsCertificate");
 

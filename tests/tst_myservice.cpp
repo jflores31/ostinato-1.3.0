@@ -33,6 +33,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portmanager.h"
 #include "protocolmanager.h"
 #include "rpcserver.h"
+#include "rpctoken.h"
 #include "streamtiming.h"
 #include "userscript.pb.h"
 #include "version.h"
@@ -760,9 +761,9 @@ bool mendLog(const QTemporaryDir &dir, const QByteArray &saved)
     return file.open(QIODevice::WriteOnly) && file.write(saved) == saved.size();
 }
 
-// The connection logs in with this token and version
-void logInWith(MyService &service, Caller &caller, const QByteArray &token,
-               const char *clientVersion = version)
+// The connection logs in with this token and version; returns drone's reply
+OstProto::VersionCompatibility logInWith(MyService &service, Caller &caller,
+    const QByteArray &token, const char *clientVersion = version)
 {
     OstProto::VersionInfo request;
     request.set_version(clientVersion);
@@ -771,6 +772,17 @@ void logInWith(MyService &service, Caller &caller, const QByteArray &token,
     OstProto::VersionCompatibility reply;
     service.CallMethod(method("checkVersion"), &caller.controller, &request,
                        &reply, google::protobuf::NewCallback(&nothing));
+    return reply;
+}
+
+// What drone 1.3.0 answers without the token, as it goes on the wire
+std::string refusalOfMissingToken()
+{
+    OstProto::VersionCompatibility reply;
+    reply.set_result(OstProto::VersionCompatibility::kIncompatible);
+    reply.set_auth_failed(true);
+    reply.set_notes(kRpcAuthFailedNote);
+    return reply.SerializeAsString();
 }
 
 // The connection downloads the capture of a port; BenchPort has no data
@@ -3296,6 +3308,123 @@ private slots:
                      QString("127.0.0.1:50001"));
     }
 
+    // The pause after a wrong token (rpc/authpause.h)
+    void rightTokenDuringThePauseIsRefused()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir, clockNow));
+        service.setRpcTokens({"s3cret"});
+        Caller a(1);
+
+        for (qint64 now : {0, 1000, 3000, 7000}) {  // pauses of 1, 2, 4, 8 s
+            testNow = now;
+            const auto reply = logInWith(service, a, "guess");
+            QVERIFY(reply.auth_failed());
+            QVERIFY(!reply.has_retry_after_sec());
+        }
+
+        Caller b(2);
+        const auto refused = logInWith(service, b, "s3cret");
+        QCOMPARE(refused.result(),
+                 OstProto::VersionCompatibility::kIncompatible);
+        QVERIFY(refused.auth_failed());
+        QCOMPARE(refused.retry_after_sec(), 8u);
+        QCOMPARE(refused.notes(), std::string(
+            "Too many wrong tokens from this address: wait 8 s"));
+        QVERIFY(b.controller.Disconnect());
+
+        // Another address does not wait
+        Caller other(3);
+        other.controller.setPeer({3, "192.0.2.1", quint16(50003)});
+        QCOMPARE(logInWith(service, other, "s3cret").result(),
+                 OstProto::VersionCompatibility::kCompatible);
+
+        testNow = 15000;
+        Caller c(4);
+        QCOMPARE(logInWith(service, c, "s3cret").result(),
+                 OstProto::VersionCompatibility::kCompatible);
+
+        // Only the refusal for the pause says how long it was
+        const QList<QJsonObject> failures = entries(dir, "auth_failed");
+        QCOMPARE(failures.size(), 5);
+        for (int i = 0; i < 4; i++)
+            QVERIFY(!failures.at(i).contains("wait_s"));
+        QCOMPARE(failures.at(4).value("wait_s").toInt(), 8);
+    }
+
+    void missingTokenIsNotAFailure()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setRpcTokens({"s3cret"});
+        Caller a(1);
+        const auto withoutToken = [&]() {
+            return logInWith(service, a, {}).SerializeAsString();
+        };
+
+        for (int i = 0; i < 3; i++)
+            QCOMPARE(withoutToken(), refusalOfMissingToken());
+        QCOMPARE(logInWith(service, a, "s3cret").result(),
+                 OstProto::VersionCompatibility::kCompatible);
+
+        for (int i = 0; i < 3; i++)
+            QCOMPARE(withoutToken(), refusalOfMissingToken());
+        QVERIFY(!logInWith(service, a, "guess").has_retry_after_sec());
+        // During the pause: the same reply, and it neither adds nor clears
+        QCOMPARE(withoutToken(), refusalOfMissingToken());
+        QCOMPARE(logInWith(service, a, "s3cret").retry_after_sec(), 1u);
+        testNow = 1000;
+        QCOMPARE(logInWith(service, a, "s3cret").result(),
+                 OstProto::VersionCompatibility::kCompatible);
+    }
+
+    // Each connection has its thread: only one guess is looked at per pause
+    void parallelGuessesCountOne()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setRpcTokens({"s3cret"});
+        std::atomic<int> looked{0}, paused{0};
+        QSemaphore go;
+        QList<QThread*> threads;
+        for (int i = 0; i < 32; i++)
+            threads.append(QThread::create([&, i]() {
+                Caller caller(i + 1);
+                go.acquire();
+                const auto reply = logInWith(service, caller,
+                    "guess-" + QByteArray::number(i));
+                if (reply.has_retry_after_sec())
+                    paused++;
+                else if (reply.auth_failed())
+                    looked++;
+            }));
+        for (QThread *thread : std::as_const(threads))
+            thread->start();
+        go.release(int(threads.size()));
+        for (QThread *thread : std::as_const(threads))
+            thread->wait();
+        qDeleteAll(threads);
+
+        QCOMPARE(looked.load(), 1);
+        QCOMPARE(paused.load(), 31);
+    }
+
+    void noTokenNoPause()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        Caller a(1);
+        for (const QByteArray &token : {QByteArray("guess"),
+                 QByteArray("another guess"), QByteArray()}) {
+            const auto reply = logInWith(service, a, token);
+            QCOMPARE(reply.result(),
+                     OstProto::VersionCompatibility::kCompatible);
+            QVERIFY(!reply.has_retry_after_sec());
+        }
+    }
+
     // Any client may download what another one captured
     void capturesAreLogged()
     {
@@ -3357,6 +3486,8 @@ private slots:
         addStream(service, 0);
 
         logInWith(service, b, guess);
+        logInWith(service, a, token);   // refused: the pause
+        testNow = 1000;
         logInWith(service, a, token);
         const std::string id = acquire(service, a, {0}).lease_id();
         QVERIFY(!id.empty());
@@ -3368,8 +3499,9 @@ private slots:
         release(service, a, id);
         release(service, a, id);    // no such lease by now
 
-        QCOMPARE(events(dir), (QStringList{"auth_failed", "lease", "start",
-            "refused", "capture_start", "capture_read", "lease_released"}));
+        QCOMPARE(events(dir), (QStringList{"auth_failed", "auth_failed",
+            "lease", "start", "refused", "capture_start", "capture_read",
+            "lease_released"}));
         const QByteArray bytes = logBytes(dir);
         for (const QByteArray &secret :
                  {token, guess, QByteArray::fromStdString(id)}) {

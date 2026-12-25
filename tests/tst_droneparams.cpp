@@ -3,6 +3,7 @@
 #include "auditlog.h"
 #include "params.h"
 #include "rpclisten.h"
+#include "rpctoken.h"
 #include "safetypolicy.h"
 
 #include <QHostAddress>
@@ -48,6 +49,8 @@ private slots:
     void badAuditFolderStopsTheStart_data();
     void badAuditFolderStopsTheStart();
     void relativeFolderIsNextToTheIni();
+    void previousToken_data();
+    void previousToken();
 };
 
 void TestDroneParams::defaults()
@@ -297,6 +300,68 @@ void TestDroneParams::relativeFolderIsNextToTheIni()
              std::optional<QString>(absolute));
     QCOMPARE(folderOf("[Safety]\nMaxRate=100\n"),
              std::optional<QString>(QString()));
+}
+
+void TestDroneParams::previousToken_data()
+{
+    QTest::addColumn<QByteArray>("ini");
+    // The whole line on stderr that stops the start; empty: drone starts
+    QTest::addColumn<QString>("error");
+
+    const QByteArray now = "new-token-of-this-test";
+    const QByteArray old = "old-token-of-this-test";
+    const auto ini = [](const QByteArray &token, const QByteArray &previous) {
+        return "[RpcServer]\nToken=" + token + "\nPreviousToken=" + previous
+            + "\n";
+    };
+    const QString needsToken("RpcServer/PreviousToken needs RpcServer/Token: "
+        "it is the token that clients may still use after a change");
+
+    QTest::newRow("both") << ini(now, old) << QString();
+    QTest::newRow("only the token")
+        << "[RpcServer]\nToken=" + now + "\n" << QString();
+    QTest::newRow("empty previous one") << ini(now, "") << QString();
+    QTest::newRow("no token")
+        << "[RpcServer]\nPreviousToken=" + old + "\n" << needsToken;
+    QTest::newRow("empty token") << ini("", old) << needsToken;
+    QTest::newRow("the same") << ini(now, now)
+        << QString("RpcServer/PreviousToken is the same as RpcServer/Token");
+    QTest::newRow("short") << ini(now, "short-token")
+        << QString("RpcServer/PreviousToken is too short: "
+                   "use at least 16 characters");
+    QTest::newRow("comma") << ini(now, "old-token-of,this-test")
+        << QString("RpcServer/PreviousToken contains a comma: "
+                   "put the whole value in double quotes");
+    QTest::newRow("short token") << ini("short-token", old)
+        << QString("RpcServer/Token is too short: use at least 16 characters");
+}
+
+void TestDroneParams::previousToken()
+{
+    QFETCH(QByteArray, ini);
+    QFETCH(QString, error);
+
+    QTemporaryDir dir;
+    QFile file(dir.filePath("drone.ini"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(ini);
+    file.close();
+
+    // What Drone::init() does; 'problem' is what it writes on stderr
+    const QSettings settings(file.fileName(), QSettings::IniFormat);
+    QByteArray token, previous;
+    QString problem;
+    QCOMPARE(rpcTokensFromSettings(
+                 settings.value("RpcServer/Token"),
+                 settings.value("RpcServer/PreviousToken"),
+                 &token, &previous, &problem),
+             error.isEmpty());
+    QCOMPARE(problem, error);   // a fixed text: no token in it
+    if (error.isEmpty()) {
+        QCOMPARE(token, QByteArray("new-token-of-this-test"));
+        QCOMPARE(previous, QByteArray(ini.contains("old-token")
+                                          ? "old-token-of-this-test" : ""));
+    }
 }
 
 QTEST_APPLESS_MAIN(TestDroneParams)

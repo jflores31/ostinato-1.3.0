@@ -24,16 +24,20 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "portgroup.h"
 #include "portgrouplist.h"
 #include "protocolmanager.h"
+#include "rpctokenstore.h"
 #include "settings.h"
 #include "sharedprotobufmessage.h"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QTcpServer>
 #include <QTemporaryDir>
 #include <QTextDocument>
 #include <QTextDocumentFragment>
+#include <QTimer>
 #include <QtTest>
 
 extern ProtocolManager *OstProtocolManager;
@@ -63,10 +67,21 @@ private slots:
     void leaseOwnerIsPlainText();
     void applyOnLeasedPortStaysPending_data();
     void applyOnLeasedPortStaysPending();
+    void pauseReconnectsByItself();
+    void disconnectDuringTheWaitCancelsIt();
+    void connectByHandLeavesNoSecondAttempt();
+    void pauseFromTheNetworkIsBounded_data();
+    void pauseFromTheNetworkIsBounded();
+    void refusalWithoutAPauseAsksForTheToken();
+    void incompatibleVersionIsNotRetried();
+    void pendingReconnectionIsSignalled_data();
+    void pendingReconnectionIsSignalled();
+    void tlsRefusalLeavesNothingPending();
 
 private:
     static int unknownPortWarnings();
     static int logged(const QString &text);
+    static bool waitingForThePause(const PortGroup &group);
 
     QTemporaryDir dir_;
 };
@@ -451,6 +466,214 @@ void TestPortGroup::applyOnLeasedPortStaysPending()
     QTRY_COMPARE(finished.count(), 2);
     QVERIFY(!port->isDirty());
     QCOMPARE(drone.addedIds.size(), refused.isEmpty() ? 0 : 1);
+}
+
+// Drone refuses for the pause after wrong tokens: the port group waits and
+// comes back with the same token, without asking for another
+void TestPortGroup::pauseReconnectsByItself()
+{
+    FakeDrone drone;
+    drone.token = "0123456789abcdef";
+    drone.pauses = {1};
+    QVERIFY(drone.start());
+    storeRpcToken(*appSettings, "127.0.0.1", tcpPort(drone), drone.token);
+    PortGroup group("127.0.0.1", tcpPort(drone));
+    QSignalSpy asked(&group, &PortGroup::authenticationRequired);
+    group.connectToHost();
+    QTRY_VERIFY_WITH_TIMEOUT(configured(group), 10000);
+
+    QCOMPARE(asked.count(), 0);
+    QCOMPARE(drone.tokensSent(),
+             (QList<QByteArray>{drone.token, drone.token}));
+    QCOMPARE(logged("Too many wrong tokens"), 1);
+    QCOMPARE(storedRpcToken(*appSettings, "127.0.0.1", tcpPort(drone)),
+             drone.token);
+}
+
+// The reply of checkVersion and the disconnection come in either order: true
+// once both have been handled
+bool TestPortGroup::waitingForThePause(const PortGroup &group)
+{
+    return QTest::qWaitFor([&group]() {
+        return logged("Too many wrong tokens") == 1
+               && logged("PortGroup disconnected") == 1
+               && group.findChild<QTimer *>()->isActive();
+    }, 5000);
+}
+
+void TestPortGroup::disconnectDuringTheWaitCancelsIt()
+{
+    FakeDrone drone;
+    drone.pauses = {2};
+    QVERIFY(drone.start());
+    PortGroup group("127.0.0.1", tcpPort(drone));
+    group.connectToHost();
+    QVERIFY(waitingForThePause(group));
+
+    group.disconnectFromHost();
+    QTest::qWait(3500);
+
+    QCOMPARE(drone.tokensSent().size(), 1);
+    QCOMPARE(group.numPorts(), 0);
+}
+
+// The user connects during the wait: the attempt that was pending goes
+void TestPortGroup::connectByHandLeavesNoSecondAttempt()
+{
+    FakeDrone drone;
+    drone.pauses = {60};
+    QVERIFY(drone.start());
+    PortGroup group("127.0.0.1", tcpPort(drone));
+    group.connectToHost();
+    QVERIFY(waitingForThePause(group));
+
+    group.connectToHost();
+    QVERIFY(!group.findChild<QTimer *>()->isActive());
+    QTRY_VERIFY(configured(group));
+}
+
+void TestPortGroup::pauseFromTheNetworkIsBounded_data()
+{
+    QTest::addColumn<quint32>("seconds");
+    QTest::addColumn<int>("waitMs");
+
+    QTest::newRow("zero") << 0u << 1000;
+    QTest::newRow("eight") << 8u << 8000;
+    QTest::newRow("years") << 4000000000u << 60000;
+}
+
+void TestPortGroup::pauseFromTheNetworkIsBounded()
+{
+    QFETCH(quint32, seconds);
+    QFETCH(int, waitMs);
+
+    FakeDrone drone;
+    drone.pauses = {seconds};
+    QVERIFY(drone.start());
+    PortGroup group("127.0.0.1", tcpPort(drone));
+    group.connectToHost();
+    QVERIFY(waitingForThePause(group));
+
+    QCOMPARE(group.findChild<QTimer *>()->interval(), waitMs);
+}
+
+// Without retry_after_sec: the token is asked for, as before
+void TestPortGroup::refusalWithoutAPauseAsksForTheToken()
+{
+    FakeDrone drone;
+    drone.token = "0123456789abcdef";
+    QVERIFY(drone.start());
+    PortGroup group("127.0.0.1", tcpPort(drone));
+    QSignalSpy asked(&group, &PortGroup::authenticationRequired);
+    group.connectToHost();
+
+    QTRY_COMPARE(asked.count(), 1);
+    QCOMPARE(logged("Drone needs a token"), 1);
+
+    // Not again by itself: the same token would only lengthen the pause
+    QVERIFY(!group.findChild<QTimer *>()->isActive());
+    QTest::qWait(3000);
+    QCOMPARE(drone.tokensSent().size(), 1);
+    QCOMPARE(asked.count(), 1);
+}
+
+void TestPortGroup::incompatibleVersionIsNotRetried()
+{
+    FakeDrone drone;
+    drone.otherVersion = true;
+    QVERIFY(drone.start());
+    PortGroup group("127.0.0.1", tcpPort(drone));
+
+    // The warning runs its own event loop: it is closed from there, only after
+    // the 2 s in which a reconnection would have come
+    QElapsedTimer sinceFirst;
+    int closed = 0;
+    QTimer closer;
+    connect(&closer, &QTimer::timeout, this, [&sinceFirst, &closed]() {
+        QWidget *box = QApplication::activeModalWidget();
+        if (!box)
+            return;
+        if (!sinceFirst.isValid()) {
+            sinceFirst.start();
+        } else if (sinceFirst.hasExpired(2500)) {
+            closed++;
+            box->close();
+        }
+    });
+    closer.start(100);
+    group.connectToHost();
+
+    QTRY_VERIFY_WITH_TIMEOUT(closed > 0, 10000);
+    QTest::qWait(3000);
+    QCOMPARE(drone.tokensSent().size(), 1);
+    QCOMPARE(closed, 1);
+    QCOMPARE(logged("checkVersion failed"), 1);
+    QVERIFY(!group.findChild<QTimer *>()->isActive());
+}
+
+void TestPortGroup::pendingReconnectionIsSignalled_data()
+{
+    QTest::addColumn<bool>("listening");
+
+    QTest::newRow("refused by the pause") << true;
+    QTest::newRow("nobody listening") << false;
+}
+
+// The port list's menu is updated by portGroupDataChanged: it has to come when
+// a wait starts, and when it is cancelled
+void TestPortGroup::pendingReconnectionIsSignalled()
+{
+    QFETCH(bool, listening);
+
+    FakeDrone drone;
+    drone.pauses = {60};
+    quint16 port = 0;
+    if (listening) {
+        QVERIFY(drone.start());
+        port = tcpPort(drone);
+    } else {
+        QTcpServer unused; // a port that was free a moment ago
+        QVERIFY(unused.listen(QHostAddress::LocalHost, 0));
+        port = unused.serverPort();
+    }
+
+    QList<bool> pending; // isReconnectPending() at each signal
+    PortGroup group("127.0.0.1", port);
+    connect(&group, &PortGroup::portGroupDataChanged, this,
+            [&pending, &group]() { pending << group.isReconnectPending(); });
+    group.connectToHost();
+
+    if (listening)
+        QVERIFY(waitingForThePause(group));
+    else
+        QTRY_VERIFY_WITH_TIMEOUT(group.isReconnectPending(), 10000);
+    QVERIFY(!pending.isEmpty());
+    QVERIFY(pending.last());
+
+    const int before = pending.size();
+    group.disconnectFromHost();
+    QVERIFY(!group.isReconnectPending());
+    QVERIFY(pending.size() > before);
+    QVERIFY(!pending.last());
+}
+
+// The other refusal that stops a wait already started
+void TestPortGroup::tlsRefusalLeavesNothingPending()
+{
+    FakeDrone drone;
+    QVERIFY(drone.start(RpcTlsMode::Required));
+
+    QList<bool> pending;
+    PortGroup group("127.0.0.1", tcpPort(drone)); // without Use TLS
+    connect(&group, &PortGroup::portGroupDataChanged, this,
+            [&pending, &group]() { pending << group.isReconnectPending(); });
+    group.connectToHost();
+
+    QTRY_VERIFY(logged("Drone requires TLS") == 1
+                && logged("PortGroup disconnected") == 1);
+    QVERIFY(!group.isReconnectPending());
+    QVERIFY(!pending.isEmpty());
+    QVERIFY(!pending.last());
 }
 
 int main(int argc, char *argv[])

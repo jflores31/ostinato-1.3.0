@@ -22,12 +22,14 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "../common/auditlog.h"
 #include "../common/protocol.pb.h"
+#include "../rpc/authpause.h"
 #include "../rpc/sharedprotobufmessage.h"
 #include "leasetable.h"
 #include "safetypolicy.h"
 
 #include <QByteArray>
 #include <QList>
+#include <QMutex>
 #include <QObject>
 #include <QReadWriteLock>
 
@@ -336,6 +338,11 @@ private:
     static constexpr int kPortWaitMs = 20;
 
     QList<QByteArray> rpcTokens_;
+    // The pause after a wrong token. checkVersion() runs in the connection
+    // threads: authLock_ makes looking at the pause, comparing and counting one
+    // step. Never held with the lock of a port
+    QMutex authLock_;
+    AuthPause authPause_;
     SafetyPolicy safety_;
     std::unique_ptr<AuditLog> audit_;   // null: no log
     // The `start` in the log with no `stop` yet, under the write lock of the

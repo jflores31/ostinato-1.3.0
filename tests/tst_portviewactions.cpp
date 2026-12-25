@@ -38,35 +38,47 @@ private slots:
 void TestPortViewActions::connectActions_data()
 {
     QTest::addColumn<int>("socketState");
+    QTest::addColumn<bool>("reconnecting");
     QTest::addColumn<bool>("connect");
     QTest::addColumn<bool>("disconnect");
 
     QTest::newRow("unconnected")
-        << int(QAbstractSocket::UnconnectedState) << true << false;
+        << int(QAbstractSocket::UnconnectedState) << false << true << false;
     QTest::newRow("closing")
-        << int(QAbstractSocket::ClosingState) << true << false;
+        << int(QAbstractSocket::ClosingState) << false << true << false;
     QTest::newRow("host lookup")
-        << int(QAbstractSocket::HostLookupState) << false << true;
+        << int(QAbstractSocket::HostLookupState) << false << false << true;
     QTest::newRow("connecting")
-        << int(QAbstractSocket::ConnectingState) << false << true;
+        << int(QAbstractSocket::ConnectingState) << false << false << true;
     QTest::newRow("connected")
-        << int(QAbstractSocket::ConnectedState) << false << true;
+        << int(QAbstractSocket::ConnectedState) << false << false << true;
     QTest::newRow("bound")
-        << int(QAbstractSocket::BoundState) << false << false;
+        << int(QAbstractSocket::BoundState) << false << false << false;
     QTest::newRow("listening")
-        << int(QAbstractSocket::ListeningState) << false << false;
+        << int(QAbstractSocket::ListeningState) << false << false << false;
     QTest::newRow("outside the enum")
-        << -1 << false << false;
+        << -1 << false << false << false;
+
+    // Waiting to reconnect: connect now, or cancel the wait
+    QTest::newRow("unconnected, reconnection pending")
+        << int(QAbstractSocket::UnconnectedState) << true << true << true;
+    QTest::newRow("closing, reconnection pending")
+        << int(QAbstractSocket::ClosingState) << true << true << true;
+    QTest::newRow("connecting, reconnection pending")
+        << int(QAbstractSocket::ConnectingState) << true << false << true;
+    QTest::newRow("connected, reconnection pending")
+        << int(QAbstractSocket::ConnectedState) << true << false << true;
 }
 
 void TestPortViewActions::connectActions()
 {
     QFETCH(int, socketState);
+    QFETCH(bool, reconnecting);
     QFETCH(bool, connect);
     QFETCH(bool, disconnect);
 
     const PortGroupConnectActions actions = portGroupConnectActions(
-        QAbstractSocket::SocketState(socketState));
+        QAbstractSocket::SocketState(socketState), reconnecting);
 
     QCOMPARE(actions.connect, connect);
     QCOMPARE(actions.disconnect, disconnect);

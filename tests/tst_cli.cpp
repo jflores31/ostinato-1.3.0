@@ -85,6 +85,26 @@ struct Run
     }
 };
 
+// A drone that pauses after a wrong token, as MyService does; its clock does
+// not move, and the CLI runs come one after another
+class PausingDrone : public FakeDrone
+{
+public:
+    void checkVersion(::google::protobuf::RpcController *controller,
+                      const ::OstProto::VersionInfo *request,
+                      ::OstProto::VersionCompatibility *response,
+                      ::google::protobuf::Closure *done) override
+    {
+        applyVersionCheck(checkClientVersion({token}, "1.3.0", *request,
+                              response, pause_, QHostAddress::LocalHost, 0),
+                          *request, static_cast<PbRpcController*>(controller));
+        done->Run();
+    }
+
+private:
+    AuthPause pause_;
+};
+
 // 'run' is evaluated once: it may be a call to runCli()
 #define CLI_COMPARE(run, expected) \
     do { \
@@ -971,6 +991,22 @@ private slots:
             CLI_COMPARE(run, "0 ok");
             QVERIFY(!(run.out + run.err).contains(kToken));
         }
+    }
+
+    // With the text of drone, which says how long to wait
+    void wrongTokenPauseSaysHowLong()
+    {
+        PausingDrone drone;
+        drone.token = kToken;
+        QVERIFY(drone.start());
+        const QStringList args{"ports", "--drone", drone.address()};
+
+        CLI_COMPARE(runCli(args, kWrongToken), "3 auth_failed");
+        const Run run = runCli(args, kToken);
+        CLI_COMPARE(run, "3 auth_failed");
+        QCOMPARE(run.doc.value("error").toObject().value("message").toString(),
+            QString("Too many wrong tokens from this address: wait 1 s"));
+        QVERIFY(!(run.out + run.err).contains(kToken));
     }
 
     void tlsConnects()

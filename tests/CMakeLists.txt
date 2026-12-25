@@ -136,6 +136,7 @@ ost_add_test(tst_droneparams
         ${PROJECT_SOURCE_DIR}/server/turbo.cpp
         ${PROJECT_SOURCE_DIR}/server/safetypolicy.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/server ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_SOURCE_DIR}/rpc
     LIBS ostproto ostversion ostpcap Qt6::Core Qt6::Network)
 target_compile_definitions(tst_droneparams PRIVATE WIN32_LEAN_AND_MEAN)
 

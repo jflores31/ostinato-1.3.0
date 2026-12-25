@@ -61,13 +61,15 @@ static quint32 rpcFeaturesOf(const google::protobuf::Message &m)
     return r->HasField(m, f) ? r->GetUInt32(m, f) : 0;
 }
 
-RpcConnection::RpcConnection(qintptr socketDescriptor, 
+RpcConnection::RpcConnection(qintptr socketDescriptor,
                              ::google::protobuf::Service *service,
+                             int versionCheckMs,
                              RpcTlsMode tlsMode,
                              const QSslConfiguration &tlsConfig,
                              int tlsHandshakeMs,
                              quint64 connectionId)
     : socketDescriptor(socketDescriptor),
+      versionCheckMs_(versionCheckMs),
       tlsMode_(tlsMode),
       tlsConfig_(tlsConfig),
       tlsHandshakeMs_(tlsHandshakeMs),
@@ -121,9 +123,27 @@ void RpcConnection::start()
     peer_.address = clientSock->peerAddress().toString();
     peer_.port = clientSock->peerPort();
 
-    qDebug("accepting new connection from %s: %d", 
+    qDebug("accepting new connection from %s: %d",
             qPrintable(clientSock->peerAddress().toString()),
             clientSock->peerPort());
+
+    // A connection whose network went away while idle must not keep its place
+    // until drone restarts: the system finds out (hours, by default)
+    clientSock->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
+
+    // Until it passes checkVersion a connection only holds a place: it has a
+    // fixed time, with or without a token or TLS, that bytes do not renew
+    QTimer::singleShot(versionCheckMs_, this, [this]() {
+        if (isCompatCheckDone)
+            return;
+        fprintf(stderr, "Client %s:%d did not pass the version check in %d ms: "
+                "closing the connection\n",
+                qPrintable(clientSock->peerAddress().toString()),
+                clientSock->peerPort(), versionCheckMs_);
+        fflush(stderr);
+        dropConnection();
+    });
+
     // A client that sends requests and does not take the replies must not make
     // us read them all: what does not fit stays in the kernel, and TCP slows
     // the client down (serveRequests() adds the same for the replies)
