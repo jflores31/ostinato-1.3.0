@@ -35,7 +35,8 @@ namespace {
 
 constexpr qint64 kMaxLine = 64 * 1024;  // without its '\n'
 constexpr int kMaxText = 300;           // characters of each text
-constexpr int kPerMinute = 60;          // of each event of appendLimited()
+constexpr int kPerMinute = 60;          // of each count of appendLimited()
+constexpr int kClientsPerEvent = 32;    // counts with a 'from'
 constexpr int kBusyMs = 300;
 
 QString fileName(quint32 number)
@@ -251,14 +252,27 @@ bool AuditLog::append(const QString &event, const QJsonObject &fields,
     return write(event, fields, event == "start", error);
 }
 
-void AuditLog::appendLimited(const QString &event, const QJsonObject &fields)
+void AuditLog::appendLimited(const QString &event, const QJsonObject &fields,
+                             const QString &from)
 {
     const QMutexLocker locker(&mutex_);
     const qint64 now = nowMs_();
-    Window &window = windows_[event];
-    if (window.count && now - window.start >= 60000
-            && tellSkipped(event, window))
-        window.count = 0;
+    endWindows(now);
+
+    const WindowKey shared(event, QString(), -1);
+    WindowKey key = shared;
+    if (!from.isEmpty()) {
+        key = {event, from, fields.contains("owner")
+                                ? fields.value("port").toInt(-1) : -1};
+        if (!windows_.contains(key)
+                && std::count_if(windows_.keyBegin(), windows_.keyEnd(),
+                    [&event](const WindowKey &other) {
+                        return std::get<0>(other) == event
+                            && !std::get<1>(other).isEmpty();
+                    }) >= kClientsPerEvent)
+            key = shared;
+    }
+    Window &window = windows_[key];
     if (!window.count)
         window.start = now;
     if (window.count >= kPerMinute) {
@@ -272,19 +286,34 @@ void AuditLog::appendLimited(const QString &event, const QJsonObject &fields)
 void AuditLog::everySecond()
 {
     const QMutexLocker locker(&mutex_);
-    const qint64 now = nowMs_();
-    for (auto it = windows_.begin(); it != windows_.end(); ++it)
-        if (it->skipped && now - it->start >= 60000
-                && tellSkipped(it.key(), it.value()))
-            it->count = 0;
+    endWindows(nowMs_());
+}
+
+// Each count whose minute is over is told and goes. If one cannot be written
+// the rest waits: a full disk is not tried once for each
+void AuditLog::endWindows(qint64 now)
+{
+    for (auto it = windows_.begin(); it != windows_.end(); ) {
+        if (now - it->start < 60000)
+            ++it;
+        else if (tellSkipped(it.key(), it.value()))
+            it = windows_.erase(it);
+        else
+            return;
+    }
 }
 
 // false: the count of what was left out could not be written, and is kept
-bool AuditLog::tellSkipped(const QString &event, Window &window)
+bool AuditLog::tellSkipped(const WindowKey &key, Window &window)
 {
+    if (!window.skipped)
+        return true;
+    const auto &[event, from, leasedPort] = key;
+    QJsonObject fields{{"skipped", window.skipped}};
+    if (!from.isEmpty())
+        fields.insert("client", from);
     const qint64 lost = lost_;
-    if (window.skipped
-            && !write(event, {{"skipped", window.skipped}}, true, nullptr)) {
+    if (!write(event, fields, true, nullptr)) {
         lost_ = lost;       // it is tried again, not lost
         return false;
     }

@@ -594,6 +594,136 @@ private slots:
         QVERIFY(AuditLog::verify(dir.path()).ok);
     }
 
+    void oneClientDoesNotSpendTheLimitOfAnother()
+    {
+        QTemporaryDir dir;
+        AuditLog log(kNoRotation, 0, [] { return qint64(1000); });
+        QString error;
+        QVERIFY(log.open(dir.path(), &error));
+
+        for (int i = 0; i < 70; i++)
+            log.appendLimited("refused", {{"client", "a"}}, "a");
+        log.appendLimited("refused", {{"client", "b"}}, "b");
+
+        QCOMPARE(lines(logFile(dir.path())).size(), 61);
+        QCOMPARE(entry(logFile(dir.path()), 60).value("client").toString(),
+                 "b");
+    }
+
+    void ownReadsDoNotHideTheReadOfALeasedPort()
+    {
+        QTemporaryDir dir;
+        AuditLog log(kNoRotation, 0, [] { return qint64(1000); });
+        QString error;
+        QVERIFY(log.open(dir.path(), &error));
+
+        for (int i = 0; i < 70; i++)
+            log.appendLimited("capture_read", {{"port", 0}}, "a");
+        log.appendLimited("capture_read", {{"port", 1}, {"owner", "ana"}}, "a");
+
+        QCOMPARE(lines(logFile(dir.path())).size(), 61);
+        QCOMPARE(entry(logFile(dir.path()), 60).value("owner").toString(),
+                 "ana");
+
+        // Nor do those of a port that the same client leased with another
+        // connection, under any name
+        for (int i = 0; i < 70; i++)
+            log.appendLimited("capture_read", {{"port", 2}, {"owner", "ana"}},
+                              "a");
+        log.appendLimited("capture_read", {{"port", 3}, {"owner", "ana"}}, "a");
+        QCOMPARE(lines(logFile(dir.path())).size(), 122);
+        QCOMPARE(entry(logFile(dir.path()), 121).value("port").toInt(), 3);
+    }
+
+    // 32 counts of addresses and one for the rest, of each event
+    void manyAddressesStayUnderTheTotal()
+    {
+        QTemporaryDir dir;
+        qint64 now = 1000;
+        AuditLog log(kNoRotation, 0, [&now] { return now; });
+        QString error;
+        QVERIFY(log.open(dir.path(), &error));
+
+        for (int address = 0; address < 100; address++)
+            for (int i = 0; i < 70; i++)
+                log.appendLimited("refused", {},
+                                  QStringLiteral("a%1").arg(address));
+        QCOMPARE(AuditLog::verify(dir.path()).entries, 33 * 60);
+
+        now += 60000;
+        log.everySecond();
+        qint64 skipped = 0;
+        const QByteArrayList all = lines(logFile(dir.path()));
+        for (qsizetype i = 33 * 60; i < all.size(); i++)
+            skipped += entry(logFile(dir.path()), int(i))
+                           .value("skipped").toInteger();
+        QCOMPARE(all.size(), 33 * 60 + 33);
+        QCOMPARE(skipped, 100 * 70 - 33 * 60);
+
+        // The counts that are over leave room: a new address has its own
+        for (int i = 0; i < 61; i++)
+            log.appendLimited("refused", {}, "new");
+        now += 60000;
+        log.everySecond();
+        QCOMPARE(entry(logFile(dir.path()), 33 * 60 + 33 + 60)
+                     .value("client").toString(), "new");
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void skippedSaysWho()
+    {
+        QTemporaryDir dir;
+        qint64 now = 1000;
+        AuditLog log(kNoRotation, 0, [&now] { return now; });
+        QString error;
+        QVERIFY(log.open(dir.path(), &error));
+        for (int i = 0; i < 61; i++) {
+            log.appendLimited("refused", {}, "a");
+            log.appendLimited("refused", {});
+        }
+        now += 60000;
+        log.everySecond();
+
+        QCOMPARE(lines(logFile(dir.path())).size(), 122);
+        // the shared count goes first: its address is empty
+        const QJsonObject shared = entry(logFile(dir.path()), 120);
+        QCOMPARE(shared.value("skipped"), QJsonValue(1));
+        QVERIFY(!shared.contains("client"));
+        const QJsonObject own = entry(logFile(dir.path()), 121);
+        QCOMPARE(own.value("skipped"), QJsonValue(1));
+        QCOMPARE(own.value("client").toString(), "a");
+    }
+
+    void untoldSkippedIsKept()
+    {
+        QTemporaryDir dir;
+        qint64 now = 1000;
+        AuditLog log(kNoRotation, 0, [&now] { return now; });
+        QString error;
+        QVERIFY(log.open(dir.path(), &error));
+        for (int i = 0; i < 61; i++)
+            log.appendLimited("refused", {}, "a");
+        for (int i = 0; i < 61; i++)
+            log.appendLimited("refused", {}, "b");
+
+        const QByteArray saved = readFile(logFile(dir.path()));
+        QVERIFY(QFile::remove(logFile(dir.path())));
+        now += 60000;
+        log.everySecond();
+        log.appendLimited("refused", {}, "a");     // one more left out
+        QVERIFY(writeFile(logFile(dir.path()), saved));
+        log.everySecond();
+
+        QCOMPARE(lines(logFile(dir.path())).size(), 122);
+        const QJsonObject a = entry(logFile(dir.path()), 120);
+        QCOMPARE(a.value("client").toString(), "a");
+        QCOMPARE(a.value("skipped"), QJsonValue(2));
+        QVERIFY(!a.contains("lost"));
+        const QJsonObject b = entry(logFile(dir.path()), 121);
+        QCOMPARE(b.value("client").toString(), "b");
+        QCOMPARE(b.value("skipped"), QJsonValue(1));
+    }
+
     void secondDroneIsRefused()
     {
         QTemporaryDir dir;

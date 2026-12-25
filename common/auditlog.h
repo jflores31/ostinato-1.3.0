@@ -27,6 +27,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <functional>
 #include <memory>
+#include <tuple>
 
 // A log of one JSON object per line in audit-000001.jsonl, audit-000002.jsonl
 // ... of a folder. Each line has its number (seq) and the SHA-256 of the line
@@ -44,7 +45,11 @@ public:
     bool append(const QString &event, const QJsonObject &fields,
                 QString *error = nullptr);
     // For what a client can repeat without sending: 60 a minute of each event
-    void appendLimited(const QString &event, const QJsonObject &fields);
+    // for each 'from' (the client's address, only a text here), with a count
+    // apart for each "port" of an entry with an "owner"; one count more for no
+    // 'from' and for what does not fit
+    void appendLimited(const QString &event, const QJsonObject &fields,
+                       const QString &from = {});
     void everySecond();     // writes how many were left out
 
     struct Check
@@ -70,11 +75,14 @@ private:
         int count = 0;
         qint64 skipped = 0;
     };
+    // event, 'from', and the port if its entries have an "owner" (or -1)
+    using WindowKey = std::tuple<QString, QString, int>;
 
     bool write(const QString &event, const QJsonObject &fields,
                bool needsSpace, QString *error);
     QString writeLine(const QByteArray &line, QString *detail);
-    bool tellSkipped(const QString &event, Window &window);
+    void endWindows(qint64 now);
+    bool tellSkipped(const WindowKey &key, Window &window);
     QString path(quint32 number) const;
 
     const qint64 maxFileSize_;
@@ -93,7 +101,7 @@ private:
     bool torn_ = false;     // part of a line could not be removed
     bool failing_ = false;
     bool lowSpace_ = false;
-    QMap<QString, Window> windows_;     // by event
+    QMap<WindowKey, Window> windows_;
 };
 
 #endif

@@ -151,3 +151,24 @@ Todo se lee antes de `done->Run()`, que borra el controller.
 - Revisión de Opus: aprobada
 - Aprobación del usuario: «Apruebo el plan», 2026-12-24 (riesgo alto; incluye que drone no envíe si no puede escribir el registro)
 - Añadido después, por la revisión de la sesión principal: `unreadable`, los 500 MB libres, el reintento, el motivo sin rutas y qué eventos se limitan. Las capturas, aprobadas por el usuario: «Sí, apúntalas», 2026-12-24
+
+## Corrección: qué cliente gasta el límite, y quién paró un puerto
+
+La pidió la revisión automática de seguridad del commit `e655713` (2026-12-24). La sesión principal revisó después el commit y añadió el tope total y el mapa acotado. Comprobado leyendo el código, sin reproducir. Gravedad baja: hace falta un cliente que drone acepte.
+
+1. **Real: un cliente puede esconder lo suyo tras el límite de 60 por minuto.** `appendLimited()` cuenta por evento, no por cliente (`common/auditlog.cpp`). Quien descarga 60 veces su propia captura hace que la descarga siguiente, la de un puerto ajeno, salga solo como un número en `skipped`, sin decir de quién ni de qué puerto. También gasta el límite de los demás.
+   - La cuenta pasa a ser por evento, dirección del cliente (sin el puerto, con `peerKey()`: si no, un /64 de IPv6 da direcciones sin fin) y si el puerto era de la reserva de otro (`owner` en una captura).
+   - `skipped` lleva la dirección en `client`.
+   - 32 cuentas por evento como mucho; lo que no cabe comparte una más. Ese es también el tope total: 33 × 60 = 1980 líneas por minuto de cada evento, vengan de donde vengan. Una cuenta cuyo minuto pasó, y con lo suyo ya dicho en `skipped`, deja su sitio.
+   - `auth_failed` se queda como está, una sola cuenta: lo puede provocar quien no tiene el token, y con muchas direcciones llenaría el disco.
+2. **Real, pero solo el motivo: un `stop` puede salir como `completed` cuando lo paró un cliente.** `stopTransmit()` y `stopAll()` piden la parada en una vuelta y la completan en otra, y sueltan el puerto entre las dos. Si el envío acaba solo y otro cliente arranca uno nuevo en ese hueco, la segunda vuelta para el nuevo sin apuntar quién. Se arregla repitiendo `logStopCause()` antes de `stop()` en la segunda vuelta: si ya hay motivo, no lo cambia.
+3. **No es real: que ese hueco pierda un `stop`.** Ningún motor dice `Stopping` fuera de su propio `stop()`: mientras se para, `state()` sigue en `Running` y `startTransmit()` lo deja como está, o en `Preparing` y `prepare()` lo rechaza. `logStop()` cierra todos los demás estados antes de cada arranque.
+
+**Cómo:**
+- `appendLimited(event, fields, from = {})`: `from` es la dirección ya reducida; `AuditLog` no la interpreta ni depende de `rpc/`. La cuenta es evento + `from` + el puerto, si `fields` lleva `owner`: con un sí o no, un cliente podía reservar un puerto con otra conexión suya y gastar con él la cuenta de los ajenos (lo vio el implementer). Sin `from`, la cuenta compartida del evento, que es también adonde va lo que no cabe; su `skipped` no lleva `client`.
+- Una sola vuelta, la misma en `everySecond()` y al empezar `appendLimited()`: cada cuenta cuyo minuto pasó dice lo suyo en `skipped` y se borra. Si un `skipped` no se puede escribir, la vuelta acaba ahí y esa cuenta se queda: no se intenta escribir 33 veces en un disco lleno.
+- `logEvent()` saca `from` del texto del cliente (`1.2.3.4:50001`, `[::1]:50001`) con `peerKey()`. `auth_failed` pone su `client` a mano y no lo pasa: así cae en la compartida.
+
+**Tests, en rojo antes:** `oneClientDoesNotSpendTheLimitOfAnother`, `ownReadsDoNotHideTheReadOfALeasedPort`, `newPortIsNotANewClient` (una dirección con un puerto distinto en cada conexión no pasa de 60), `manyAddressesStayUnderTheTotal`, `failedLoginsShareOneCount` (muchas direcciones, 60 en total) y `skippedSaysWho` (`tst_auditlog`), `stopOfANewTransmitSaysWho` (`tst_myservice`).
+
+**Alcance:** `common/auditlog.{h,cpp}`, `server/myservice.cpp`, sus dos tests, y `docs/next/SAFETY.md` (Opus). Commit aparte, después de OST-507c, que trae `peerKey()`.

@@ -103,6 +103,16 @@ QString clientOf(::google::protobuf::RpcController *controller)
         .arg(peer.address, QString::number(peer.port));
 }
 
+// Who a clientOf() is for the limit of the audit log: its address without the
+// port, an IPv6 one as its /64; empty if it cannot be understood
+QString addressOf(const QString &client)
+{
+    QString address = client.left(client.lastIndexOf(':'));
+    if (address.startsWith('['))
+        address = address.mid(1).chopped(1);
+    return peerKey(QHostAddress(address)).toString();
+}
+
 // A refusal of leaseRefusal() without its "Port N: " and its line feed; an
 // owner in it may hold ": " too
 QString reasonOf(const QString &note)
@@ -281,7 +291,7 @@ void MyService::logEvent(const char *event, QJsonObject fields,
         fields.insert("client", client);
     if (!owner.isEmpty())
         fields.insert("owner", owner);
-    audit_->appendLimited(event, fields);
+    audit_->appendLimited(event, fields, addressOf(client));
 }
 
 void MyService::logRefused(int portId,
@@ -1357,6 +1367,8 @@ void MyService::stopTransmit(::google::protobuf::RpcController* controller,
     for (int portId : std::as_const(ports))
     {
         portLock[portId]->lockForWrite();
+        // Again: stop() may end a transmit started since the loop above
+        logStopCause(portId, "stopped", clientOf(controller));
         const BackendResult result =
             PortManager::instance()->backend(portId)->stop();
         logStop(portId);
@@ -1398,6 +1410,7 @@ int MyService::stopAll(const char *cause)
     for (int i = 0; i < portInfo.size(); i++)
     {
         portLock[i]->lockForWrite();
+        logStopCause(i, cause);     // as in stopTransmit()
         const BackendResult result = PortManager::instance()->backend(i)->stop();
         logStop(i);
         portLock[i]->unlock();
@@ -1728,7 +1741,12 @@ void MyService::checkVersion(::google::protobuf::RpcController* controller,
         QJsonObject fields;
         if (response->has_retry_after_sec())
             fields.insert("wait_s", qint64(response->retry_after_sec()));
-        logEvent("auth_failed", fields, clientOf(controller));
+        // Not passed as the client: who has no token may try from any number
+        // of addresses, so they all share one count
+        const QString client = clientOf(controller);
+        if (!client.isEmpty())
+            fields.insert("client", client);
+        logEvent("auth_failed", fields, {});
     }
 
     done->Run();

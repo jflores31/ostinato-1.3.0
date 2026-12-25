@@ -93,6 +93,8 @@ std::atomic<int> stopsWhenAsked{-1};
 std::atomic<bool> engineRefusesStart{false}, engineBroke{false};
 // The engine of every port still says it is preparing after all that
 std::atomic<bool> engineStaysPreparing{false};
+// Called with the port by the stop() of its engine, before it stops
+std::function<void(int)> engineStopping;
 
 // PcapBackend, which is never "starting", as an external engine can be
 class SlowBackend : public TrafficBackend
@@ -117,7 +119,12 @@ public:
             return {false, "the engine said no", {}};
         return pcap_.start();
     }
-    BackendResult stop() override { return pcap_.stop(); }
+    BackendResult stop() override
+    {
+        if (engineStopping)
+            engineStopping(port_->id());
+        return pcap_.stop();
+    }
     BackendStats snapshot() const override { return pcap_.snapshot(); }
     JobState state() const override
     {
@@ -3221,6 +3228,109 @@ private slots:
 
         QCOMPARE(entries(dir, "refused").size(), 61);
         QCOMPARE(entries(dir, "refused").last().value("skipped").toInt(), 10);
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    // The limit is per address, not per connection (auditlog.h)
+    void newPortIsNotANewClient()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir, clockNow));
+        quint64 connection = 0;
+        const auto refuse = [&](const QString &address, int times) {
+            for (int i = 0; i < times; i++) {
+                Caller caller(++connection);
+                caller.controller.setPeer(
+                    {connection, address, quint16(50000 + connection)});
+                ackOf(service, caller, "startTransmit", ids({9}));
+            }
+        };
+
+        refuse("192.0.2.1", 70);
+        QCOMPARE(entries(dir, "refused").size(), 60);
+
+        // Two addresses of one /64, one of them with its scope
+        refuse("2001:db8::1", 40);
+        refuse("2001:db8::2%1", 40);
+        QCOMPARE(entries(dir, "refused").size(), 120);
+
+        refuse("2001:db8:0:1::1", 1);
+        QCOMPARE(entries(dir, "refused").size(), 121);
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    // Who has no token may try from any number of addresses
+    void failedLoginsShareOneCount()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir, clockNow));
+        service.setRpcTokens({"s3cret"});
+
+        for (int i = 1; i <= 70; i++) {
+            Caller caller(i);
+            caller.controller.setPeer(
+                {quint64(i), QString("192.0.2.%1").arg(i), 50000});
+            QVERIFY(logInWith(service, caller, "guess").auth_failed());
+        }
+
+        QCOMPARE(entries(dir, "auth_failed").size(), 60);
+        QCOMPARE(entries(dir, "auth_failed").first().value("client").toString(),
+                 QString("192.0.2.1:50000"));
+    }
+
+    // A stop asks all its ports first and completes them one by one
+    void stopOfANewTransmitSaysWho_data()
+    {
+        QTest::addColumn<bool>("lastClient");   // or else client A
+        QTest::newRow("client") << false;
+        QTest::newRow("last client") << true;
+    }
+
+    void stopOfANewTransmitSaysWho()
+    {
+        QFETCH(bool, lastClient);
+        QTemporaryDir dir;
+        MyService service;
+        service.setAuditLog(logIn(dir));
+        Caller a(1), b(2);
+        for (int id = 0; id < 2; id++) {
+            benchPort(id)->keepTransmitting(true);
+            addStream(service, uint(id));
+        }
+        QCOMPARE(ackOf(service, a, "startTransmit", ids({0, 1})).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        // While port 0 completes its stop, port 1 ends on its own and B
+        // starts it again
+        bool restarted = false;
+        const auto restore = qScopeGuard([]() { engineStopping = nullptr; });
+        engineStopping = [&](int portId) {
+            if (portId != 0 || restarted)
+                return;
+            restarted = true;
+            benchPort(1)->finishTransmit();
+            ackOf(service, b, "startTransmit", ids({1}));
+        };
+        if (lastClient)
+            service.stopTransmitOnAllPorts();
+        else
+            ackOf(service, a, "stopTransmit", ids({0, 1}));
+
+        QVERIFY(restarted);
+        QCOMPARE(benchPort(1)->startCalls(), 2);
+        QList<QJsonObject> stops = entries(dir, "stop");
+        stops.removeIf([](const QJsonObject &stop) {
+            return stop.value("port").toInt() != 1;
+        });
+        QCOMPARE(stops.size(), 2);
+        QCOMPARE(stops.last().value("result").toString(),
+                 QString(lastClient ? "last_client" : "stopped"));
+        QCOMPARE(stops.last().value("client").toString(),
+                 QString(lastClient ? "" : "127.0.0.1:50001"));
         QVERIFY(AuditLog::verify(dir.path()).ok);
     }
 
