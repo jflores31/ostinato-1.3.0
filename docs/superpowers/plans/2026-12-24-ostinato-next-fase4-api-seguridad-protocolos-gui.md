@@ -555,6 +555,7 @@ std::optional<ApiKey> ApiKeys::authenticate(QByteArrayView bearer) const;   // c
 - `Idempotency-Key`: la misma clave con el mismo cuerpo devuelve el mismo trabajo; con otro cuerpo, 409. `start` y `stop` se pueden repetir.
 - **Al arrancar, lo que figuraba en marcha pasa a `lost`.** Drone ya lo paró al caducar la reserva.
 - Los archivos de un trabajo están en `jobs/<uuid>/` con nombres fijos: ninguna ruta de la API llega al disco.
+- Un trabajo no se fía solo del estado del agente: `online` con el error `auth_paused` puede durar mucho si otro programa insiste con un token malo. Mira también `checked_at`, o su propia conexión.
 
 **Tests rojos:** `twoJobsSamePortSecondGets409`, `controllerDeathStopsTraffic` (se mata el proceso; `FakeDrone`, con la `LeaseTable` de verdad, para al caducar), `restartMarksRunningJobsLost`, `unsupportedFeatureIs422`, `limitsNeedAdmin`, `idempotentCreate_data`, `stopTwice`, `pathInIdIs404_data` (`..`, `%2e%2e`, NUL), `storageFullRefusesJobs`, `operatorSeesNoTokens`, `leaseSecretNeverReturned`, `otherOperatorCannotRelease`.
 

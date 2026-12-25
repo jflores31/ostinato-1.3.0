@@ -108,7 +108,8 @@ curl -H "Authorization: Bearer <key>" -d '{"address": "127.0.0.1:7878", "token":
 
 **Add only drones that you trust, and with `tls_pin` those of other computers, also one that has no token:** without it, anybody on the way can answer in place of drone.
 
-- **An answer of drone can have 64 MiB, and then the Controller needs up to 4.3 GB while it reads it** (measured, for one agent). It gives them back afterwards. Whoever changes or removes that agent meanwhile makes the whole API wait, up to 10 s.
+- An answer of drone over 1 MiB is not read: the connection is closed, and `warnings` says so. The largest of a drone with 256 ports has about 200 KiB (calculated).
+- **A hostile answer under 1 MiB still takes up to 205 MiB of memory while it is read** (measured, for one agent), and several agents add up: 64 hostile ones at once went over 6 GB, where the measurement was stopped.
 - On a computer that you share, use `tls_pin` for its own drone too: while drone is stopped, another user can listen on its port, and would get the token at the next attempt.
 - An `admin` can make the Controller connect to any address and port it reaches. The API gives back only the code of the error, never what was answered.
 

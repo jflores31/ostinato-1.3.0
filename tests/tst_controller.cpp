@@ -2752,6 +2752,26 @@ private slots:
 
     // --- Agents: what a drone says ----------------------------------------
 
+    // Read, one of the 64 MiB of an RPC message would take GiB of memory
+    void hugeAnswerIsNotRead()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        const QString id = add(controller, drone.address());
+        QTRY_COMPARE_WITH_TIMEOUT(portCount(controller, id), 2, 30000);
+        // In the name and the description of the two ports
+        drone.change([&drone] {
+            drone.portText = std::string(300 * 1024, 'a');
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(
+            warningsOf(portsOf(controller, id)).contains("over 1 MiB"), 10000);
+        QCOMPARE(portsOf(controller, id).value("ports").toArray().at(0)
+                     .toObject().value("name").toString(), "eth-fake0");
+        QCOMPARE(stateOf(controller), "online");
+    }
+
     void hostileAgentIsBounded_data()
     {
         QTest::addColumn<int>("ports");
@@ -2804,10 +2824,11 @@ private slots:
         } else if (kind == "hugeManifests") {
             many(256);
             EngineCapabilities caps = FakeDrone::capabilities();
-            caps.engineId = QString(10000, QChar(1));
+            caps.engineId = QString(400, QChar(1));
             const QByteArray manifest = json(caps.toJson());
-            QVERIFY(manifest.size() > 60000
-                    && manifest.size() <= kMaxManifestBytes);
+            // More than is kept of an agent, and less than is read of drone
+            QVERIFY(256 * manifest.size() > 700 * 1024
+                    && 256 * manifest.size() < 1000 * 1024);
             for (int id = 1; id <= 256; ++id)
                 drone.manifests[quint32(id)] = manifest;
         } else if (kind == "manyWarnings") {
@@ -2817,7 +2838,7 @@ private slots:
         } else if (kind == "agentNotObject") {
             drone.agent = "[1]";
         } else if (kind == "agentOver256KiB") {
-            drone.agent = "{\"name\":\"" + QByteArray(1024 * 1024, 'a')
+            drone.agent = "{\"name\":\"" + QByteArray(300 * 1024, 'a')
                 + "\"}";
         }
         QVERIFY(drone.start());

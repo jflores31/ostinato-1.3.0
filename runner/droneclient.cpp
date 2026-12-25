@@ -168,12 +168,14 @@ bool DroneClient::releaseLease(QString *error)
 }
 
 bool DroneClient::connectTo(const DroneAddress &address, const DroneAuth &auth,
-                            int timeoutMs, QString *error, int versionTimeoutMs)
+                            int timeoutMs, QString *error,
+                            int versionTimeoutMs, quint32 maxMessageBytes)
 {
     channel_ = std::make_unique<PbRpcChannel>(
         address.host, address.port, OstProto::Notification::default_instance());
     stub_ = std::make_unique<OstProto::OstService::Stub>(channel_.get());
     channel_->setTls(auth.tls, auth.pinnedSha256);
+    channel_->setMaxMessageLength(maxMessageBytes);
     errorCode_.clear(); // of the attempt before
     presented_.clear();
     retryAfter_.reset();

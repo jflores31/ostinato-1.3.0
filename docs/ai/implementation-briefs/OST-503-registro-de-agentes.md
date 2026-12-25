@@ -136,7 +136,13 @@ Ningún test arranca el programa con una dirección que pueda escuchar fuera del
 - `main.cpp` tiene los dos ganchos de direcciones MAC que pide `ostproto` y apaga `qDebug`: el canal RPC escribiría cada mensaje en cada latido.
 - `tst_controller` tarda unos 2 minutos, con un límite de 600 s en CTest.
 
-**Medido con el programa real y un drone falso en `127.0.0.1`** (`msvc-release`, un agente): el máximo de memoria al leer una respuesta es 73 MiB con una de 1 MiB, 276 con 4, 547 con 8 y **4336 con 64**, el máximo del RPC. La devuelve después, y las rutas siguen contestando en menos de 40 ms, salvo si un `admin` cambia o borra ese agente mientras se lee: el hilo principal espera al del agente, y la API entera se para 10 s con 64 MiB (33 ms con 4). El riesgo aceptado con el brief hablaba de los 64 MiB, no de lo que ocupan ya leídos. Un tope menor para el Controller toca `rpc/`, fuera de este alcance: preguntado al usuario.
+**Medido con el programa real y un drone falso en `127.0.0.1`** (`msvc-release`, un agente): el máximo de memoria al leer una respuesta es 73 MiB con una de 1 MiB, 276 con 4, 547 con 8 y **4336 con 64**, el máximo del RPC. La devuelve después, y las rutas siguen contestando en menos de 40 ms, salvo si un `admin` cambia o borra ese agente mientras se lee: el hilo principal espera al del agente, y la API entera se para 10 s con 64 MiB (33 ms con 4). El riesgo aceptado con el brief hablaba de los 64 MiB, no de lo que ocupan ya leídos.
+
+### Tope de las respuestas (aprobado por el usuario el 2026-12-25, después del commit `4309760`)
+- El Controller no lee una respuesta de drone de más de 1 MiB: corta la conexión con la cabecera, y `warnings` lo dice. `PbRpcChannel::setMaxMessageLength()`, que solo baja el límite de 64 MiB; lo pasa `DroneClient::connectTo()`. La GUI y la CLI siguen con 64 MiB. Amplía el alcance a `rpc/pbrpcchannel.{h,cpp}` y `tests/tst_pbrpcchannel.cpp`.
+- La respuesta más grande de un drone nuestro con 256 puertos es la de los manifiestos: unos 800 bytes por puerto y unos 200 KiB en total (calculado con el código de drone, no medido con uno real).
+- Medido: con una respuesta de 64 MiB el Controller se queda en 4 MiB. **Justo por debajo de 1 MiB, el peor caso no es el de antes**: una lista de estadísticas vacías, 2 bytes por elemento, ocupa 205 MiB (los 73 de arriba eran de otro mensaje). Con 64 drones así a la vez, más de 6 GiB, donde se cortó la medida; el máximo calculado son 13. Un cambio o un borrado mientras tanto, 32 ms.
+- Dos filas de `hostileAgentIsBounded` mandaban más de 1 MiB: ahora mandan menos, y siguen probando el recorte.
 
 ## Aprobaciones
 - Revisión de Opus: aprobada

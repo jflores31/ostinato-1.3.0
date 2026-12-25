@@ -38,6 +38,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pbrpccommon.h"
 #include "pbrpccontroller.h"
 #include "rpcframe.h"
+#include "rpcmsglimit.h"
 #include "rpctls.h"
 
 // Most calls that can wait for the ones in flight. The client makes 2 calls
@@ -125,6 +126,7 @@ class PbRpcChannel : public QObject, public ::google::protobuf::RpcChannel
     quint32 len{0};
     quint32 callId_{0};         // in the header (v2)
     quint32 rxCallId_{0};       // the call in flight the message belongs to
+    quint32 maxMessageLength_{kMaxRpcMsgLen};
 
     // The deadline of the first call in flight: see setCallTimeout()
     QTimer *callTimer_;
@@ -206,6 +208,11 @@ public:
     // is aborted. 0 (or less) means no limit, the default.
     void setCallTimeout(int msecs);
     int callTimeout() const { return callTimeoutMs_; }
+
+    // For a client that does not trust drone: a longer message drops the
+    // connection before its body is read. It only lowers kMaxRpcMsgLen, and
+    // binary blobs, which do not go to memory, have no limit
+    void setMaxMessageLength(quint32 bytes) { maxMessageLength_ = bytes; }
 
     void CallMethod(const ::google::protobuf::MethodDescriptor *method,
         ::google::protobuf::RpcController *controller,

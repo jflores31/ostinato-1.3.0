@@ -50,11 +50,15 @@ constexpr int kMaxWarnings = 32;
 constexpr int kFailuresToOffline = 3;
 // Of all that one agent is served with, as it is written
 constexpr qsizetype kMaxAgentBytes = 512 * 1024;
+// Of one answer of drone. Once parsed, a hostile one takes up to 200 times its
+// size (measured); the largest of a drone with 256 ports has about 200 KiB
+constexpr quint32 kMaxAnswerOfDrone = 1024 * 1024;
 // The most the warnings take, which are written in both answers
 constexpr qsizetype kWarningBytes = 2 * kMaxWarnings * (kMaxText + 3);
 
 const char kSilentWarning[] =
-    "drone did not answer about its ports: what is shown is the last it told";
+    "drone did not answer about its ports, or with over 1 MiB: what is shown "
+    "is the last it told";
 
 struct Config
 {
@@ -379,7 +383,7 @@ void AgentRegistry::Agent::run()
             DroneClient client;     // it disconnects with it
             QString error;
             if (client.connectTo(address, auth, times_.connectMs, &error,
-                                 times_.callMs)) {
+                                 times_.callMs, kMaxAnswerOfDrone)) {
                 failures = 0;
                 publish([](Known &known) {
                     known.state = "online";

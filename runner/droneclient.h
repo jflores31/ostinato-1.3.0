@@ -50,10 +50,12 @@ public:
     static constexpr int kCallTimeoutMs = 20000;
     static constexpr int kBuildTimeoutMs = 300000; // long lists of streams
 
-    // TCP, TLS and checkVersion; timeoutMs is for the connection
+    // TCP, TLS and checkVersion; timeoutMs is for the connection. A message of
+    // drone over maxMessageBytes loses the connection before it is read
     bool connectTo(const DroneAddress &address, const DroneAuth &auth,
                    int timeoutMs, QString *error,
-                   int versionTimeoutMs = kCallTimeoutMs);
+                   int versionTimeoutMs = kCallTimeoutMs,
+                   quint32 maxMessageBytes = kMaxRpcMsgLen);
     OstProto::OstService::Stub *stub() { return stub_.get(); }
     bool grantedFeature(quint32 rpcFeatureBit) const // from checkVersion
     {
