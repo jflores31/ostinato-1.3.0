@@ -83,6 +83,7 @@ private:
     static void udelay(unsigned long usec);
     int sendQueueTransmit(pcap_t *p, PacketSequence *seq,
             qint64 &overHead, int sync);
+    quint64 packetSetSize(int first) const;
     void updateTxStreamStats();
     void updateSendQueueUsable();
 
@@ -104,7 +105,6 @@ private:
 
     QList<PacketSequence*> packetSequenceList_;
     PacketListMemory packetListMemory_;
-    quint64 packetListSize_; // count of pkts in packet List including repeats
 
     int returnToQIdx_;
     quint64 loopDelay_; // in nanosecs

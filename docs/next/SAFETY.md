@@ -89,7 +89,7 @@ AllowNonIp=false
 ### The duration
 
 - drone looks once a second, so a port stops up to a second late, plus what its engine takes: on Windows, up to another second for what Npcap has already been given. What other clients ask of the port meanwhile does not delay it. The time an external engine takes to start does not count.
-- **Resolve Neighbors** on a port that has reached its limit is left half done, and the answer says so. the port has stopped by then.
+- **Resolve Neighbors** on a port that has reached its limit is left half done, and the answer says so. The port has been asked to stop by then, and stops as soon as its engine does.
 - `getStats` says why (`stopped after 600 s, the limit of Safety/MaxDuration`), and `ostinato-cli run` ends with the error `transmit_stopped`.
 - A client can start again: it limits what was forgotten, not the total. With a lease, only its owner can.
 

@@ -131,7 +131,6 @@ void PcapTxThread::clearPacketList()
     repeatSize_ = 0;
     packetCount_ = 0;
 
-    packetListSize_ = 0;
     returnToQIdx_ = -1;
 
     setPacketListLoopMode(false, 0, 0);
@@ -231,8 +230,6 @@ bool PcapTxThread::appendToPacketList(long sec, long nsec,
     }
 
     packetCount_++;
-    packetListSize_ += repeatSize_ ?
-                                currentPacketSequence_->repeatCount_ : 1;
 
     // Last packet of packet-set?
     if (repeatSize_ > 0 && packetCount_ == repeatSize_)
@@ -355,8 +352,8 @@ void PcapTxThread::run()
     }
 
     for(i = 0; i < packetSequenceList_.size(); i++) {
-        qDebug("sendQ[%d]: rptCnt = %d, rptSz = %d, usecDelay = %lld", i,
-                packetSequenceList_.at(i)->repeatCount_,
+        qDebug("sendQ[%d]: rptCnt = %lld, rptSz = %d, usecDelay = %lld", i,
+                qlonglong(packetSequenceList_.at(i)->repeatCount_),
                 packetSequenceList_.at(i)->repeatSize_,
                 qlonglong(packetSequenceList_.at(i)->usecDelay_));
         qDebug("sendQ[%d]: pkts = %ld, usecDuration = %llu, ttagL4CksumOfs = %hu", i,
@@ -383,9 +380,9 @@ void PcapTxThread::run()
     while (i < packetSequenceList_.size()) {
 _restart:
         int rptSz  = packetSequenceList_.at(i)->repeatSize_;
-        int rptCnt = packetSequenceList_.at(i)->repeatCount_;
+        qint64 rptCnt = packetSequenceList_.at(i)->repeatCount_;
 
-        for (int j = 0; j < rptCnt; j++) {
+        for (qint64 j = 0; j < rptCnt; j++) {
             for (int k = 0; k < rptSz; k++) {
                 int ret;
                 PacketSequence *seq = packetSequenceList_.at(i+k);
@@ -505,13 +502,14 @@ _restart:
 
         if (usecs > 0) {
             udelayChunked(udelayFn_, usecs, stop_);
-            if (stop_) {
-                stop_ = false;
-                goto _exit;
-            }
             overHead = 0;
         } else
             overHead = usecs;
+        // Whatever is in the list, each turn looks at it
+        if (stop_) {
+            stop_ = false;
+            goto _exit;
+        }
 
         i = returnToQIdx_;
         goto _restart;
@@ -736,117 +734,95 @@ int PcapTxThread::sendQueueTransmit(pcap_t *p, PacketSequence *seq,
     return 0;
 }
 
+// The packets of one repeat of the set that starts at this sequence
+quint64 PcapTxThread::packetSetSize(int first) const
+{
+    quint64 packets = 0;
+    for (int k = 0; k < packetSequenceList_.at(first)->repeatSize_; k++)
+        packets += quint64(packetSequenceList_.at(first + k)->packets_);
+    return packets;
+}
+
 void PcapTxThread::updateTxStreamStats()
 {
     QMutexLocker lock(&streamStatsLock_);
 
-    // If no packets in list, nothing to be done
-    if (!packetListSize_)
+    // Packets in a pass of the list, with the repeats of each set
+    quint64 listPkts = 0;
+    for (int i = 0; i < packetSequenceList_.size();
+            i += packetSequenceList_.at(i)->repeatSize_)
+        listPkts += packetSetSize(i)
+                        * quint64(packetSequenceList_.at(i)->repeatCount_);
+    if (!listPkts)
         return;
 
-    // Get number of tx packets tried during last transmit, which is the
-    // position reached in the packet list; the ones that failed are
-    // subtracted at _done
-    quint64 pkts = txPktsAttempted_;
+    // The packets tried during the last transmit: 'passes' of the list and the
+    // first 'left' packets of one more. The ones that failed are subtracted at
+    // the end
+    const quint64 passes = txPktsAttempted_ / listPkts;
+    quint64 left = txPktsAttempted_ % listPkts;
 
-    // Calculate -
-    //   number of complete repeats of packetList_
-    //      => each PacketSet in the packetList is repeated these many times
-    //   number of pkts sent in last partial repeat of packetList_
-    //      - This encompasses 0 or more potentially partial PacketSets
-    // XXX: Note for the above, we consider a PacketSet to include its
-    // own repeats within itself
-    int c = pkts/packetListSize_;
-    int d = pkts%packetListSize_;
+    qDebug("%s: txPkts = %llu, listPkts = %llu, passes = %llu, left = %llu",
+            __FUNCTION__, qulonglong(txPktsAttempted_), qulonglong(listPkts),
+            qulonglong(passes), qulonglong(left));
 
-    qDebug("%s:", __FUNCTION__);
-    qDebug("txPkts = %llu", pkts);
-    qDebug("packetListSize_ = %llu", packetListSize_);
-    qDebug("c = %d, d = %d\n", c, d);
+    const auto add = [this](const PacketSequence *seq, quint64 times) {
+        if (!times)
+            return;
+        StreamStatsIterator iter(seq->streamStatsMeta_);
+        while (iter.hasNext()) {
+            iter.next();
+            StreamStatsTuple &stats = streamStats_[iter.key()];
+            stats.tx_pkts += times * iter.value().tx_pkts;
+            stats.tx_bytes += times * iter.value().tx_bytes;
+        }
+    };
 
-    int i;
+    for (int i = 0; i < packetSequenceList_.size(); ) {
+        const int rptSz = packetSequenceList_.at(i)->repeatSize_;
+        const quint64 rptCnt = quint64(packetSequenceList_.at(i)->repeatCount_);
+        const quint64 setPkts = packetSetSize(i);
 
-    if (!c)
-        goto _last_repeat;
+        // The whole repeats of the set at once: there may be thousands of
+        // millions, and whoever stops the transmit waits for this
+        const quint64 whole = setPkts ? qMin(left / setPkts, rptCnt) : 0;
+        left -= whole * setPkts;
+        for (int k = 0; k < rptSz; k++)
+            add(packetSequenceList_.at(i+k), passes * rptCnt + whole);
 
-    i = 0;
-    while (i < packetSequenceList_.size()) {
-        PacketSequence *seq = packetSequenceList_.at(i);
-        int rptSz = seq->repeatSize_;
-        int rptCnt = seq->repeatCount_;
-
-        for (int k = 0; k < rptSz; k++) {
-            seq = packetSequenceList_.at(i+k);
-            StreamStatsIterator iter(seq->streamStatsMeta_);
-            while (iter.hasNext()) {
-                iter.next();
-                uint guid = iter.key();
-                StreamStatsTuple ssm = iter.value();
-                streamStats_[guid].tx_pkts += c * rptCnt * ssm.tx_pkts;
-                streamStats_[guid].tx_bytes += c * rptCnt * ssm.tx_bytes;
+        // The repeat that was cut: nothing was sent after it
+        for (int k = 0; whole < rptCnt && k < rptSz && left; k++) {
+            const PacketSequence *seq = packetSequenceList_.at(i+k);
+            if (left >= quint64(seq->packets_)) {
+                add(seq, 1);
+                left -= quint64(seq->packets_);
+                continue;
             }
+
+            // Not all the packets of this one: look for the GUID of each
+            struct pcap_pkthdr *hdr =
+                (struct pcap_pkthdr*) seq->sendQueue_->buffer;
+            char *end = seq->sendQueue_->buffer + seq->sendQueue_->len;
+
+            while (left && ((char*) hdr < end)) {
+                uchar *pkt = (uchar*)hdr + sizeof(*hdr);
+                uint guid;
+
+                if (SignProtocol::packetGuid(pkt, hdr->caplen, &guid)) {
+                    streamStats_[guid].tx_pkts++;
+                    streamStats_[guid].tx_bytes += hdr->caplen;
+                }
+
+                // Step to the next packet in the buffer
+                hdr = (struct pcap_pkthdr*) (pkt + hdr->caplen);
+                left--;
+            }
+            Q_ASSERT(left == 0);
         }
         // Move to the next Packet Set
         i += rptSz;
     }
 
-_last_repeat:
-    if (!d)
-        goto _done;
-
-    i = 0;
-    while (i < packetSequenceList_.size()) {
-        PacketSequence *seq = packetSequenceList_.at(i);
-        int rptSz = seq->repeatSize_;
-        int rptCnt = seq->repeatCount_;
-
-        for (int j = 0; j < rptCnt; j++) {
-            for (int k = 0; k < rptSz; k++) {
-                seq = packetSequenceList_.at(i+k);
-                Q_ASSERT(seq->packets_);
-                if (d >= seq->packets_) {
-                    // All packets of this seq were sent
-                    StreamStatsIterator iter(seq->streamStatsMeta_);
-                    while (iter.hasNext()) {
-                        iter.next();
-                        uint guid = iter.key();
-                        StreamStatsTuple ssm = iter.value();
-                        streamStats_[guid].tx_pkts += ssm.tx_pkts;
-                        streamStats_[guid].tx_bytes += ssm.tx_bytes;
-                    }
-                    d -= seq->packets_;
-                }
-                else { // (d < seq->packets_)
-                    // not all packets of this seq were sent, so we need to
-                    // traverse this seq upto 'd' pkts, parse guid from the
-                    // packet and update streamStats
-                    struct pcap_pkthdr *hdr =
-                        (struct pcap_pkthdr*) seq->sendQueue_->buffer;
-                    char *end = seq->sendQueue_->buffer + seq->sendQueue_->len;
-
-                    while(d && ((char*) hdr < end)) {
-                        uchar *pkt = (uchar*)hdr + sizeof(*hdr);
-                        uint guid;
-
-                        if (SignProtocol::packetGuid(pkt, hdr->caplen, &guid)) {
-                            streamStats_[guid].tx_pkts++;
-                            streamStats_[guid].tx_bytes += hdr->caplen;
-                        }
-
-                        // Step to the next packet in the buffer
-                        hdr = (struct pcap_pkthdr*) (pkt + hdr->caplen);
-                        d--;
-                    }
-                    Q_ASSERT(d == 0);
-                    goto _done;
-                }
-            }
-        }
-        // Move to the next Packet Set
-        i += rptSz;
-    }
-
-_done:
     // Packets whose send failed are not counted as sent
     subtractFailedStreamStats(streamStats_, failedStreamStats_);
     failedStreamStats_.clear();

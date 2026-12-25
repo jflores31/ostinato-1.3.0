@@ -30,6 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "pcapbackend.h"
 #include "pcaptxstats.h"
 #include "protocolmanager.h"
+#include "sign.h"
 #include "statstuple.h"
 #include "streambase.h"
 #include "userscript.pb.h"
@@ -304,6 +305,21 @@ void expectRefused(const OstProto::StreamCore &core, const QString &reason)
 }
 
 #ifdef Q_OS_LINUX
+constexpr qint64 kManyRepeats = 3'000'000'000;     // more than 2^31
+
+// 64 bytes with the signature of a stream
+QByteArray signedPacket(uchar guid)
+{
+    const quint32 magic = SignProtocol::magic();
+    const uchar trailer[] = {0x00, 0x00, 0x00, guid, 0x61, 0x00, 0x22,
+        uchar(magic >> 24), uchar(magic >> 16), uchar(magic >> 8),
+        uchar(magic)};
+    QByteArray packet(64, 0);
+    memcpy(packet.data() + packet.size() - sizeof(trailer), trailer,
+           sizeof(trailer));
+    return packet;
+}
+
 // A BenchPort that transmits with the real TX thread, as PcapPort does, on a
 // dead pcap handle: every send fails, and counts as an attempt. The port is
 // never dirty: the test writes the list itself
@@ -326,12 +342,16 @@ public:
         tx_.setPacketListLoopMode(false, 0, 0);
         tx_.setPacketListTtagMarkers({}, 0);
     }
-    // A set whose frames are all too short to send, over and over at top speed
-    void fillWithNothing(qint64 repeats)
+    // A set at top speed, of one packet or whose frames are all too short to
+    // send
+    void fillRepeated(qint64 repeats, bool empty, bool loop)
     {
+        static const uchar packet[64] = {};
         tx_.clearPacketList();
-        tx_.loopNextPacketSet(16, repeats, 0, 0);
-        tx_.setPacketListLoopMode(true, 0, 0);
+        tx_.loopNextPacketSet(empty ? 16 : 1, repeats, 0, 0);
+        if (!empty)
+            tx_.appendToPacketList(0, 0, packet, sizeof(packet));
+        tx_.setPacketListLoopMode(loop, 0, 0);
         tx_.setPacketListTtagMarkers({}, 0);
     }
     quint64 attempts() const { return stats_.txAttempts; }
@@ -1351,6 +1371,7 @@ private slots:
         QTest::addColumn<qint64>("repeats");
         QTest::newRow("many passes") << qint64(1);
         QTest::newRow("one long pass") << qint64(INT_MAX);
+        QTest::newRow("over 2^31 repeats") << kManyRepeats;
     }
 
     void emptyLoopStops()
@@ -1358,13 +1379,125 @@ private slots:
         QFETCH(qint64, repeats);
         ThreadPort port;
         PcapBackend backend(&port);
-        port.fillWithNothing(repeats);
+        port.fillRepeated(repeats, true, true);
         QVERIFY(backend.prepare().ok);
         QVERIFY(backend.start().ok);
         QVERIFY(backend.requestStop());
         QTRY_VERIFY_WITH_TIMEOUT(!port.isTransmitOn(), 2000);
         QVERIFY(backend.stop().ok);
         QCOMPARE(port.attempts(), quint64(0));
+    }
+
+    // The GUI takes up to 4 294 967 295 bursts
+    void manyRepeatsAreSent_data()
+    {
+        QTest::addColumn<bool>("loop");
+        QTest::newRow("once") << false;
+        QTest::newRow("for ever") << true;
+    }
+
+    void manyRepeatsAreSent()
+    {
+        QFETCH(bool, loop);
+        ThreadPort port;
+        PcapBackend backend(&port);
+        port.fillRepeated(kManyRepeats, false, loop);
+        QVERIFY(backend.prepare().ok);
+        QVERIFY(backend.start().ok);
+        QTest::qWait(100);
+        QVERIFY(port.isTransmitOn());
+        QVERIFY(backend.requestStop());
+        QTRY_VERIFY_WITH_TIMEOUT(!port.isTransmitOn(), 2000);
+        QVERIFY(backend.stop().ok);
+        QVERIFY(port.attempts() > 0);
+    }
+
+    // Worked out as the transmit stops, which waits for it: not one repeat at a
+    // time
+    void streamStatsOfManyRepeats_data()
+    {
+        QTest::addColumn<qint64>("repeats");    // of the first set
+        QTest::addColumn<quint64>("sent");
+        QTest::addColumn<quint64>("first");     // of the stream of that set
+        QTest::addColumn<quint64>("second");
+
+        // A pass: 'repeats' packets of the first stream, and twice one of the
+        // second and one of the first
+        QTest::newRow("nothing") << qint64(5) << quint64(0) << quint64(0)
+                                 << quint64(0);
+        QTest::newRow("part of the first set")
+            << qint64(5) << quint64(3) << quint64(3) << quint64(0);
+        QTest::newRow("part of the second set")
+            << qint64(5) << quint64(8) << quint64(6) << quint64(2);
+        QTest::newRow("whole passes")
+            << qint64(5) << quint64(18) << quint64(14) << quint64(4);
+        QTest::newRow("passes and a part")
+            << qint64(5) << quint64(21) << quint64(17) << quint64(4);
+        QTest::newRow("two thousand million")
+            << qint64(2'000'000'000) << quint64(1'999'999'999)
+            << quint64(1'999'999'999) << quint64(0);
+        QTest::newRow("over 2^31") << kManyRepeats << quint64(2'500'000'000)
+                                   << quint64(2'500'000'000) << quint64(0);
+        QTest::newRow("over 2^31, passes and a part")
+            << kManyRepeats << quint64(6'000'000'011)
+            << quint64(6'000'000'007) << quint64(4);
+    }
+
+    void streamStatsOfManyRepeats()
+    {
+        QFETCH(qint64, repeats);
+        QFETCH(quint64, sent);
+        QFETCH(quint64, first);
+        QFETCH(quint64, second);
+
+        PcapTxThread tx("ost-no-such-device");  // the list is only built
+        QVERIFY(tx.setStreamStatsTracking(true));
+        const QByteArray one = signedPacket(1), two = signedPacket(2);
+        const auto append = [&tx](const QByteArray &packet) {
+            return tx.appendToPacketList(
+                0, 0, reinterpret_cast<const uchar*>(packet.constData()),
+                int(packet.size()));
+        };
+        tx.loopNextPacketSet(1, repeats, 0, 0);
+        QVERIFY(append(one));
+        tx.loopNextPacketSet(2, 2, 0, 0);
+        QVERIFY(append(two));
+        QVERIFY(append(one));
+
+        tx.txPktsAttempted_ = sent;
+        QElapsedTimer timer;
+        timer.start();
+        tx.updateTxStreamStats();
+        const qint64 elapsed = timer.elapsed();
+
+        const StreamStats stats = tx.streamStats();
+        QCOMPARE(stats.value(1).tx_pkts, first);
+        QCOMPARE(stats.value(2).tx_pkts, second);
+        QCOMPARE(stats.value(1).tx_bytes, first * 64);
+        QCOMPARE(stats.value(2).tx_bytes, second * 64);
+        QVERIFY2(elapsed < 1000, qPrintable(QString::number(elapsed)));
+    }
+
+    // A set of more than 1 MiB is in several sequences, repeated together
+    void streamStatsOfABigSet()
+    {
+        PcapTxThread tx("ost-no-such-device");  // the list is only built
+        QVERIFY(tx.setStreamStatsTracking(true));
+        const QByteArray packet = QByteArray(1432, 0) + signedPacket(1);
+        tx.loopNextPacketSet(1000, 3, 0, 0);
+        for (int i = 0; i < 1000; i++)
+            QVERIFY(tx.appendToPacketList(
+                0, 0, reinterpret_cast<const uchar*>(packet.constData()),
+                int(packet.size())));
+        QCOMPARE(tx.packetSequenceList_.size(), qsizetype(2));
+
+        quint64 expected = 0;
+        for (quint64 sent : {2900, 3000, 7001}) {   // in, at the end, passes
+            tx.txPktsAttempted_ = sent;
+            tx.updateTxStreamStats();
+            expected += sent;
+            QCOMPARE(tx.streamStats_.value(1).tx_pkts, expected);
+        }
     }
 
     void requestStopWithoutATransmitSaysSo()

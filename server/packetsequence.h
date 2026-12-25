@@ -99,7 +99,7 @@ public:
     long packets_;
     long bytes_;
     quint64 usecDuration_;
-    int repeatCount_;
+    qint64 repeatCount_;    // up to 4 294 967 295 bursts
     int repeatSize_;
     qint64 usecDelay_;
     quint16 ttagL4CksumOffset_;  // For ttag packets

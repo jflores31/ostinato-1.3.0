@@ -226,3 +226,18 @@ Se programa en dos partes, una detrás de otra, y va en un solo commit: **A**, l
 - `tst_trexstl` y `tst_moongen`: `requestStop()` a la vez que `start()`, en `linux-asan`.
 
 **Alcance:** `server/{trafficbackend.h,pcapbackend.*,abstractport.*,pcapport.h,pcaptransmitter.*,pcaptxthread.*,myservice.*}`, `server/engines/scriptbackend.*`, `tests/{benchport.h,tst_myservice,tst_streamtiming,tst_pcapbackend,tst_trexstl,tst_moongen}`. **Cuándo:** después de OST-507b y OST-507c, y antes de cerrar la entrega 4A. **Commit:** `fix: a transmit is cut without the lock of its port`
+
+---
+
+# Tercera corrección: más de 2 147 483 647 repeticiones
+
+La encontró la sesión principal al revisar `7116cf6`. Sin aprobación nueva: arregla lo aprobado en OST-507a (F-39 no estaba cerrado).
+
+**Problema.** La interfaz y los escenarios admiten hasta 4 294 967 295 ráfagas, y `PacketSequence::repeatCount_` es un `int`: a partir de 2 147 483 648 sale negativo y el grupo no se envía ni una vez. Con «ir al primero», el hilo da vueltas para siempre sin mirar la parada (F-39 otra vez, con frames normales y también en Windows); sin él, el envío acaba al momento, no sale nada y drone dice que fue bien.
+
+**Qué cambia, en `server/{packetsequence.h,pcaptxthread.cpp}`:**
+1. `repeatCount_` y todo lo que lo recorre, en `qint64`.
+2. `run()` mira la parada también cada vez que la lista vuelve a empezar, haya espera o no, para que ninguna lista sin nada que enviar se escape.
+3. `updateTxStreamStats()`: las cuentas, en 64 bits, y las repeticiones enteras de un grupo, de una vez y no de una en una. Corre al acabar el envío, y quien lo para la espera con el puerto cogido (con `Safety/MaxDuration`, el hilo principal).
+
+**Tests** (`tst_pcapbackend`, Linux): `emptyLoopStops` con 3 000 000 000 repeticiones; `manyRepeatsAreSent` (una vez y en bucle); `streamStatsOfManyRepeats` (valores exactos con números pequeños y grandes, en menos de 1 s).
