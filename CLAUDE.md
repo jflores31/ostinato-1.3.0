@@ -80,7 +80,7 @@ cargo deny --manifest-path rust/Cargo.toml check     # needs cargo-deny
 
 On another machine, override the paths in a `CMakeUserPresets.json` (gitignored).
 
-**Qt 6.12.1 was installed by hand**: aqtinstall 3.3.0 (the latest) cannot read the Qt repository format from 6.11 on (`Failed to download checksum for the file 'Updates.xml'`). The 7 archives of the base package `qt.qt6.6121.win64_msvc2022_64` (qtbase, qtsvg, qtdeclarative, qttools, qttranslations, qtdoc, opengl32sw) were downloaded from download.qt.io, their SHA-1 checked against the `.sha1` files served next to them, and extracted as the `Extract` operations of `Updates.xml` say, with `bin/qt.conf` (`Prefix=..`) as in 6.8.3. Qt 6.8.3 stays installed beside it as the previous version.
+**Qt 6.12.1 was installed by hand**: aqtinstall 3.3.0 (the latest) cannot read the Qt repository format from 6.11 on (`Failed to download checksum for the file 'Updates.xml'`). The 7 archives of the base package `qt.qt6.6121.win64_msvc2022_64` (qtbase, qtsvg, qtdeclarative, qttools, qttranslations, qtdoc, opengl32sw) were downloaded from download.qt.io, their SHA-1 checked against the `.sha1` files served next to them, and extracted as the `Extract` operations of `Updates.xml` say, with `bin/qt.conf` (`Prefix=..`) as in 6.8.3. Qt HTTP Server and Qt WebSockets (for the Controller) were added the same way on 2026-12-25, from the packages `qt.qt6.6121.addons.qthttpserver.*` and `qt.qt6.6121.addons.qtwebsockets.*`, on Windows and in WSL; `.github/scripts/install-qt*` download them for the CI. Qt 6.8.3 stays installed beside it as the previous version.
 
 ## Project structure
 
@@ -101,6 +101,7 @@ common/            protocols, protobuf messages, protocol config widgets (*.ui)
 rpc/               protobuf RPC layer
 server/            drone (drone.exe), drone.rc
   engines/         external engines: TRex (its Python script) and MoonGen (Lua template), installed in bin/engines/
+controller/        ostinato-controller: optional REST API (keys with roles, SQLite, audit log), as the library ostcontroller plus main.cpp; docs/next/CONTROLLER.md
 runner/            ostrunner: checks and runs scenarios against drone (ScenarioRunner, DroneClient), for ostinato-cli and the Controller; no Widgets, no command line
 cli/               ostinato-cli (ostinato-cli.exe): import, export, validate, ports, agents and run without the GUI, one JSON document each
 launcher/          Ostinato.exe / Drone.exe launchers of the distribution
@@ -122,8 +123,8 @@ extra/             qhexedit2, modeltest (Debug only)
 Ostinato.exe        launcher: runs bin\ostinato.exe (GUI, returns at once)
 Drone.exe           launcher: runs bin\drone.exe in the same console, waits, returns its exit code
 COPYING
-bin/                ostinato.exe, drone.exe, ostinato-cli.exe, Qt DLLs, MSVC runtime DLLs,
-                    platforms/ styles/ imageformats/ iconengines/ tls/ networkinformation/
+bin/                ostinato.exe, drone.exe, ostinato-cli.exe, ostinato-controller.exe, Qt DLLs, MSVC runtime DLLs,
+                    platforms/ styles/ imageformats/ iconengines/ tls/ networkinformation/ sqldrivers/ (qsqlite only)
   themes/           6 x (.qss + .rcc)
   fonts/            Inter + OFL.txt
 ```
@@ -182,6 +183,8 @@ Plugins sit next to the executables (no `qt.conf`). Npcap must be installed on t
 **Audit log** (OST-507b; `common/auditlog.*`, `docs/next/SAFETY.md`): `Audit/Folder` in `drone.ini`, off by default. **With it on, a start that cannot be written is not sent, and every `start` has one `stop`:** a new way to start a port calls `logStart()` before `backend->start()`, and a new way to stop one calls `logStopCause()` before it asks and `logStop()` after, all under the write lock of the port. An event that a client can repeat without sending goes through `appendLimited()`, with the client's address, unless who has no token can cause it (`auth_failed`): then with none, and all share one count. Never write a token, a `lease_id` or bytes of a frame, and no path in a reason that reaches a client. The chain finds damage and loose edits: no text may call it tamper-proof.
 
 **Who gets in** (OST-507c; `rpc/authpause.h`, `docs/next/SAFETY.md`): an address that sends a wrong token waits 1, 2, 4... 60 s, and until then **every token from it is refused without comparing it, the right one too**; a missing token never counts. Asking the pause, comparing and writing the result down go under one mutex (`MyService::checkVersion()`), never held with the lock of a port. `RpcServer` keeps 64 connections, 32 per `peerKey()`; when full, a new one takes the place of the oldest that has not passed `checkVersion` (of its own address at the 32), asked to leave by its number, never through a pointer: a connection deletes itself in its thread. One that is refused must not emit `connectionClosed()` nor `lastClientDisconnected()`, which stop traffic. A new client has to send `checkVersion` within 10 s. `RpcServer/PreviousToken` is a second token, for a change.
+
+**Controller** (OST-502b; `controller/httpapi.*`, `docs/next/CONTROLLER.md`): every route is a row of `apiRoutes()` (method, path, least role, `maxBody`, function) and `answer()` alone decides who gets in; `openapi.json` has to say the same (`routesMatchOpenApi`). Qt HTTP Server receives the whole body before the key can be looked at, and holds about three times its size: **the largest `maxBody` of the table is what anybody without a key can make it hold, in 64 connections**, so give a route no more than it needs. `watch()` looks at the head of each request before Qt does (inside the transaction Qt opens on the socket) to refuse `Transfer-Encoding` and loose line feeds: check it again when Qt is raised. No answer may be larger than `kMaxUnsentBytes` (1 MiB): the connection would be cut while it is read. No test may start the program with an address that can listen outside this computer (`0.0.0.0`, `::`): check those through `readSettings()`.
 
 **Stats proxies**: `PortStatsProxyModel` (column filter on the port's user, row `e_INFO_USER`) and `StreamStatsFilterModel` (on the column title) derive from `ColumnFilterProxyModel` (`client/columnfilterproxymodel.h`): the column pattern is kept apart from `filterRegularExpression()` (in Qt 6 that re-filters rows only), and columns are re-filtered on the source's horizontal `headerDataChanged()`, which is how `PortStatsModel` signals a port config change (its user included).
 

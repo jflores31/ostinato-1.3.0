@@ -1,0 +1,523 @@
+/*
+This file is part of "Ostinato"
+
+This is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <http://www.gnu.org/licenses/>
+*/
+
+#include "httpapi.h"
+
+#include "auditlog.h"
+#include "version.h"
+
+#include <QDateTime>
+#include <QFile>
+#include <QHttpHeaders>
+#include <QHttpServerRequest>
+#include <QHttpServerResponder>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QSslServer>
+#include <QTcpServer>
+
+#include <algorithm>
+#include <cstdio>
+#include <stdexcept>
+
+namespace {
+
+constexpr int kEverySecondMs = 1000;
+// A connection with more than this to be sent does not take its answers. No
+// answer of a route may be larger: Qt HTTP Server wakes the socket after each
+// one, and who was still reading it would be cut
+constexpr qint64 kMaxUnsentBytes = 1024 * 1024;
+
+// The properties of the deadline of a connection: it counts the time of a
+// request, bytes of another one came with the last one, the head of the one
+// that is coming has been seen whole, and nothing more is taken from it
+constexpr char kInRequest[] = "inRequest";
+constexpr char kMore[] = "more";
+constexpr char kHeadSeen[] = "headSeen";
+constexpr char kRefused[] = "refused";
+
+// The most of a request that is looked at for the end of its head: what Qt HTTP
+// Server takes of one, and room for the line ends it does not count
+qint64 mostOfHead(const Limits &limits)
+{
+    return limits.url + limits.headers + 4096;
+}
+
+// No body is taken larger than the largest a route takes: Qt HTTP Server holds
+// all of one while it arrives, whoever sends it
+Limits withBodiesOf(const QList<Route> &routes, Limits limits)
+{
+    qint64 most = 0;
+    for (const Route &route : routes)
+        most = std::max<qint64>(most, route.maxBody);
+    limits.body = std::min(most, limits.body);
+    return limits;
+}
+
+// What the connection holds from the start of the request that is coming. Qt
+// HTTP Server reads one in a transaction: taken back to look, and left as it was
+QByteArray startOfRequest(QTcpSocket *socket, qint64 size)
+{
+    const bool open = socket->isTransactionStarted();
+    const qint64 left = socket->bytesAvailable();
+    if (open)
+        socket->rollbackTransaction();
+    const QByteArray start = socket->peek(size);
+    if (open) {
+        socket->startTransaction();
+        socket->skip(socket->bytesAvailable() - left);
+    }
+    return start;
+}
+
+// 0, or the status a request is refused with for what its head says. 'full':
+// 'start' is all that is looked at; *seen: the end of the head is in it
+int refusalOf(const QByteArray &start, bool full, bool *seen)
+{
+    qsizetype from = 0;     // as Qt HTTP Server, which skips these
+    while (from < start.size() && QByteArrayView("\r\n \t").contains(start[from]))
+        ++from;
+    const qsizetype end = start.indexOf("\r\n\r\n", from);
+    const QByteArray head = start.mid(from, end < 0 ? -1 : end - from);
+    // Qt HTTP Server takes some of these for the end of a line
+    for (qsizetype i = 0; i < head.size(); ++i)
+        if (head[i] == '\n' && (i == 0 || head[i - 1] != '\r'))
+            return 400;
+    if (head.toLower().contains("transfer-encoding"))
+        return 411;
+    *seen = end >= 0;
+    return end < 0 && full ? 400 : 0;
+}
+
+void refuse(QTcpSocket *socket, int status)
+{
+    socket->write(status == 411 ? "HTTP/1.1 411 Length Required\r\n"
+                                : "HTTP/1.1 400 Bad Request\r\n");
+    socket->write("Connection: close\r\nContent-Length: 0\r\n"
+                  "Cache-Control: no-store\r\n"
+                  "X-Content-Type-Options: nosniff\r\n\r\n");
+    socket->readAll();      // nothing is left for Qt HTTP Server
+    socket->disconnectFromHost();
+}
+
+void arm(QTimer *deadline, bool inRequest, std::chrono::milliseconds time)
+{
+    deadline->setProperty(kInRequest, inRequest);
+    deadline->start(time);
+}
+
+bool doesNotRead(const QTcpSocket *socket)
+{
+    qint64 unsent = socket->bytesToWrite();
+    if (const auto *ssl = qobject_cast<const QSslSocket *>(socket))
+        unsent += ssl->encryptedBytesToWrite();
+    return unsent > kMaxUnsentBytes;
+}
+
+// A server that gives 'watch' every connection Qt HTTP Server takes from it
+template <class Server>
+class WatchedServer : public Server
+{
+public:
+    explicit WatchedServer(std::function<void(QTcpSocket *)> watch)
+        : watch_(std::move(watch))
+    {
+    }
+
+    QTcpSocket *nextPendingConnection() override
+    {
+        QTcpSocket *socket = Server::nextPendingConnection();
+        if (socket)
+            watch_(socket);
+        return socket;
+    }
+
+private:
+    std::function<void(QTcpSocket *)> watch_;
+};
+
+// QSslServer says nothing of a connection until its ClientHello comes, so
+// 'admit' gets it as soon as it is accepted
+class TlsServer : public WatchedServer<QSslServer>
+{
+public:
+    TlsServer(std::function<void(QTcpSocket *)> watch,
+              std::function<void(QSslSocket *)> admit)
+        : WatchedServer<QSslServer>(std::move(watch)),
+          admit_(std::move(admit))
+    {
+    }
+
+protected:
+    void incomingConnection(qintptr handle) override
+    {
+        QSslServer::incomingConnection(handle);
+        const auto sockets =
+            findChildren<QSslSocket *>(Qt::FindDirectChildrenOnly);
+        for (QSslSocket *socket : sockets)
+            if (socket->socketDescriptor() == handle)
+                admit_(socket);
+    }
+
+private:
+    std::function<void(QSslSocket *)> admit_;
+};
+
+ApiReply error(int status, const char *code, const char *message)
+{
+    return {status, {{"error", QJsonObject{{"code", code},
+                                           {"message", message},
+                                           {"issues", QJsonArray()}}}}};
+}
+
+// The segments of the path, each decoded once; nothing if one is not plain
+std::optional<QStringList> segmentsOf(const QUrl &url)
+{
+    QStringList segments;
+    const QByteArrayList parts =
+        url.path(QUrl::FullyEncoded).toLatin1().split('/');
+    for (const QByteArray &part : parts) {
+        const QByteArray text = QByteArray::fromPercentEncoding(part);
+        const bool plain = std::all_of(text.begin(), text.end(), [](char c) {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9')
+                || QByteArrayView("._:-").contains(c);
+        });
+        if (!plain || text == "." || text == "..")
+            return std::nullopt;
+        segments.append(QString::fromLatin1(text));
+    }
+    return segments;
+}
+
+// *ids: the segments that are where the pattern has {...}
+bool matches(const QString &pattern, const QStringList &segments,
+             QStringList *ids)
+{
+    const QStringList parts = pattern.split('/');
+    if (parts.size() != segments.size())
+        return false;
+    for (qsizetype i = 0; i < parts.size(); ++i) {
+        if (parts.at(i).startsWith('{') && !segments.at(i).isEmpty())
+            ids->append(segments.at(i));
+        else if (parts.at(i) != segments.at(i))
+            return false;
+    }
+    return true;
+}
+
+// Empty for one that no route takes
+QByteArray nameOf(QHttpServerRequest::Method method)
+{
+    switch (method) {
+    case QHttpServerRequest::Method::Get:    return "GET";
+    case QHttpServerRequest::Method::Post:   return "POST";
+    case QHttpServerRequest::Method::Put:    return "PUT";
+    case QHttpServerRequest::Method::Patch:  return "PATCH";
+    case QHttpServerRequest::Method::Delete: return "DELETE";
+    default:                                 return {};
+    }
+}
+
+} // namespace
+
+QList<Route> apiRoutes()
+{
+    Q_INIT_RESOURCE(controller);
+    return {
+        Route("GET", "/api/v1/health", Access::Public, 0,
+              [](const ApiRequest &) {
+                  return ApiReply{200, {{"ok", true}}};
+              }),
+        Route("GET", "/api/v1/openapi.json", Access::Viewer, 0,
+              [](const ApiRequest &) {
+                  QFile file(":/controller/openapi.json");
+                  if (!file.open(QIODevice::ReadOnly))
+                      throw std::runtime_error("openapi.json is not there");
+                  return ApiReply{
+                      200, QJsonDocument::fromJson(file.readAll()).object()};
+              }),
+    };
+}
+
+QString logAddress(const QHostAddress &address)
+{
+    bool isIPv4;
+    const quint32 ipv4 = address.toIPv4Address(&isIPv4);
+    return isIPv4 ? QHostAddress(ipv4).toString() : address.toString();
+}
+
+HttpApi::HttpApi(QList<Route> routes, const Store &store, AuditLog &log,
+                 const Limits &limits)
+    : routes_(std::move(routes)), store_(store), log_(log),
+      limits_(withBodiesOf(routes_, limits))
+{
+    // HTTP/2 stays off: it takes ALPN in the TLS configuration, which has none
+    QHttpServerConfiguration configuration;
+    configuration.setMaximumConnections(limits.connections);
+    configuration.setMaximumConnectionsPerHost(limits.connectionsPerAddress);
+    configuration.setRateLimitPerSecond(limits.requestsPerSecond);
+    configuration.setKeepAliveTimeout(limits.idle);
+    configuration.setMaximumUrlSize(limits.url);
+    configuration.setMaximumTotalHeaderSize(limits.headers);
+    configuration.setMaximumHeaderFieldSize(limits.headers);
+    configuration.setMaximumBodySize(limits_.body);
+    setConfiguration(configuration);
+
+    connect(&everySecond_, &QTimer::timeout, this,
+            [this] { log_.everySecond(); });
+}
+
+HttpApi::~HttpApi()
+{
+    // What the log left out in the last minute is told before this
+    if (started_)
+        log_.append("closed", {{"version", QString(version)}});
+}
+
+bool HttpApi::listen(const QHostAddress &address, quint16 port,
+                     const std::optional<QSslConfiguration> &tls,
+                     QString *error)
+{
+    const auto watched = [this](QTcpSocket *socket) { watch(socket); };
+    QTcpServer *server;
+    if (tls) {
+        auto *ssl = new TlsServer(
+            watched, [this](QSslSocket *socket) { admit(socket); });
+        ssl->setSslConfiguration(*tls);
+        ssl->setHandshakeTimeout(int(limits_.handshake.count()));
+        server = ssl;
+    } else {
+        server = new WatchedServer<QTcpServer>(watched);
+    }
+    const auto failed = [server, error](const QString &why) {
+        *error = why;
+        delete server;
+        return false;
+    };
+    if (!server->listen(address, port))
+        return failed(server->errorString());
+    // Nothing is served unless it can be written that it was
+    QString why;
+    if (!log_.append("opened", {{"version", QString(version)}}, &why))
+        return failed("the audit log cannot be written: " + why);
+    started_ = true;
+    if (!bind(server))
+        return failed("the server cannot be used");
+    everySecond_.start(kEverySecondMs);
+    return true;
+}
+
+quint16 HttpApi::port() const
+{
+    return serverPorts().value(0);
+}
+
+bool HttpApi::handleRequest(const QHttpServerRequest &request,
+                            QHttpServerResponder &responder)
+{
+    // The request is whole: what its function takes does not count
+    QTimer *deadline =
+        deadlines_.value({request.remoteAddress(), request.remotePort()});
+    bool more = false;
+    if (deadline) {
+        // What came of the next request together with this one. Said before the
+        // answer is written, which may tell of it at once
+        more = static_cast<QTcpSocket *>(deadline->parent())->bytesAvailable();
+        deadline->stop();
+        deadline->setProperty(kInRequest, false);
+        deadline->setProperty(kMore, more);
+    }
+
+    QHttpHeaders headers;
+    headers.append(QHttpHeaders::WellKnownHeader::CacheControl, "no-store");
+    headers.append(QHttpHeaders::WellKnownHeader::XContentTypeOptions,
+                   "nosniff");
+    const ApiReply reply = answer(request, headers);
+    const auto status =
+        static_cast<QHttpServerResponder::StatusCode>(reply.status);
+    if (request.method() == QHttpServerRequest::Method::Head) {
+        responder.write(headers, status);
+    } else {
+        headers.append(QHttpHeaders::WellKnownHeader::ContentType,
+                       "application/json");
+        responder.write(
+            QJsonDocument(reply.body).toJson(QJsonDocument::Compact), headers,
+            status);
+    }
+    // What waits gets its time now: no readyRead() may tell of it
+    if (more)
+        arm(deadline, true, limits_.request);
+    return true;
+}
+
+// Where Qt sends what handleRequest() does not get, as a WebSocket upgrade:
+// through the same table
+void HttpApi::missingHandler(const QHttpServerRequest &request,
+                             QHttpServerResponder &responder)
+{
+    handleRequest(request, responder);
+}
+
+// The one place that decides who gets to a function
+ApiReply HttpApi::answer(const QHttpServerRequest &request,
+                         QHttpHeaders &headers)
+{
+    const QByteArray method = nameOf(request.method());
+    const auto segments = segmentsOf(request.url());
+    const Route *route = nullptr;
+    QByteArrayList allowed;
+    QStringList ids;
+    for (const Route &candidate : routes_) {
+        QStringList found;
+        if (!segments || !matches(candidate.pattern, *segments, &found))
+            continue;
+        allowed.append(candidate.method);
+        if (candidate.method == method) {
+            route = &candidate;
+            ids = found;
+        }
+    }
+    if (allowed.isEmpty())
+        return error(404, "not_found", "there is no such route");
+    if (!route) {
+        headers.append(QHttpHeaders::WellKnownHeader::Allow,
+                       allowed.join(", "));
+        return error(405, "method_not_allowed",
+                     "the route does not take that method");
+    }
+
+    ApiRequest apiRequest{ids, request.body(), request.query(), {}};
+    if (route->access != Access::Public) {
+        const auto check = checkKey(
+            store_,
+            request.headers().values(
+                QHttpHeaders::WellKnownHeader::Authorization),
+            QDateTime::currentSecsSinceEpoch());
+        if (!check)
+            return error(500, "internal", "the request could not be served");
+        if (!check->key) {
+            QJsonObject fields{
+                {"reason", check->reason},
+                {"client", logAddress(request.remoteAddress())}};
+            if (!check->id.isEmpty())
+                fields.insert("id", check->id);
+            // With no 'from': all share one count
+            log_.appendLimited("auth_failed", fields);
+            headers.append(QHttpHeaders::WellKnownHeader::WWWAuthenticate,
+                           "Bearer");
+            return error(401, "unauthorized", "a valid key is needed");
+        }
+        // Viewer is 0 in Role and 1 in Access
+        if (int(check->key->role) + 1 < int(route->access))
+            return error(403, "forbidden", "the key may not do that");
+        apiRequest.key = *check->key;
+    }
+    if (apiRequest.body.size() > route->maxBody)
+        return error(413, "too_large", "the body is too large");
+
+    try {
+        return route->handler(apiRequest);
+    } catch (const std::exception &exception) {
+        fprintf(stderr, "ostinato-controller: %s %s: %s\n", method.constData(),
+                qPrintable(route->pattern), exception.what());
+    } catch (...) {
+        fprintf(stderr, "ostinato-controller: %s %s: it failed\n",
+                method.constData(), qPrintable(route->pattern));
+    }
+    fflush(stderr);
+    return error(500, "internal", "the request could not be served");
+}
+
+// Qt HTTP Server has no time limit for a request that arrives drop by drop, and
+// it looks at its limit of an idle connection only every 5 s: each connection
+// has one deadline, for the request that is coming or for the next one
+void HttpApi::watch(QTcpSocket *socket)
+{
+    // What is read ahead of being taken, or requests sent one after the other
+    // pile up in memory. A whole one fits: Qt HTTP Server waits for all the body
+    socket->setReadBufferSize(mostOfHead(limits_) + limits_.body);
+    auto *deadline = new QTimer(socket);
+    deadline->setSingleShot(true);
+    // Started by the first byte of a request and by no other: a byte now and
+    // then does not put it off
+    const auto incoming = [this, socket, deadline] {
+        // Looked at here, before Qt HTTP Server takes each request: what it
+        // answers by itself (429) never gets to handleRequest()
+        if (doesNotRead(socket)) {
+            socket->abort();
+            return;
+        }
+        if (deadline->property(kRefused).toBool()) {
+            socket->readAll();
+            return;
+        }
+        // Out of a transaction, what is held begins a request
+        if (!socket->isTransactionStarted())
+            deadline->setProperty(kHeadSeen, false);
+        // Qt HTTP Server wakes it after an answer too, with nothing to read
+        if (!socket->bytesAvailable())
+            return;
+        // The head is looked at until its end, before Qt HTTP Server gets to
+        // the body
+        if (!deadline->property(kHeadSeen).toBool()) {
+            const qint64 most = mostOfHead(limits_);
+            const QByteArray start = startOfRequest(socket, most);
+            bool seen = false;
+            if (const int status =
+                    refusalOf(start, start.size() == most, &seen)) {
+                deadline->setProperty(kRefused, true);
+                refuse(socket, status);
+                return;
+            }
+            deadline->setProperty(kHeadSeen, seen);
+        }
+        if (!deadline->property(kInRequest).toBool())
+            arm(deadline, true, limits_.request);
+    };
+    connect(socket, &QTcpSocket::readyRead, deadline, incoming);
+    // An answer goes out: now it is the next request that is waited for
+    connect(socket, &QTcpSocket::bytesWritten, deadline, [this, deadline] {
+        if (!deadline->property(kMore).toBool())
+            arm(deadline, false, limits_.idle);
+    });
+    connect(deadline, &QTimer::timeout, socket, &QTcpSocket::abort);
+    arm(deadline, false, limits_.idle);
+    incoming();     // what may have come before this
+    deadlines_.removeIf([](auto entry) { return !entry.value(); });
+    deadlines_.insert({socket->peerAddress(), socket->peerPort()}, deadline);
+}
+
+// Handshakes are not among the connections Qt counts: they have their own limits
+void HttpApi::admit(QSslSocket *socket)
+{
+    const QHostAddress address = socket->peerAddress();
+    const auto same =
+        std::count(handshakes_.cbegin(), handshakes_.cend(), address);
+    if ((limits_.connections && handshakes_.size() >= limits_.connections)
+            || (limits_.connectionsPerAddress
+                && same >= limits_.connectionsPerAddress)) {
+        socket->abort();
+        socket->deleteLater();
+        return;
+    }
+    handshakes_.insert(socket, address);
+    const auto over = [this, socket] { handshakes_.remove(socket); };
+    connect(socket, &QSslSocket::encrypted, this, over);
+    connect(socket, &QSslSocket::disconnected, this, over);
+    connect(socket, &QObject::destroyed, this, over);
+}

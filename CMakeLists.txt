@@ -7,7 +7,8 @@ set(OSTINATO_REVISION "custom@" CACHE STRING "Revision string embedded in the bi
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets Network Xml Svg Test)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets Network Xml Svg Test
+    HttpServer Sql)     # ostinato-controller
 # protobuf 36.2 from vcpkg (port 7.36.2), on Windows and on Linux; its CMake
 # configuration calls the version 36.2.0
 find_package(protobuf CONFIG REQUIRED)
@@ -62,6 +63,7 @@ add_subdirectory(client)
 add_subdirectory(server)
 add_subdirectory(runner)
 add_subdirectory(cli)
+add_subdirectory(controller)
 
 enable_testing()
 add_subdirectory(tests)
@@ -75,7 +77,8 @@ add_subdirectory(tests)
 if(WIN32)
     add_subdirectory(launcher)
 
-    install(TARGETS ostinato drone ostinato-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(TARGETS ostinato drone ostinato-cli ostinato-controller
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(FILES server/engines/trex/ost_trex_run.py
             DESTINATION "${CMAKE_INSTALL_BINDIR}/engines/trex")
     install(FILES server/engines/moongen/ost_moongen.lua.in
@@ -104,12 +107,15 @@ qt_deploy_runtime_dependencies(
     EXECUTABLE \"\${QT_DEPLOY_BIN_DIR}/$<TARGET_FILE_NAME:ostinato>\"
     ADDITIONAL_EXECUTABLES \"\${QT_DEPLOY_BIN_DIR}/$<TARGET_FILE_NAME:drone>\"
         \"\${QT_DEPLOY_BIN_DIR}/$<TARGET_FILE_NAME:ostinato-cli>\"
+        \"\${QT_DEPLOY_BIN_DIR}/$<TARGET_FILE_NAME:ostinato-controller>\"
     PLUGINS_DIR \"\${QT_DEPLOY_BIN_DIR}\"
     NO_TRANSLATIONS
     NO_COMPILER_RUNTIME
     DEPLOY_TOOL_OPTIONS --no-opengl-sw
         --no-system-d3d-compiler --no-system-dxc-compiler
         --skip-plugin-types generic
+        # Of the SQL drivers only SQLite
+        --exclude-plugins qsqlibase,qsqlmimer,qsqloci,qsqlodbc,qsqlpsql
 )")
     install(SCRIPT "${deploy_script}")
 

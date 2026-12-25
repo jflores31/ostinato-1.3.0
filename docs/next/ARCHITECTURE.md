@@ -20,6 +20,7 @@ Evidence tags: **[observed]** checked in this repository with a `path:line`; **[
 | `drone` | agent executable | `server/CMakeLists.txt:31` | link list at `server/CMakeLists.txt:62-70`; libnl on Linux at `server/CMakeLists.txt:80-83` |
 | `ostinato-cli` | console executable | `cli/CMakeLists.txt` | import, export, ports and run without the GUI (OST-401); links `ostrunner`, `ostprotogui` (and with it the Rust reader), `pbrpc`, `ostproto` |
 | `ostrunner` | static library | `runner/CMakeLists.txt` | checks and runs scenarios against drone, without the command line and without Widgets (OST-502a): `ScenarioRunner`, `runStreams()` and `DroneClient`; every call runs nested event loops in the thread that makes it |
+| `ostcontroller`, `ostinato-controller` | static library and console executable | `controller/CMakeLists.txt` | the REST API (OST-502b, [CONTROLLER.md](CONTROLLER.md)); links `ostproto` for the audit log, `pbrpc` for the certificate, Qt6::HttpServer and Qt6::Sql, and no Widgets. The library is what the tests link |
 | launchers | executables | `launcher/CMakeLists.txt:5-6` | Windows only |
 | tests | one executable each | `tests/CMakeLists.txt:4-12` (`ost_add_test`) | run by CTest |
 | `captureimporttool` | executable | `tests/CMakeLists.txt` (last block) | compares the two PCAP importers and measures them; not a test, build tree only (OST-107) |

@@ -180,7 +180,7 @@ client/dashboardwidget.{h,cpp}          gráficas en vivo, con QPainter (OST-534
 
 - Cada entrega sale de la anterior ya terminada en este mismo worktree, así que se puede seguir aunque su PR aún no esté fusionado. Al fusionarse, se trae `origin/main` con un merge y se vuelve a comprobar.
 - **Un implementer cada vez**, así que las entregas van en serie. Si se elige 4D antes que 4B, OST-502a se adelanta a 4D.
-- **La Fase 3 (PR 6) aún no está fusionada.** El PR de 4A se abre contra `main` cuando lo esté.
+- La Fase 3 (PR 6) y 4A (PR 7) ya están fusionadas en `main`.
 
 | Tarea | Riesgo | Revisión de Opus, además de diff y salidas | Tu aprobación |
 |---|---|---|---|
@@ -447,7 +447,7 @@ public:
 ### Cierre de 4A (Opus)
 - [x] `tst_txbench -median 7` frente a `f963b9a`. De paso, perfilar F-13 (copias en `frameValue`), que `FINDINGS-1.3.0.md` deja para esta fase: si pesa, tarea propia; si no, se cierra con el dato. **Hecho:** sin pérdidas (de -5,2 % a +0,8 %); F-13 no pesa (0,4 µs de 200), y lo que pesaba era un registro que nadie lee (F-41), ya corregido: listas de 3 a 13 veces más rápidas.
 - [x] En vivo, **con tu aprobación**: en el loopback, una reserva que caduca para el envío; un tope y un destino prohibido rechazan; el registro se verifica con la CLI. **Hecho (2026-12-25):** las tres cosas funcionan, y también el segundo token, la espera tras un token erróneo, drone lleno y un envío de 3 000 000 000 de ráfagas. Destapó F-43: lo que rechaza un tope no llegaba al registro si el cliente era la GUI o la CLI, ya corregido.
-- [x] `SECURITY_MODEL.md`, `FINDINGS-1.3.0.md` y este plan al día. Pedirte permiso para push y PR. **Hecho (2026-12-25):** https://github.com/jflores31/ostinato-1.3.0/pull/7, sin fusionar.
+- [x] `SECURITY_MODEL.md`, `FINDINGS-1.3.0.md` y este plan al día. Pedirte permiso para push y PR. **Hecho (2026-12-25):** https://github.com/jflores31/ostinato-1.3.0/pull/7. **Fusionado en `main` el 2026-12-25** (`ff56f42`, sobre `ac19afb`), con la CI en verde en las cuatro pruebas y el permiso del usuario, dado en la sesión principal. Los dos arreglos de tests de `ac19afb` llegan a 4B al traer `main`.
 
 ---
 
@@ -509,13 +509,15 @@ std::optional<ApiKey> ApiKeys::authenticate(QByteArrayView bearer) const;   // c
 **Decisiones:**
 - **Una sola tabla de rutas** con método, patrón, papel mínimo, tamaño máximo y función. La autorización se hace ahí y no en cada función: una ruta sin papel no compila. El test recorre la tabla y la compara con `openapi.json`, en los dos sentidos.
 - `controller.ini`: `Server/Address` (`127.0.0.1`), `Server/Port` (`7880`), `Server/TlsCertificate` (PKCS#12, con las reglas de `loadRpcTlsCertificate()`). **Fuera de una dirección local sin TLS, no arranca.**
-- Límites, fijados a mano porque los de Qt vienen apagados o muy altos: 64 conexiones, 16 por dirección, 50 peticiones/s por dirección, cuerpo de 4 MiB, cabeceras de 16 KiB. Qt recibe el cuerpo antes de que se pueda mirar la clave: el peor caso son 64 × 4 MiB.
+- Límites, fijados a mano porque los de Qt vienen apagados o muy altos: 64 conexiones, 16 por dirección, 50 peticiones/s por dirección, cuerpo de 4 MiB, cabeceras de 16 KiB. Qt recibe el cuerpo antes de que se pueda mirar la clave. **Medido, el peor caso no son 64 × 4 MiB sino unos 800 MB**, así que el tope del cuerpo es el mayor que admita una ruta (hoy, ninguno), y un cuerpo a trozos recibe un 411.
 - **Peticiones a cuentagotas:** `QHttpServerConfiguration` solo tiene plazo para conexiones inactivas (15 s), no para una petición que llega byte a byte, y cuatro direcciones llenarían los 64 sitios. El test va primero. Si Qt no la corta, el Controller pone su plazo: 30 s para completar cada petición, contados por conexión en la subclase del servidor TCP que se le enlaza, y al pasarse la cierra. Aun así, muchas direcciones a la vez pueden llenar los sitios: `CONTROLLER.md` lo dice y recomienda un proxy delante.
-- La clave va solo en `Authorization: Bearer`. Nunca en la URL. Sin CORS: el navegador no es cliente de esta API. Los fallos de clave usan `AuthPause` y el registro, que aquí está siempre encendido.
+- La clave va solo en `Authorization: Bearer`. Nunca en la URL. Sin CORS: el navegador no es cliente de esta API. Los fallos de clave van al registro, que aquí está siempre encendido. **Sin `AuthPause`** (cambio aprobado en el brief): una clave de 256 bits no se adivina.
 - `key create` escribe la clave una vez, en la salida, y no se puede volver a ver.
 - SEC-003: el Controller se niega a correr como root, y `SAFETY.md` dice qué permiso mínimo pide drone con cada motor (en Linux, `cap_net_raw` en vez de root).
 
 **Tests rojos:** `everyRouteHasARole`, `routesMatchOpenApi`, `roleMatrix_data` (ruta × papel, más sin clave, caducada, anulada y mal formada), `remoteWithoutTlsRefusesToStart`, `rootRefused` (Linux), `bodyOverLimit413`, `floodGets429`, `dripFedRequestIsCut` (cabeceras y cuerpo), `slowButHonestUploadPasses`, `keyNeverInLogOrDatabase`, `newerSchemaNotOpened`, `databaseFileIsPrivate`. Y `cmake --install`: `make_sbom.py` acepta los DLL nuevos.
+
+**Al implementarla cambió** (detalle en el brief): sin límites por dirección cuando solo escucha en local, también aprobado; plazo y tope para los saludos TLS; se corta a quien no lee sus respuestas.
 
 **Commit:** `feat: ostinato-controller with API keys, roles and TLS`
 
