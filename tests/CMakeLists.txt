@@ -7,6 +7,11 @@ function(ost_add_test name)
     add_executable(${name} ${name}.cpp ${ARG_SOURCES})
     target_include_directories(${name} PRIVATE ${ARG_INCLUDES})
     target_link_libraries(${name} PRIVATE Qt6::Test ${ARG_LIBS})
+    if(WIN32)
+        # There Qt Test does not write its default format to stdout, and CTest
+        # could not tell what failed
+        list(APPEND ARG_ARGS -o -,tap)
+    endif()
     add_test(NAME ${name} COMMAND ${name} ${ARG_ARGS})
     set_tests_properties(${name} PROPERTIES
         ENVIRONMENT_MODIFICATION
