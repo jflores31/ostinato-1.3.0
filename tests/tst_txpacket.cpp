@@ -935,32 +935,39 @@ void TestTxPacket::udpChecksumDisabledStays()
 
 void TestTxPacket::udpChecksumZeroIsSentAsFfff()
 {
-    Frame f = streamFrame(false, 401, false, 128);
+    Frame built = streamFrame(false, 401, false, 128);
     SequenceCounters counters;
-    add(counters, f.bytes);
+    add(counters, built.bytes);
 
-    // A failed send keeps the number: the next one stamps the same bytes
-    const Sent probe = transmit(counters, f.bytes, -1);
-    QVERIFY(probe.stamped);
-    const quint16 sentSum =
-        qFromBigEndian<quint16>(probe.packet.constData() + f.cksum);
-    // Adding that to a word of the payload makes the sum of the stamped frame
-    // 0xFFFF with no checksum, so its checksum is 0
-    char *word = f.bytes.data() + f.l4 + 8;
-    quint32 sum = quint32(qFromBigEndian<quint16>(word)) + sentSum;
-    sum = (sum & 0xFFFF) + (sum >> 16);
-    qToBigEndian(quint16(sum), word);
-    // The frame as built, with the slot of the sequence as the list keeps it:
-    // that of the first entry is all zeros
-    f.setChecksum(f.calculated());
-    QVERIFY(f.checksum() != 0);
+    // The first job is random and changes the sum: with every one of them
+    for (int i = 0; i < 256; i++) {
+        counters.startJob();
+        Frame f = built;
 
-    const Sent s = transmit(counters, f.bytes);
+        // A failed send keeps the number: the next one stamps the same bytes
+        const Sent probe = transmit(counters, f.bytes, -1);
+        QVERIFY(probe.stamped);
+        const quint16 sentSum =
+            qFromBigEndian<quint16>(probe.packet.constData() + f.cksum);
+        // Adding that to a word of the payload makes the sum of the stamped
+        // frame 0xFFFF with no checksum, so its checksum is 0
+        char *word = f.bytes.data() + f.l4 + 8;
+        quint32 sum = quint32(qFromBigEndian<quint16>(word)) + sentSum;
+        sum = (sum & 0xFFFF) + (sum >> 16);
+        qToBigEndian(quint16(sum), word);
+        // The frame as built, with the slot of the sequence as the list keeps
+        // it: that of the first entry is all zeros. UdpProtocol writes a
+        // checksum of 0, which would say there is none, as 0xFFFF
+        const quint16 cksum = f.calculated();
+        f.setChecksum(cksum ? cksum : quint16(0xFFFF));
 
-    QVERIFY(s.stamped);
-    QCOMPARE(qFromBigEndian<quint16>(s.packet.constData() + f.cksum),
-             quint16(0xFFFF));
-    QCOMPARE(f.sum(s.packet), quint16(0xFFFF));
+        const Sent s = transmit(counters, f.bytes);
+
+        QVERIFY(s.stamped);
+        QCOMPARE(qFromBigEndian<quint16>(s.packet.constData() + f.cksum),
+                 quint16(0xFFFF));
+        QCOMPARE(f.sum(s.packet), quint16(0xFFFF));
+    }
 }
 
 void TestTxPacket::tcpChecksumZeroIsCorrected()
