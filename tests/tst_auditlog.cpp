@@ -78,14 +78,15 @@ QJsonObject entry(const QString &path, int line)
 }
 
 // A log of 'count' entries, closed; false if one was not written
-bool makeLog(const QString &folder, int count, qint64 maxFileSize = kNoRotation)
+bool makeLog(const QString &folder, int count, qint64 maxFileSize = kNoRotation,
+             int firstPort = 0)
 {
     AuditLog log(maxFileSize, 0);
     QString error;
     if (!log.open(folder, &error))
         return false;
     for (int i = 0; i < count; i++)
-        if (!log.append("stop", {{"port", i}}))
+        if (!log.append("stop", {{"port", firstPort + i}}))
             return false;
     return true;
 }
@@ -250,8 +251,10 @@ private slots:
         QVERIFY(check.ok);
         QVERIFY(!check.contains);
 
-        QVERIFY(QFile::remove(logFile(dir.path())));        // made again
-        QVERIFY(makeLog(dir.path(), 3));
+        // Made again with something changed: the same entries in the same
+        // tick of the clock are the same chain
+        QVERIFY(QFile::remove(logFile(dir.path())));
+        QVERIFY(makeLog(dir.path(), 3, kNoRotation, 1));
         check = AuditLog::verify(dir.path(), saved);
         QVERIFY(check.ok);
         QVERIFY(!check.contains);

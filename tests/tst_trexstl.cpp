@@ -1737,16 +1737,19 @@ private slots:
         // of Start and Stop: more than one port takes, far less than four
         QTest::addColumn<int>("maxStartMs");
         QTest::addColumn<int>("maxStopMs");
+        // getStats() while the engines start, one about every 30 ms
+        QTest::addColumn<int>("minAnswered");
 
         // connect() takes 2 s
         QTest::newRow("slow to start") << "fake-slow" << 20000 << true
-                                       << 7000 << 15000;
+                                       << 7000 << 15000 << 5;
         // the 1 s deadline, then 5 s of grace for the four
         QTest::newRow("never answers") << "fake-hang" << 1000 << false
-                                       << 18000 << 15000;
-        // stopping takes the 5 s of grace
+                                       << 18000 << 15000 << 5;
+        // stopping takes the 5 s of grace; it starts as soon as Python does,
+        // which may be too soon to ask
         QTest::newRow("ignores stop") << "fake-stuck" << 20000 << true
-                                      << 15000 << 18000;
+                                      << 15000 << 18000 << 0;
     }
 
     void fourPortsShareTheDeadline()
@@ -1757,6 +1760,7 @@ private slots:
         QFETCH(bool, starts);
         QFETCH(int, maxStartMs);
         QFETCH(int, maxStopMs);
+        QFETCH(int, minAnswered);
 
         writeDroneIni(server, "0,1,2,3");
         MyService service;
@@ -1776,7 +1780,8 @@ private slots:
         QVERIFY(start.thread->wait(30000));
         QVERIFY2(start.msecs < maxStartMs,
                  qPrintable(QString::number(start.msecs)));
-        QVERIFY2(answered >= 5, qPrintable(QString::number(answered)));
+        QVERIFY2(answered >= minAnswered,
+                 qPrintable(QString::number(answered)));
         const QString notes = QString::fromStdString(start.ack.notes());
         QCOMPARE(start.ack.status() == OstProto::Ack::kRpcSuccess, starts);
         if (!starts) {
