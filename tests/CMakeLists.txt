@@ -1,14 +1,21 @@
 # Qt Test unit tests, one executable per test case, run through CTest.
 # On Windows, Qt's bin dir is prepended to PATH so the tests find the Qt DLLs.
+# No display: a test that needs one must fail here as it does in the CI.
 
 function(ost_add_test name)
     cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES;ARGS;LABELS" ${ARGN})
     add_executable(${name} ${name}.cpp ${ARG_SOURCES})
     target_include_directories(${name} PRIVATE ${ARG_INCLUDES})
     target_link_libraries(${name} PRIVATE Qt6::Test ${ARG_LIBS})
+    if(WIN32)
+        # There Qt Test does not write its default format to stdout, and CTest
+        # could not tell what failed
+        list(APPEND ARG_ARGS -o -,tap)
+    endif()
     add_test(NAME ${name} COMMAND ${name} ${ARG_ARGS})
     set_tests_properties(${name} PROPERTIES
-        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${QT6_INSTALL_PREFIX}/bin")
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${QT6_INSTALL_PREFIX}/bin;DISPLAY=unset:;WAYLAND_DISPLAY=unset:")
     if(ARG_LABELS)
         set_tests_properties(${name} PROPERTIES LABELS "${ARG_LABELS}")
     endif()
@@ -39,7 +46,7 @@ ost_add_test(tst_thememanager
     SOURCES ${PROJECT_SOURCE_DIR}/client/thememanager.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS Qt6::Widgets)
-add_dependencies(tst_thememanager ostinato_themes)
+add_dependencies(tst_thememanager ostinato_themes ostinato_fonts)
 
 ost_add_test(tst_streamrandom
     SOURCES linkstubs.cpp
@@ -132,9 +139,20 @@ ost_add_test(tst_droneparams
         ${PROJECT_SOURCE_DIR}/server/params.cpp
         ${PROJECT_SOURCE_DIR}/server/pcapextra.cpp
         ${PROJECT_SOURCE_DIR}/server/turbo.cpp
-    INCLUDES ${PROJECT_SOURCE_DIR}/server
-    LIBS ostversion ostpcap Qt6::Core Qt6::Network)
+        ${PROJECT_SOURCE_DIR}/server/safetypolicy.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server ${PROJECT_SOURCE_DIR}/common
+             ${PROJECT_SOURCE_DIR}/rpc
+    LIBS ostproto ostversion ostpcap Qt6::Core Qt6::Network)
 target_compile_definitions(tst_droneparams PRIVATE WIN32_LEAN_AND_MEAN)
+
+# The limits of drone.ini: settings, destinations, rates (server/safetypolicy.*)
+ost_add_test(tst_safetypolicy
+    SOURCES ${PROJECT_SOURCE_DIR}/server/safetypolicy.cpp linkstubs.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server ${PROJECT_SOURCE_DIR}/common
+    LIBS ostproto ostversion Qt6::Network)
+
+# The log of drone: chain, rotation, limits, lock (common/auditlog.*)
+ost_add_test(tst_auditlog LIBS ostproto)
 
 # 64-bit time differences of drone TX loop (server/timestamp.h)
 ost_add_test(tst_timestamp
@@ -177,6 +195,11 @@ ost_add_test(tst_generation
     SOURCES linkstubs.cpp
     LIBS ostproto ostversion)
 
+# Native files (common/nativefileformat.*) that lie about their size
+ost_add_test(tst_nativefile
+    SOURCES linkstubs.cpp
+    LIBS ostprotogui ostproto ostversion Qt6::Core)
+
 # Capability manifest of an engine, validation of streams against it and life
 # cycle of a job (common/enginecapabilities.*, server/trafficbackend.h)
 ost_add_test(tst_enginecapabilities
@@ -201,6 +224,12 @@ ost_add_test(tst_streamstatsmodel
             ${PROJECT_SOURCE_DIR}/client/streamstatsmodel.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/client
     LIBS ostproto ostversion Qt6::Widgets)
+
+# Port reservations of drone, with the clock of the test (server/leasetable.*)
+ost_add_test(tst_leasetable
+    SOURCES ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS Qt6::Core)
 
 # RPC client channel: call timeout, message limit, bounded queue (rpc/pbrpcchannel.cpp)
 ost_add_test(tst_pbrpcchannel
@@ -310,6 +339,80 @@ ost_add_test(tst_portcapture
     INCLUDES ${PROJECT_SOURCE_DIR}/client
              ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
     LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
+
+# Ports of a client PortGroup found by id, not by position (client/portgroup.cpp), against FakeDrone
+ost_add_test(tst_portgroup
+    SOURCES
+        fakedrone.h
+        ${OST_PORT_LOG_SOURCES}
+        ${PROJECT_SOURCE_DIR}/client/findreplace.h
+        ${PROJECT_SOURCE_DIR}/client/findreplace.cpp
+        ${PROJECT_SOURCE_DIR}/client/findreplace.ui
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.h
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.cpp
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.h
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.cpp
+        ${PROJECT_SOURCE_DIR}/client/stream.h
+        ${PROJECT_SOURCE_DIR}/client/stream.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.h
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.ui
+        ${PROJECT_SOURCE_DIR}/client/port.h
+        ${PROJECT_SOURCE_DIR}/client/port.cpp
+        ${PROJECT_SOURCE_DIR}/client/portgroup.h
+        ${PROJECT_SOURCE_DIR}/client/portgroup.cpp
+        # The port models, through the list of port groups they belong to
+        ${PROJECT_SOURCE_DIR}/client/portgrouplist.h
+        ${PROJECT_SOURCE_DIR}/client/portgrouplist.cpp
+        ${PROJECT_SOURCE_DIR}/client/portmodel.h
+        ${PROJECT_SOURCE_DIR}/client/portmodel.cpp
+        ${PROJECT_SOURCE_DIR}/client/portstatsmodel.h
+        ${PROJECT_SOURCE_DIR}/client/portstatsmodel.cpp
+        ${PROJECT_SOURCE_DIR}/client/streammodel.h
+        ${PROJECT_SOURCE_DIR}/client/streammodel.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupmodel.h
+        ${PROJECT_SOURCE_DIR}/client/devicegroupmodel.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicemodel.h
+        ${PROJECT_SOURCE_DIR}/client/devicemodel.cpp
+        ${PROJECT_SOURCE_DIR}/client/arpstatusmodel.h
+        ${PROJECT_SOURCE_DIR}/client/arpstatusmodel.cpp
+        ${PROJECT_SOURCE_DIR}/client/ndpstatusmodel.h
+        ${PROJECT_SOURCE_DIR}/client/ndpstatusmodel.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/client ${PROJECT_SOURCE_DIR}/rpc
+             ${PROJECT_SOURCE_DIR}/server ${PROJECT_SOURCE_DIR}/extra/modeltest
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets Qt6::Network)
+target_compile_definitions(tst_portgroup PRIVATE
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
+if(TARGET modeltest) # Debug: PortGroupList checks its models
+    target_link_libraries(tst_portgroup PRIVATE modeltest)
+endif()
+
+# Port Configuration: the Exact rates box and the deviation of the schedule of the port's streams (client/portconfigdialog.*)
+ost_add_test(tst_portconfigdialog
+    SOURCES
+        ${OST_PORT_LOG_SOURCES}
+        ${PROJECT_SOURCE_DIR}/client/findreplace.h
+        ${PROJECT_SOURCE_DIR}/client/findreplace.cpp
+        ${PROJECT_SOURCE_DIR}/client/findreplace.ui
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.h
+        ${PROJECT_SOURCE_DIR}/client/mandatoryfieldsgroup.cpp
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.h
+        ${PROJECT_SOURCE_DIR}/client/fieldedit.cpp
+        ${PROJECT_SOURCE_DIR}/client/stream.h
+        ${PROJECT_SOURCE_DIR}/client/stream.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.h
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.cpp
+        ${PROJECT_SOURCE_DIR}/client/devicegroupdialog.ui
+        ${PROJECT_SOURCE_DIR}/client/port.h
+        ${PROJECT_SOURCE_DIR}/client/port.cpp
+        ${PROJECT_SOURCE_DIR}/client/portconfigdialog.h
+        ${PROJECT_SOURCE_DIR}/client/portconfigdialog.cpp
+        ${PROJECT_SOURCE_DIR}/client/portconfigdialog.ui
+    INCLUDES ${PROJECT_SOURCE_DIR}/client ${PROJECT_SOURCE_DIR}/server
+             ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include
+    LIBS ostprotogui ostproto pbrpc ostversion Qt6::Widgets)
+set_target_properties(tst_portconfigdialog PROPERTIES AUTOUIC_SEARCH_PATHS ${PROJECT_SOURCE_DIR}/client)
 
 # Sources the Ui::StreamConfigDialog based tests share (the uic headers pull
 # in DumpView and VariableFieldsWidget, which pull in Stream and Port)
@@ -437,6 +540,9 @@ target_compile_definitions(tst_cli PRIVATE
     OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls"
     OSTINATO_CLI="$<TARGET_FILE:ostinato-cli>")
 add_dependencies(tst_cli ostinato-cli)
+# Each run waits for the counters of the ports to settle: 3 min in all, more
+# than the limit of the presets
+set_tests_properties(tst_cli PROPERTIES TIMEOUT 600)
 
 # Not a test: a tshark that sleeps or fails, for tst_pdmlimport (FAKE_TSHARK_MODE)
 add_executable(faketshark faketshark.cpp)
@@ -503,6 +609,7 @@ set(OST_ABSTRACTPORT_SOURCES
     ${PROJECT_SOURCE_DIR}/server/emuldevice.cpp
     ${PROJECT_SOURCE_DIR}/server/linuxhostdevice.cpp
     ${PROJECT_SOURCE_DIR}/server/packetbuffer.cpp
+    ${PROJECT_SOURCE_DIR}/server/safetypolicy.cpp
     ${PROJECT_SOURCE_DIR}/server/streamtiming.cpp
     ${PROJECT_SOURCE_DIR}/server/winhostdevice.cpp)
 
@@ -511,6 +618,7 @@ find_package(Python3 COMPONENTS Interpreter)
 ost_add_test(tst_trexstl
     SOURCES ${PROJECT_SOURCE_DIR}/server/drone.h
         ${PROJECT_SOURCE_DIR}/server/myservice.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/engineport.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/enginescript.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/scriptbackend.cpp
@@ -570,6 +678,12 @@ target_compile_definitions(tst_moongen PRIVATE
     FAKE_ENGINE="$<TARGET_FILE:fakeengine>")
 add_dependencies(tst_moongen fakeengine)
 
+# Limits of the device groups of a port (server/devicemanager.*)
+ost_add_test(tst_devicemanager
+    SOURCES linkstubs.cpp ${OST_ABSTRACTPORT_SOURCES}
+    INCLUDES ${PROJECT_SOURCE_DIR}/server
+    LIBS ostproto ostversion Qt6::Network)
+
 # TX baseline (OST-400): QBENCHMARK of the TX helpers and of the build of the packet
 # list of a port (server/abstractport.cpp, tests/benchport.h), no pcap, and
 # rpcSyncCall() (rpc/rpcsynccall.h). CTest runs one iteration of each row, which only
@@ -587,6 +701,7 @@ ost_add_test(tst_txbench
 ost_add_test(tst_myservice
     SOURCES ${PROJECT_SOURCE_DIR}/server/drone.h
         ${PROJECT_SOURCE_DIR}/server/myservice.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
         ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
         ${PROJECT_SOURCE_DIR}/server/nicinventory.cpp
         ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
@@ -616,7 +731,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(OST_LIBNL REQUIRED IMPORTED_TARGET libnl-3.0 libnl-route-3.0)
 endif()
-foreach(test tst_txbench tst_myservice tst_pcapbackend tst_trexstl tst_moongen)
+foreach(test tst_txbench tst_myservice tst_pcapbackend tst_trexstl tst_moongen
+        tst_devicemanager)
     target_compile_definitions(${test} PRIVATE WIN32_LEAN_AND_MEAN)
     if(WIN32)
         target_compile_definitions(${test} PRIVATE NTDDI_VERSION=0x0A000000 _WIN32_WINNT=0x0A00)

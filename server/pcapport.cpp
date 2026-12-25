@@ -42,6 +42,10 @@ PcapPort::PcapPort(int id, const char *device)
     if (!monitorRx_->handle() || !monitorTx_->handle())
         isUsable_ = false;
 
+    // Read now: a port may delete its monitors (LinuxPort)
+    if (monitorRx_->handle())
+        linkType_ = pcap_datalink(monitorRx_->handle());
+
     if (!deviceList_)
     {
         char errbuf[PCAP_ERRBUF_SIZE];

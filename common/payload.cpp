@@ -75,8 +75,6 @@ int PayloadProtocol::protocolFrameSize(int streamIndex) const
     if (len < 0)
         len = 0;
 
-    qDebug("%s: this = %p, streamIndex = %d, len = %d", __FUNCTION__, this,
-            streamIndex, len);
     return len;
 }
 

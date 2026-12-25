@@ -76,8 +76,10 @@ inline RpcHeader readRpcHeader(const char *in, RpcFraming f)
 constexpr quint32 kRpcFeatureCallId = 1u << 0;
 // drone has getCapabilities() (ADR-0005); independent of the v2 frame
 constexpr quint32 kRpcFeatureCapabilities = 1u << 1;
+// drone has port leases (ADR-0006): acquireLease() and releaseLease()
+constexpr quint32 kRpcFeatureLeases = 1u << 2;
 constexpr quint32 kRpcFeaturesSupported =
-    kRpcFeatureCallId | kRpcFeatureCapabilities;
+    kRpcFeatureCallId | kRpcFeatureCapabilities | kRpcFeatureLeases;
 
 // The client numbers its calls from 1 and skips 0 when the counter wraps
 constexpr quint32 rpcNextCallId(quint32 id)

@@ -131,28 +131,60 @@ inline bool rpcTokenFromSetting(const QVariant &value, QByteArray *token,
     return true;
 }
 
-// DebugString() of a message with the 'auth_token' field, if it has one,
-// replaced by "<redacted>" (so no log shows the token). The message is not
-// modified: the dump is taken from a copy. It looks the field up by name, so
-// the RPC library needs no knowledge of VersionInfo.
+// Reads RpcServer/Token and RpcServer/PreviousToken (empty: not set). False:
+// 'problem' is the line that stops the start of drone, with no token in it
+inline bool rpcTokensFromSettings(const QVariant &tokenValue,
+                                  const QVariant &previousValue,
+                                  QByteArray *token, QByteArray *previous,
+                                  QString *problem)
+{
+    if (!rpcTokenFromSetting(tokenValue, token, problem)) {
+        *problem = QString("RpcServer/Token %1").arg(*problem);
+        return false;
+    }
+    if (!rpcTokenFromSetting(previousValue, previous, problem)) {
+        *problem = QString("RpcServer/PreviousToken %1").arg(*problem);
+        return false;
+    }
+    if (previous->isEmpty())
+        return true;
+
+    // A change of token that is half done
+    if (token->isEmpty()) {
+        *problem = "RpcServer/PreviousToken needs RpcServer/Token: it is the "
+                   "token that clients may still use after a change";
+        return false;
+    }
+    if (*previous == *token) {
+        *problem = "RpcServer/PreviousToken is the same as RpcServer/Token";
+        return false;
+    }
+    return true;
+}
+
+// DebugString() of a message with its secrets, the 'auth_token' and 'lease_id'
+// fields, if it has them, replaced by "<redacted>" (so no log shows them). The
+// message is not modified: the dump is taken from a copy. It looks the fields
+// up by name, so the RPC library needs no knowledge of the messages.
 inline std::string rpcRedactedDebugString(const google::protobuf::Message &msg)
 {
     namespace pb = google::protobuf;
 
-    const pb::FieldDescriptor *field =
-        msg.GetDescriptor()->FindFieldByName("auth_token");
-    if (!field || field->cpp_type() != pb::FieldDescriptor::CPPTYPE_STRING
-            || field->is_repeated())
-        return msg.DebugString();
-
     const pb::Reflection *refl = msg.GetReflection();
-    if (!refl->HasField(msg, field))
-        return msg.DebugString();
-
-    std::unique_ptr<pb::Message> copy(msg.New());
-    copy->CopyFrom(msg);
-    copy->GetReflection()->SetString(copy.get(), field, "<redacted>");
-    return copy->DebugString();
+    std::unique_ptr<pb::Message> copy;
+    for (const char *name : {"auth_token", "lease_id"}) {
+        const pb::FieldDescriptor *field =
+            msg.GetDescriptor()->FindFieldByName(name);
+        if (!field || field->cpp_type() != pb::FieldDescriptor::CPPTYPE_STRING
+                || field->is_repeated() || !refl->HasField(msg, field))
+            continue;
+        if (!copy) {
+            copy.reset(msg.New());
+            copy->CopyFrom(msg);
+        }
+        copy->GetReflection()->SetString(copy.get(), field, "<redacted>");
+    }
+    return copy ? copy->DebugString() : msg.DebugString();
 }
 
 #endif

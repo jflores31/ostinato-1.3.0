@@ -53,12 +53,13 @@ constexpr quint64 kMaxReportVisits = 1'000'000'000;
 // wireNs: ns on the wire of a frame of each stream; empty if not known.
 // Nothing if the turn is over those limits
 inline std::optional<ScheduleReport> interleavedScheduleReport(
-    const QList<InterleavedRate> &rates, const QList<double> &wireNs = {})
+    const QList<InterleavedRate> &rates, const QList<double> &wireNs = {},
+    bool exactRates = false)
 {
     constexpr quint64 kNsPerSec = 1000000000;
     constexpr double kMaxTurnNs = 1e19; // so that it fits in 64 bits
 
-    const InterleavedPlan plan = interleavedPlan(rates);
+    const InterleavedPlan plan = interleavedPlan(rates, exactRates);
     // Before the walk: with bursts of no packet it would not reach the limit
     // of packets
     const qsizetype n = plan.streams.size();

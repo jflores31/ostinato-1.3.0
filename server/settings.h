@@ -38,6 +38,8 @@ const QString kRpcServerAddress("RpcServer/Address");
 const QString kRpcServerStopTxOnLastDisconnect(
         "RpcServer/StopTransmitOnLastDisconnect");
 const QString kRpcServerToken("RpcServer/Token");
+// Also accepted while the clients move to a new Token
+const QString kRpcServerPreviousToken("RpcServer/PreviousToken");
 const QString kRpcServerTls("RpcServer/Tls");       // off, optional, required
 const QString kRpcServerTlsCertificate("RpcServer/TlsCertificate");
 
@@ -61,6 +63,20 @@ const QString kTrexServerKey("Engines/TRex/Server");
 const QString kTrexPortsKey("Engines/TRex/Ports");
 const QString kMoonGenPathKey("Engines/MoonGen/Path");
 const QString kMoonGenPortsKey("Engines/MoonGen/Ports");
+
+//
+// Safety Section Keys: limits of what drone sends (server/safetypolicy.h)
+//
+const QString kSafetyMaxRateKey("Safety/MaxRate");             // Mbit/s
+const QString kSafetyMaxPacketRateKey("Safety/MaxPacketRate"); // packets/s
+const QString kSafetyMaxDurationKey("Safety/MaxDuration");     // seconds
+const QString kSafetyAllowedTargetsKey("Safety/AllowedTargets");
+const QString kSafetyAllowNonIpKey("Safety/AllowNonIp");
+
+//
+// Audit Section Keys: the log of what drone sends (common/auditlog.h)
+//
+const QString kAuditFolderKey("Audit/Folder");
 
 //
 // Internal Section Keys

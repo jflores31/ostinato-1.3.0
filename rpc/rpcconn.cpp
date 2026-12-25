@@ -61,12 +61,15 @@ static quint32 rpcFeaturesOf(const google::protobuf::Message &m)
     return r->HasField(m, f) ? r->GetUInt32(m, f) : 0;
 }
 
-RpcConnection::RpcConnection(qintptr socketDescriptor, 
+RpcConnection::RpcConnection(qintptr socketDescriptor,
                              ::google::protobuf::Service *service,
+                             int versionCheckMs,
                              RpcTlsMode tlsMode,
                              const QSslConfiguration &tlsConfig,
-                             int tlsHandshakeMs)
+                             int tlsHandshakeMs,
+                             quint64 connectionId)
     : socketDescriptor(socketDescriptor),
+      versionCheckMs_(versionCheckMs),
       tlsMode_(tlsMode),
       tlsConfig_(tlsConfig),
       tlsHandshakeMs_(tlsHandshakeMs),
@@ -79,6 +82,8 @@ RpcConnection::RpcConnection(qintptr socketDescriptor,
 
     isCompatCheckDone = false;
     isNotifEnabled = true;
+
+    peer_.connectionId = connectionId;
 }
 
 RpcConnection::~RpcConnection()
@@ -114,10 +119,31 @@ void RpcConnection::start()
 
     connId.setLocalData(new QString(id.arg(clientSock->peerAddress().toString())
                                       .arg(clientSock->peerPort())));
+    // Kept: the socket forgets them once disconnected
+    peer_.address = clientSock->peerAddress().toString();
+    peer_.port = clientSock->peerPort();
 
-    qDebug("accepting new connection from %s: %d", 
+    qDebug("accepting new connection from %s: %d",
             qPrintable(clientSock->peerAddress().toString()),
             clientSock->peerPort());
+
+    // A connection whose network went away while idle must not keep its place
+    // until drone restarts: the system finds out (hours, by default)
+    clientSock->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
+
+    // Until it passes checkVersion a connection only holds a place: it has a
+    // fixed time, with or without a token or TLS, that bytes do not renew
+    QTimer::singleShot(versionCheckMs_, this, [this]() {
+        if (isCompatCheckDone)
+            return;
+        fprintf(stderr, "Client %s:%d did not pass the version check in %d ms: "
+                "closing the connection\n",
+                qPrintable(clientSock->peerAddress().toString()),
+                clientSock->peerPort(), versionCheckMs_);
+        fflush(stderr);
+        dropConnection();
+    });
+
     // A client that sends requests and does not take the replies must not make
     // us read them all: what does not fit stays in the kernel, and TCP slows
     // the client down (serveRequests() adds the same for the replies)
@@ -238,7 +264,7 @@ void RpcConnection::sendRpcReply(
         qWarning("response missing required fields!! <----");
         qDebug("response = \n%s"
                "missing = \n%s---->",
-                response->DebugString().c_str(),
+                rpcRedactedDebugString(*response).c_str(),
                 response->InitializationErrorString().c_str());
         qFatal("exiting");
         goto _exit;
@@ -257,7 +283,7 @@ void RpcConnection::sendRpcReply(
         qDebug("method = %d:%s\nresp = %s\n%s---->",
             pendingMethodId, method ? std::string(method->name()).c_str() : "",
             method ? std::string(method->output_type()->name()).c_str() : "",
-            response->DebugString().c_str());
+            rpcRedactedDebugString(*response).c_str());
     }
 
     clientSock->write(msg, hdrLen);
@@ -267,7 +293,10 @@ void RpcConnection::sendRpcReply(
     if (pendingMethodId == 15) {
         // A refused client (the reply closes the connection) never gets
         // past the gate, even if it sent more requests before the close
+        const bool wasCheckDone = isCompatCheckDone;
         isCompatCheckDone = !controller->Disconnect();
+        if (isCompatCheckDone && !wasCheckDone)
+            emit versionChecked();
         isNotifEnabled = controller->NotifEnabled();
 
         // The reply above is the last frame in v1: if it accepts v2, what
@@ -394,6 +423,14 @@ void RpcConnection::on_handshakeTimer_timeout()
             clientSock->peerPort(), tlsHandshakeMs_);
     fflush(stderr);
     dropConnection();
+}
+
+// Looked at here, in the thread of the connection: the server may not know yet
+// that it has passed
+void RpcConnection::onPlaceNeeded(quint64 connectionId)
+{
+    if (connectionId == peer_.connectionId && !isCompatCheckDone)
+        dropConnection();
 }
 
 // Closes now, without waiting for the client: on_clientSock_disconnected() ends
@@ -651,6 +688,7 @@ bool RpcConnection::serveOneRequest()
     }
 
     controller = new PbRpcController(req, resp);
+    controller->setPeer(peer_);
 
     //qDebug("before service->callmethod()");
 

@@ -141,17 +141,23 @@ void EngineScript::onLine(const QByteArray &line)
     }
 }
 
-void EngineScript::requestStop()
+bool EngineScript::requestStop()
 {
-    if (job_.isRunning()) {
-        stopRequested_ = true;
-        job_.requestStop();
-    }
+    // Not between the check and the reset of waitForEnd(): the flag would stay
+    // set, and the failure be told twice
+    QMutexLocker lock(&mutex_);
+    if (!job_.isRunning())
+        return false;
+    stopRequested_ = true;
+    job_.requestStop();
+    // the process of a broken run is stopped too, but it was not transmitting
+    return error_.isEmpty();
 }
 
 void EngineScript::waitForEnd()
 {
     job_.waitForEnd(-1);
+    QMutexLocker lock(&mutex_);
     stopRequested_ = false;
 }
 

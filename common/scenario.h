@@ -52,6 +52,7 @@ struct ScenarioPort {
     OstProto::TransmitMode mode = OstProto::kSequentialTransmit;
     QList<ScenarioStream> streams;
     bool streamStats = false; // turn them on, and report them
+    bool exactRates = false;  // only of an interleaved port
 
     bool receiveOnly() const { return streamStats && streams.isEmpty(); }
 };

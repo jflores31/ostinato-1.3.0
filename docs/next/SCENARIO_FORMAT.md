@@ -20,6 +20,7 @@ ostinato-cli schedule <scenario.json> [--speed Mbps]
 | `agent` | port | required | `host[:port]` of the drone, as `--drone` (port 7878 by default) |
 | `port` | port | required | a text: the id if it is a number, otherwise the exact name |
 | `transmit_mode` | port | optional | `sequential` (default) or `interleaved` |
+| `exact_rates` | port | optional | `true`, only with `interleaved`: each stream goes out within 1 % of its rate (see [Exact rates](#exact-rates)) |
 | `streams` | port | required | 1 to 100000 entries; with `stream_stats` `true` it may be missing or `[]` (see [Ports that receive](#ports-that-receive)) |
 | `stream_stats` | port | optional | `true`: turn **Stream Statistics** on in the port and report them |
 | `stream` | entry | required | the protobuf JSON of `OstProto::Stream`, with the field names of `common/protocol.proto`; `stream_id` is required |
@@ -135,7 +136,12 @@ These are fields of the stream (`common/protocol.proto`). They need a drone that
 - `validate --online` connects to each agent, finds each port and checks its speed and capabilities. Nothing is changed.
 - `run --scenario` checks every port of every agent before it changes any: the port exists, is not transmitting, has no streams (or `--replace-streams`), and its speed and capabilities fit; of a port that only receives, only that it exists and is not transmitting. Then it sets each port up and, when all are built, starts those that send in the order of the document. **The starts are not simultaneous:** they are one RPC call apart.
 - `--timeout` (300 s by default) is one for the whole run. When it passes, the ports still sending are stopped.
-- If something fails with ports already started, also the loss of an agent, the others are stopped. Ctrl+C ends the CLI, not the transmissions.
+- If something fails with ports already started, also the loss of an agent, the others are stopped.
+- **The ports that send are leased while the run lasts** ([SAFETY.md](SAFETY.md#port-leases)), if drone has leases: one lease per agent, asked for after every check and before any change, of 30 s and renewed by itself. The other users of that drone see `ostinato-cli: ` and the name of the scenario or streams file, without its folder. `run --streams` does the same.
+  - A port leased by somebody else is refused with exit code 4 and `error.code` `port_leased`, also one that only receives; the message names the owner. If one agent refuses, nothing changes in any of them.
+  - **Ending the CLI ends the transmissions:** after Ctrl+C, or if its computer goes down, drone stops them within 30 s and a second. With a drone without leases (1.3.0) they go on, as before.
+  - If somebody breaks the lease, drone stops the ports and the run ends with exit code 4 and `lease_expired`, without results, even if it happens after the last packet: the lease is given back only once the results have been read. The CLI then stops nothing on that agent, whose ports may be another one's.
+  - The same agent written in two ways (`127.0.0.1` and `localhost`) is two clients, and one refuses the ports of the other: write it always the same.
 - The streams stay on the ports when the run ends, and so does a transmit mode that the run changed.
 - `--token-file`, `--tls` and `--pin` are used for every agent: a scenario cannot yet span drones with different tokens or certificates.
 - **The token does not go where only the document says.** With a token (`--token-file` or `OSTINATO_DRONE_TOKEN`), each agent must be on this machine (`localhost`, `127.0.0.0/8`, `::1`), be named with `--allow-agent` (one per agent, port 7878 by default), or prove the certificate of `--tls --pin`. Otherwise the CLI connects to none and ends with exit code 2, `error.code` `agent_not_allowed` and the agents in `error.agents`. `validate` without `--online` lists the agents of a document without connecting. Without `--tls` the token travels in clear text to the agents you allow.
@@ -176,20 +182,21 @@ These are fields of the stream (`common/protocol.proto`). They need a drone that
 
 `schedule` says what the schedule of each `interleaved` port gives its streams, without connecting to any drone. `sequential` ports and disabled streams are left out.
 
-drone builds one turn of the schedule and repeats it. The step is the shortest gap between packets (or bursts) of the port, and the turn is the longest one, at least 1000 ns and at least 100 steps. So the rate of a stream is its packets in a turn divided by the turn, which is not always the rate asked for (Ostinato 1.3.0 does the same). With 1000, 7 and 5 pps the turn is 200 ms, the longest gap (5 pps): it holds 200, 2 and 1 packets. The stream of 7 pps sends at 0 and at 143 ms, and again when the turn starts over, so it goes out at 10 pps, 42.9 % over.
+drone builds one turn of the schedule and repeats it. The step is the shortest gap between packets (or bursts) of the port, and the turn is the longest one, at least 1000 ns and at least 100 steps. A stream that sends nothing (bursts of 0 packets, or a fixed length of 4 bytes or less, which is only the FCS) takes no part in either. So the rate of a stream is its packets in a turn divided by the turn, which is not always the rate asked for (Ostinato 1.3.0 does the same). With 1000, 7 and 5 pps the turn is 200 ms, the longest gap (5 pps): it holds 200, 2 and 1 packets. The stream of 7 pps sends at 0 and at 143 ms, and again when the turn starts over, so it goes out at 10 pps, 42.9 % over. `exact_rates` corrects it.
 
 `--speed` is the speed of the ports in Mbps. `line_percent` rates need it, and so does the load of the line, `line_load_pct` (`null` without it). A load over 100 % means the port cannot keep up: drone sends the list in order and no faster than the line, so the turn is taken to be longer in that proportion, and the rates and the gaps are given for that longer turn. It is an estimate. The report counts frames of 4 bytes or less (FCS included), which drone does not send.
 
 The report of that example, with only the first of its three streams:
 
 ```json
-{"command":"schedule","ok":true,"ports":[{"agent":"127.0.0.1:7878","port":"1","turn_ns":200000000,
+{"command":"schedule","ok":true,"ports":[{"agent":"127.0.0.1:7878","port":"1","exact_rates":false,"turn_ns":200000000,
  "fairness":0.9697,"line_load_pct":null,"order_hash":"87b542f55cdb9ea7","starvation":false,
  "streams":[{"stream_id":1,"packets":200,"target_pps":1000,"scheduled_pps":1000,"deviation_pct":0,"max_gap_ns":1000000,"starved":false}]}]}
 ```
 
 | Key | What it holds |
 |---|---|
+| `exact_rates` | that of the port in the document |
 | `turn_ns` | duration of the turn |
 | `fairness` | Jain's index of scheduled / asked rate, 1 when all get the same share; streams at top speed do not count, unless all are |
 | `order_hash` | FNV-1a (64 bits) of the order of the packets of a turn: the same schedule gives the same value |
@@ -201,6 +208,16 @@ The report of that example, with only the first of its three streams:
 | `starved` | `max_gap_ns` is over twice the period asked |
 
 A deviation or a starved stream is not an error (exit code 0). A scenario with no `interleaved` port gives exit code 2 and `no_interleaved_port`; a turn of more than 10 000 000 packets, or of more than 1 000 000 000 steps multiplied by streams, 2 and `schedule_too_long`; a problem of a stream, `invalid_scenario` as below.
+
+### Exact rates
+
+With `"exact_rates": true` the turn is 1 to 100 times the longest gap, and never shorter than the usual one: the first of them that leaves every stream within 1 % of its rate. With 1000, 7 and 5 pps it is 1 s, and it holds 1000, 7 and 5 packets.
+
+- The list is longer, up to 100 times, and so is the memory it takes. If it does not fit, the transmit fails as any list that does not fit: drone never goes back to the usual schedule by itself.
+- Over some 100 Mpps the gaps, which are whole nanoseconds, are already more than 1 % away. Then drone takes the closest turn, and `deviation_pct` says how far it is.
+- The 1 % is that of the schedule. A busy machine makes the whole port late, every stream by the same proportion, and drone does not make up for a wait that took too long: with this option as without it.
+- It is a setting of the port (`Port.exact_interleaved_rates`), off by default. `run --scenario` turns it off in an interleaved port without the key, so that the result does not depend on what the port had; `run --streams` leaves it as it is, as it does with the mode.
+- It needs a drone that announces `exact_interleaved_rates`. Ostinato 1.3.0 does not: the scenario is refused with `unsupported_feature`, before anything changes.
 
 ## Issues
 

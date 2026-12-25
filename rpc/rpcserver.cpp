@@ -19,9 +19,18 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "rpcserver.h"
 
+#include "authpause.h"
 #include "rpcconn.h"
 
+#include <QTcpSocket>
 #include <QThread>
+
+#ifdef Q_OS_WIN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <sys/socket.h>
+#endif
 
 RpcServer::RpcServer(bool perConnLogs)
 {
@@ -62,10 +71,26 @@ bool RpcServer::registerService(::google::protobuf::Service *service,
 
 void RpcServer::incomingConnection(qintptr socketDescriptor)
 {
+    // The limit is looked at before there is a thread. A peer the system cannot
+    // name (no key) counts only in the total
+    QHostAddress peer;
+    sockaddr_storage address;
+    socklen_t size = sizeof(address);
+    if (getpeername(socketDescriptor,
+                    reinterpret_cast<sockaddr *>(&address), &size) == 0)
+        peer = QHostAddress(reinterpret_cast<const sockaddr *>(&address));
+    const QHostAddress key = peerKey(peer);
+    if (!makeRoom(key)) {
+        refuseConnection(socketDescriptor, peer);
+        return;
+    }
+
     QThread *thread = new QThread;
     RpcConnection *conn = new RpcConnection(socketDescriptor, service,
+                                            versionCheckTimeoutMs_,
                                             tlsMode_, tlsConfig_,
-                                            tlsHandshakeTimeoutMs_);
+                                            tlsHandshakeTimeoutMs_,
+                                            ++lastConnectionId_);
 
     thread->setObjectName("RPC");
     conn->moveToThread(thread);
@@ -83,20 +108,106 @@ void RpcServer::incomingConnection(qintptr socketDescriptor)
             conn, SLOT(sendNotification(int, SharedProtobufMessage)));
     connect(this, SIGNAL(closed()), thread, SLOT(quit()));
 
-    // conn emits closed() from its own thread: this connection is queued
-    connections_++;
+    // conn emits closed() and versionChecked() from its own thread, and takes
+    // placeNeeded() in it: these connections are queued
+    open_[lastConnectionId_].key = key;
     connect(conn, &RpcConnection::closed, this,
-            &RpcServer::onConnectionClosed);
+            [this, id = lastConnectionId_]() { onConnectionClosed(id); });
+    connect(conn, &RpcConnection::versionChecked, this,
+            [this, id = lastConnectionId_]() {
+                const auto it = open_.find(id);
+                if (it == open_.end())
+                    return;
+                it->checked = true;
+                it->leaving = false;    // if it was told to leave, it stays
+            });
+    connect(this, &RpcServer::placeNeeded, conn, &RpcConnection::onPlaceNeeded);
 
     thread->start();
 }
 
-void RpcServer::onConnectionClosed()
+// With drone full, the oldest connection that has not passed checkVersion goes,
+// of the address of the new one if that is the limit that is reached: who holds
+// places without the token does not keep out who has it
+bool RpcServer::makeRoom(const QHostAddress &key)
 {
-    Q_ASSERT(connections_ > 0);
-    if (connections_ > 0)
-        connections_--;
+    // A peer with no key is of no address: none of the "fromPeer" count it
+    int staying = 0, stayingFromPeer = 0, fromPeer = 0;
+    quint64 silent = 0, silentFromPeer = 0;     // the oldest ones; 0: none
+    for (auto it = open_.cbegin(); it != open_.cend(); ++it) {
+        const bool samePeer = !key.isNull() && it->key == key;
+        fromPeer += samePeer;
+        if (it->leaving)    // its place is as good as free
+            continue;
+        staying++;
+        stayingFromPeer += samePeer;
+        if (it->checked)
+            continue;
+        if (!silent)
+            silent = it.key();
+        if (samePeer && !silentFromPeer)
+            silentFromPeer = it.key();
+    }
 
-    if (connections_ == 0)
+    // The places are not free until those leaving end
+    if (open_.size() >= kMaxConnections + kLeavingMargin
+            || fromPeer >= kMaxConnectionsPerPeer + kLeavingMargin)
+        return false;
+
+    quint64 leaves;
+    if (stayingFromPeer >= kMaxConnectionsPerPeer)
+        leaves = silentFromPeer;
+    else if (staying >= kMaxConnections)
+        leaves = silent;
+    else
+        return true;
+    if (!leaves)
+        return false;
+
+    Open &open = open_[leaves];
+    open.leaving = true;
+    if (maySayFull()) {
+        fprintf(stderr, "Too many connections open (limit: %d, and %d from one "
+                "address): closing the oldest one that did not pass the version "
+                "check, from %s\n", kMaxConnections, kMaxConnectionsPerPeer,
+                qPrintable(open.key.toString()));
+        fflush(stderr);
+    }
+    emit placeNeeded(leaves);
+    return true;
+}
+
+bool RpcServer::maySayFull()
+{
+    if (refusalSaid_.isValid() && refusalSaid_.elapsed() < 60000)
+        return false;
+    refusalSaid_.start();
+    return true;
+}
+
+// The one over the limit: closed with no reply. It is not a connection of the
+// server: no number, no count, no signal
+void RpcServer::refuseConnection(qintptr socketDescriptor,
+                                 const QHostAddress &peer)
+{
+    QTcpSocket socket;  // takes the descriptor, and closes it
+    socket.setSocketDescriptor(socketDescriptor);
+    socket.abort();
+
+    if (!maySayFull())
+        return;
+    fprintf(stderr, "Connection from %s refused: too many open (limit: %d, and "
+            "%d from one address)\n", qPrintable(peer.toString()),
+            kMaxConnections, kMaxConnectionsPerPeer);
+    fflush(stderr);
+}
+
+void RpcServer::onConnectionClosed(quint64 connectionId)
+{
+    open_.remove(connectionId);
+
+    emit connectionClosed(connectionId);
+
+    if (open_.isEmpty())
         emit lastClientDisconnected();
 }

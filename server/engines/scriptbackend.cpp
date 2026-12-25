@@ -19,8 +19,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "framevalueattrib.h"
 #include "jobstore.h"
+#include "packetlistcount.h"    // interleavedUsableRate()
 #include "pcapbackend.h"    // packetListErrorText()
 #include "protocolmanager.h"
+#include "settings.h"
 #include "streambase.h"
 
 #include <QSettings>
@@ -39,6 +41,51 @@ EngineCounters countersOf(const QList<quint64> &values)
 {
     return {values.value(0), values.value(1), values.value(2), values.value(3),
             values.value(4), values.value(5)};
+}
+
+// Why Safety/ of drone.ini refuses the streams; empty if it does not. drone
+// does not see what an engine sends, but its frames are of fixed length, so the
+// rates of the streams tell how much
+QString safetyRefusal(const SafetyPolicy &safety,
+                      const QList<const StreamBase*> &streams,
+                      OstProto::TransmitMode mode)
+{
+    if (!safety.targets.isEmpty())
+        return QString("drone cannot see the frames of this engine, and %1 in "
+                       "drone.ini sets a limit")
+            .arg(kSafetyAllowedTargetsKey);
+
+    const bool interleaved = mode == OstProto::kInterleavedTransmit;
+    bool loop = false;
+    double packets = 0, bytes = 0;  // per second, of all the streams
+    QByteArray frame(kMaxDronePktSize, 0);
+    for (const StreamBase *stream : streamsToSend(streams, mode, &loop)) {
+        const bool bursts = stream->sendUnit() == StreamBase::e_su_bursts;
+        const double rate = interleavedUsableRate(
+                bursts ? stream->burstRate() : stream->packetRate())
+            * (bursts ? double(stream->burstSize()) : 1);   // packets/s
+        const double streamBytes = rate * double(AbstractPort::wireBytes(
+            stream->frameValue(reinterpret_cast<uchar*>(frame.data()),
+                               int(frame.size()), 0)));
+        packets += rate;
+        bytes += streamBytes;
+
+        // One at a time in sequential mode; a rate of 0 is top speed in both
+        if (!interleaved || rate == 0) {
+            const QString problem = safety.rateProblem(rate, streamBytes,
+                                                       rate > 0 ? 1 : 0);
+            if (!problem.isEmpty())
+                return QString("stream %1 %2")
+                    .arg(QString::number(stream->id()), problem);
+        }
+    }
+
+    if (interleaved && packets > 0) {
+        const QString problem = safety.rateProblem(packets, bytes, 1);
+        if (!problem.isEmpty())
+            return "the schedule of the port " + problem;
+    }
+    return QString();
 }
 
 } // namespace
@@ -113,10 +160,15 @@ BackendResult ScriptBackend::prepare()
                            int(buf.size()), 0, &attrib);
         errorFlags |= int(attrib.errorFlags);
     }
-    job_.moveTo(JobState::Preparing);
 
     OstProto::Port port;
     port_->protoDataCopyInto(&port);
+    const QString refusal = safetyRefusal(port_->safetyPolicy(), all,
+                                          port.transmit_mode());
+    if (!refusal.isEmpty())
+        return fail(refusal);
+    job_.moveTo(JobState::Preparing);
+
     QString problem, code;
     const QByteArray script =
         makeJob(all, port.transmit_mode(), &problem, &code);
@@ -152,14 +204,21 @@ BackendResult ScriptBackend::start()
         job_.moveTo(JobState::Failed, why);
         return {false, why, {}};
     }
+    QMutexLocker lock(&runMutex_);
     run_ = std::move(run);
     return {};
 }
 
-void ScriptBackend::requestStop()
+std::shared_ptr<EngineScript> ScriptBackend::sharedRun() const
 {
-    if (run_)
-        run_->requestStop();
+    QMutexLocker lock(&runMutex_);
+    return run_;
+}
+
+bool ScriptBackend::requestStop()
+{
+    const std::shared_ptr<EngineScript> run = sharedRun();
+    return run && run->requestStop();
 }
 
 // Waits for the final counters. What broke is told by the call that stops
@@ -187,7 +246,8 @@ JobState ScriptBackend::state() const
 
 bool ScriptBackend::isStarting() const
 {
-    return run_ && run_->isStarting();
+    const std::shared_ptr<EngineScript> run = sharedRun();
+    return run && run->isStarting();
 }
 
 bool ScriptBackend::isTransmitting() const
@@ -225,7 +285,11 @@ void ScriptBackend::retire()
         return;
     total_ = counters();
     lastSeconds_ = lastDuration();
-    run_.reset();
+    // The run has ended: stop() waited for it. So a copy that another thread
+    // still holds can be destroyed there without waiting for a process
+    std::shared_ptr<EngineScript> old;  // destroyed outside the mutex
+    QMutexLocker lock(&runMutex_);
+    old.swap(run_);
 }
 
 BackendStats ScriptBackend::snapshot() const

@@ -20,17 +20,23 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _SERVER_ABSTRACT_PORT_H
 #define _SERVER_ABSTRACT_PORT_H
 
+#include "../common/framevalueattrib.h"
 #include "../common/protocol.pb.h"
+#include "safetypolicy.h"
 #include "seqtracker.h"
 #include "streamstats.h"
 #include "streamtiming.h"
 #include "txpacket.h"
 
+#include <QHostAddress>
 #include <QList>
 #include <QReadWriteLock>
+#include <QSet>
 #include <QtGlobal>
 
+#include <atomic>
 #include <limits.h>
+#include <optional>
 
 class DeviceManager;
 struct InterfaceInfo;
@@ -40,6 +46,20 @@ class StreamBase;
 
 // TODO: send notification back to client(s)
 #define Xnotify qWarning
+
+// Where the frames of a packet list go, for the audit log
+struct TargetSummary
+{
+    // shortcut: what is past this many distinct ones is not counted, only
+    // told (more_targets); raise it if a log has to hold more
+    static constexpr int kMax = 10000;
+    void add(const uchar *frame, int length);
+
+    QString first;                  // empty: no frame has a destination
+    QSet<QHostAddress> targets;
+    bool more = false;              // there were more than kMax
+    QSet<size_t> nonIp, unreadable; // a hash of each distinct frame
+};
 
 class AbstractPort
 {
@@ -119,6 +139,27 @@ public:
             uint repeatInterval) = 0;
     virtual int updatePacketList();
 
+    // The limits of drone.ini: given before drone listens, never changed
+    void setSafetyPolicy(SafetyPolicy policy) { safety_ = std::move(policy); }
+    const SafetyPolicy &safetyPolicy() const { return safety_; }
+    // Why the last packet list was refused by them; empty if it was not
+    const QString &safetyProblem() const { return safetyProblem_; }
+    // Whether the frames the port sends can be read as Ethernet
+    virtual bool framesAreEthernet() const { return true; }
+
+    // From now on each packet list is built with its summary, as the audit log
+    // needs
+    void keepTargetSummary() { keepTargets_ = true; }
+    // Of the last packet list; nullptr if it was not read
+    const TargetSummary* targetSummary() const {
+        return targets_ ? &*targets_ : nullptr;
+    }
+
+    // Set while drone wants to stop this port and waits for its lock, so that
+    // a long call that holds it gives way. Any thread
+    void setStopWanted(bool wanted) { stopWanted_ = wanted; }
+    bool stopWanted() const { return stopWanted_; }
+
     // Packet list memory limit in bytes (0 = no limit), and whether the last
     // packet list build stopped at it
     virtual void setPacketListMemoryLimit(quint64 /*bytes*/) {}
@@ -127,10 +168,15 @@ public:
 
     // Largest packet of the packet list, in bytes
     static const int kMaxPktSize = 16384;
+    // Bytes on the line of a frame of 'length' without its FCS
+    static quint64 wireBytes(int length);
 
     virtual void startTransmit() = 0;
     virtual void stopTransmit() = 0;
     virtual bool isTransmitOn() = 0;
+    // Asks the transmit to end and does not wait; false if there was none. Any
+    // thread, with no lock of the port, but not while startTransmit() runs
+    virtual bool requestStop() { return false; }
     virtual double lastTransmitDuration() = 0;
     // Rate of the last transmit, window by window
     virtual TxWindowStats txWindows() { return {}; }
@@ -167,7 +213,8 @@ public:
     virtual int sendEmulationPacket(PacketBuffer *pktBuf) = 0;
 
     void clearDeviceNeighbors();
-    void resolveDeviceNeighbors();
+    // False if left half done, because of stopWanted()
+    bool resolveDeviceNeighbors();
 
     quint64 deviceMacAddress(int streamId, int frameIndex);
     quint64 neighborMacAddress(int streamId, int frameIndex);
@@ -185,6 +232,12 @@ protected:
     // list and returns the error to report, FrameValueAttrib::MemoryLimitError
     // if the packet list memory limit was reached, OutOfMemoryError if not
     int packetListAppendFailed();
+
+    // For a list the safety policy refuses: empties it, keeps why and returns
+    // the flag
+    int refusePacketList(FrameValueAttrib::ErrorFlag flag,
+                         const QString &problem);
+    QString targetProblem(const uchar *frame, int length, uint streamId) const;
 
     bool isUsable_;
     OstProto::Port          data_;
@@ -209,6 +262,12 @@ private:
             double txDuration, OstProto::StreamStatsList *stats);
 
     bool    isSendQueueDirty_;
+    std::atomic<bool> stopWanted_{false};
+
+    SafetyPolicy safety_;
+    QString safetyProblem_;
+    bool keepTargets_{false};
+    std::optional<TargetSummary> targets_;
 
     uchar   pktBuf_[kMaxPktSize];
 

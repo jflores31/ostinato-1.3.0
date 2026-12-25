@@ -500,8 +500,9 @@ void MainWindow::reportLocalServerError()
                         .arg(QCoreApplication::applicationDirPath()));
     if (localServer_->exitCode() == 1)
         errorStr.append(tr("<p>The drone program was not able to bind to "
-                           "TCP port 7878 - maybe a drone process is already "
-                           "running?</p>"));
+                           "TCP port 7878 (maybe a drone process is already "
+                           "running?), or it does not accept a setting of "
+                           "drone.ini.</p>"));
 #ifdef Q_OS_WIN32
     // drone delay-loads wpcap.dll/Packet.dll: without Npcap it does not fail
     // to load but at the first pcap call, with the delay-load exception

@@ -37,6 +37,11 @@ namespace OstProto {
 class DeviceManager
 {
 public:
+    // Limits of what clients ask for: the sum of the devices of the groups of
+    // a port, and its groups
+    static constexpr quint64 kMaxDevicesPerPort = 65536;
+    static constexpr int kMaxDeviceGroupsPerPort = 4096;
+
     DeviceManager(AbstractPort *parent = 0);
     ~DeviceManager();
 
@@ -46,9 +51,13 @@ public:
     const OstProto::DeviceGroup* deviceGroupAtIndex(int index);
     const OstProto::DeviceGroup* deviceGroup(uint deviceGroupId);
 
-    bool addDeviceGroup(uint deviceGroupId);
+    // False, with 'error' set and nothing changed, if it is refused
+    bool addDeviceGroup(uint deviceGroupId, QString *error);
     bool deleteDeviceGroup(uint deviceGroupId);
-    bool modifyDeviceGroup(const OstProto::DeviceGroup *deviceGroup);
+    bool modifyDeviceGroup(const OstProto::DeviceGroup *deviceGroup,
+                           QString *error);
+    // Whether 'deviceGroup' asks for more devices than the group has now
+    bool grows(const OstProto::DeviceGroup &deviceGroup) const;
 
     int deviceCount();
     void getDeviceList(OstProto::PortDeviceList *deviceList);
@@ -68,6 +77,8 @@ public:
 private:
     enum Operation { kAdd, kDelete };
 
+    static quint64 requestedDevices(const OstProto::DeviceGroup &deviceGroup);
+    QList<Device*> devicesInVlans(const DeviceKey &bcastKey) const;
     Device* originDevice(PacketBuffer *pktBuf);
     void enumerateDevices(
             const OstProto::DeviceGroup *deviceGroup,
@@ -79,9 +90,9 @@ private:
 
     QMutex listLock_; // protects all the lists
     QHash<uint, OstProto::DeviceGroup*> deviceGroupList_;
+    quint64 requestedDevices_ = 0; // by all the groups
     QHash<DeviceKey, Device*> deviceList_; // fast access to devices
     QMap<DeviceKey, Device*> sortedDeviceList_; // sorted access to devices
-    QMultiHash<DeviceKey, Device*> bcastList_;
     QHash<quint16, uint> tpidList_; // Key: TPID, Value: RefCount
 
     QList<Device*> hostDeviceList_;

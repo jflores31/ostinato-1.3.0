@@ -79,7 +79,10 @@ struct BackendStats {
 };
 
 // One per port, which keeps the streams; used under the lock of the port. The
-// const methods run under the read lock, so they change nothing.
+// const methods run under the read lock, so they change nothing. Two methods can
+// also be called without the lock, from any thread, and do not wait:
+// requestStop() and isStarting(). Whoever calls them so has to keep a start()
+// from running meanwhile.
 class TrafficBackend {
 public:
     virtual ~TrafficBackend() = default;
@@ -94,7 +97,8 @@ public:
 
     // For an engine that starts, stops or fails on its own time
     virtual bool isStarting() const { return false; }
-    virtual void requestStop() {}         // idempotent, does not block
+    // idempotent, does not block; true if there was a transmit to stop
+    virtual bool requestStop() { return false; }
     // why the last transmission broke; empty if it did not
     virtual QString failure() const { return {}; }
 };

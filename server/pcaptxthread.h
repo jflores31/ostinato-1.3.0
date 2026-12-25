@@ -65,6 +65,9 @@ public:
 
     void start();
     void stop();
+    // Asks run() to end and does not wait; false if it does not transmit. Any
+    // thread, but not while start() runs, which clears the request
+    bool requestStop();
     bool isRunning();
     double lastTxDuration();
     TxWindowStats txWindows() const { return windows_.stats(); }
@@ -80,6 +83,7 @@ private:
     static void udelay(unsigned long usec);
     int sendQueueTransmit(pcap_t *p, PacketSequence *seq,
             qint64 &overHead, int sync);
+    quint64 packetSetSize(int first) const;
     void updateTxStreamStats();
     void updateSendQueueUsable();
 
@@ -97,10 +101,10 @@ private:
     int repeatSequenceStart_;
     quint64 repeatSize_;
     quint64 packetCount_;
+    qint64 setDelay_{0};    // usecs to wait after the current packet set
 
     QList<PacketSequence*> packetSequenceList_;
     PacketListMemory packetListMemory_;
-    quint64 packetListSize_; // count of pkts in packet List including repeats
 
     int returnToQIdx_;
     quint64 loopDelay_; // in nanosecs

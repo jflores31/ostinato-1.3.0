@@ -343,6 +343,11 @@
     <string>Port Configuration ...</string>
    </property>
   </action>
+  <action name="actionBreak_Lease">
+   <property name="text">
+    <string>Break Lease...</string>
+   </property>
+  </action>
  </widget>
  <customwidgets>
   <customwidget>

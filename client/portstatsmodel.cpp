@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QPainter>
 #include <QPalette>
 #include <QPixmapCache>
+#include <QTextDocument>
 #include <QTimer>
 
 enum {
@@ -111,6 +112,20 @@ QVariant PortStatsModel::data(const QModelIndex &index, int role) const
 
     OstProto::PortStats stats = pgl->mPortGroups.at(pgidx)
                                         ->mPorts[pidx]->getStats();
+    // The owner of a lease comes from the network: never read as rich text.
+    // Said by the user row, which the statistics window hides, and by the
+    // status row, which it shows
+    const QString owner =
+        pgl->mPortGroups.at(pgidx)->mPorts[pidx]->leaseOwner();
+    const QString lease =
+        owner.isEmpty() ? QString() : tr("Leased by %1").arg(owner);
+    if (!lease.isEmpty() && (row == e_INFO_USER || row == e_COMBO_STATE)) {
+        if (role == Qt::AccessibleDescriptionRole)
+            return lease;
+        if (role == Qt::ToolTipRole && row == e_INFO_USER)
+            return Qt::convertFromPlainText(lease);
+    }
+
     // Check role
     if (role == Qt::DisplayRole)
     {
@@ -236,6 +251,9 @@ QVariant PortStatsModel::data(const QModelIndex &index, int role) const
             if (stats.state().is_capture_on())
                 tooltip.append("<br/><img src=':/icons/sound_none.png' alt=''/>"
                                " Capture On");
+            if (!lease.isEmpty()) // 'pre': the owner as it is, spaces too
+                tooltip.append("<br/><span style='white-space: pre'>"
+                               + lease.toHtmlEscaped() + "</span>");
             return tooltip;
         }
         else

@@ -17,6 +17,8 @@
 #include <QFile>
 #include <QGroupBox>
 #include <QLabel>
+#include <QFontDatabase>
+#include <QHeaderView>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QLoggingCategory>
@@ -27,7 +29,9 @@
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QStyle>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QTextEdit>
 #include <QToolBox>
@@ -161,6 +165,8 @@ private slots:
     void toolBoxPagesLookAsElsewhere();
     void inputBoundariesContrast_data();
     void inputBoundariesContrast();
+    void streamStatsHeadersFit_data();
+    void streamStatsHeadersFit();
 
 private:
     QTemporaryDir dir_;
@@ -509,6 +515,103 @@ void TestThemeManager::inputBoundariesContrast()
     }
     QVERIFY2(low.isEmpty(), qPrintable("input boundaries below 3:1: "
                                        + low.join(", ")));
+}
+
+void TestThemeManager::streamStatsHeadersFit_data()
+{
+    inputBoundariesContrast_data();
+}
+
+// The titles of the stream statistics, of two lines, are not cut at the width
+// that resizeColumnsToContents() gives them nor at the height of the header
+void TestThemeManager::streamStatsHeadersFit()
+{
+    QFETCH(QString, theme);
+
+    // Inter at the system size, as main.cpp sets it
+    const QFont systemFont = QApplication::font();
+    const auto restoreFont = qScopeGuard([&] { QApplication::setFont(systemFont); });
+    const int inter = QFontDatabase::addApplicationFont(
+            QCoreApplication::applicationDirPath() + "/fonts/Inter-Regular.ttf");
+    QVERIFY(inter >= 0);
+    QFont font = systemFont;
+    font.setFamily(QFontDatabase::applicationFontFamilies(inter).value(0));
+    QApplication::setFont(font);
+
+    ThemeManager themes;
+    const auto removeTheme = qScopeGuard([&themes] { themes.setTheme("default"); });
+    themes.setTheme(theme);
+
+    // Those of client/streamstatsmodel.cpp
+    QStringList titles{
+        "Total\nTx Pkts", "Total\nRx Pkts", "Total\nPkt Loss",
+        "Total\nDuplicates", "Total\nReordered", "Total\nLate",
+        "Duration\n(secs)", "Avg\nTx PktRate", "Avg\nRx PktRate",
+        "Avg\nTx BitRate", "Avg\nRx BitRate", "Avg\nLatency",
+        "Avg\nJitter", "p99\nLatency", "Max\nIPDV"};
+    for (const char *stat : {"Tx Pkts", "Rx Pkts", "Tx Bytes", "Rx Bytes"})
+        titles << QString("Port 0-0\n%1").arg(stat);
+    QStandardItemModel model(1, int(titles.size()));
+    model.setHorizontalHeaderLabels(titles);
+    for (int i = 0; i < titles.size(); i++)
+        model.setItem(0, i, new QStandardItem("0"));
+
+    QTableView view;
+    view.setObjectName("streamStats");
+    view.setModel(&model);
+    view.resize(4000, 200);
+    view.show();
+    view.resizeColumnsToContents();
+    QHeaderView *header = view.horizontalHeader();
+
+    // The size of what the title paints: where the section differs from
+    // itself without a title
+    const auto ink = [&](int i) {
+        const auto section = [&] {
+            return drawn(header->viewport()).copy(
+                    header->sectionViewportPosition(i), 0,
+                    header->sectionSize(i), header->height());
+        };
+        const QImage titled = section();
+        model.setHeaderData(i, Qt::Horizontal, QStringLiteral(" "));
+        const QImage blank = section();
+        model.setHeaderData(i, Qt::Horizontal, titles.at(i));
+        int left = titled.width(), right = -1;
+        int top = titled.height(), bottom = -1;
+        for (int y = 0; y < titled.height(); y++) {
+            for (int x = 0; x < titled.width(); x++) {
+                if (titled.pixel(x, y) != blank.pixel(x, y)) {
+                    left = qMin(left, x);
+                    right = qMax(right, x);
+                    top = qMin(top, y);
+                    bottom = qMax(bottom, y);
+                }
+            }
+        }
+        return QSize(right - left + 1, bottom - top + 1);
+    };
+
+    QStringList cut;
+    for (int i = 0; i < titles.size(); i++) {
+        const int width = header->sectionSize(i);
+        const QSize shown = ink(i);
+        header->resizeSection(i, width + 200);
+        header->setFixedHeight(100);
+        view.resize(4000, 300);     // the view gives the header its height
+        const QSize whole = ink(i);
+        header->resizeSection(i, width);
+        header->setMinimumHeight(0);
+        header->setMaximumHeight(QWIDGETSIZE_MAX);
+        view.resize(4000, 200);
+        QVERIFY(shown.width() > 0);
+        if (whole != shown) {
+            cut << QString("%1: %2x%3 of %4x%5 px").arg(
+                    QString(titles.at(i)).replace('\n', ' '))
+                    .arg(shown.width()).arg(shown.height())
+                    .arg(whole.width()).arg(whole.height());
+        }
+    }
+    QVERIFY2(cut.isEmpty(), qPrintable(cut.join("; ")));
 }
 
 void TestThemeManager::registersOnlyCurrentTheme()

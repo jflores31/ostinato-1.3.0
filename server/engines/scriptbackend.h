@@ -27,6 +27,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QByteArray>
 #include <QList>
+#include <QMutex>
 #include <QString>
 
 #include <memory>
@@ -36,7 +37,8 @@ class QSettings;
 class StreamBase;
 
 // It does not own the EnginePort, which must outlive it. Used under the lock of
-// the port; the const methods can be called from several threads at once
+// the port, but for requestStop() and isStarting(); the const methods can be
+// called from several threads at once
 class ScriptBackend : public TrafficBackend, public EngineRun
 {
 public:
@@ -54,7 +56,7 @@ public:
     JobState state() const override;
     void cleanup() override;
     bool isStarting() const override;
-    void requestStop() override;
+    bool requestStop() override;
     QString failure() const override;
 
     bool isTransmitting() const override;
@@ -78,6 +80,8 @@ protected:
 private:
     QList<const StreamBase*> streams() const;
     void retire();  // keeps what the last transmission counted
+    // run_, for whoever has no lock of the port
+    std::shared_ptr<EngineScript> sharedRun() const;
 
     EnginePort *port_;
     JobStore *jobStore_ = nullptr;
@@ -86,6 +90,8 @@ private:
     EngineCounters total_;      // of the transmissions before run_
     double lastSeconds_ = 0;    // of the transmission before run_
     std::shared_ptr<EngineScript> run_;     // one transmission
+    // Held to change run_, and by sharedRun()
+    mutable QMutex runMutex_;
 };
 
 // The enabled streams that are sent, in order; in sequential mode *loop says

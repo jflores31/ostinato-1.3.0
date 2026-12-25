@@ -1,5 +1,6 @@
 # Protobuf RPC layer. Uses protobuf generic services.
 add_library(pbrpc STATIC
+    authpause.h
     pbhelper.h
     pbqtio.h
     pbrpcchannel.h

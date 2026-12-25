@@ -86,7 +86,7 @@ bool NativeFileFormat::open(
 {
     QFile file(fileName);
     QByteArray buf;
-    int size, contentOffset, contentSize;
+    int size, metaSize, contentOffset, contentSize;
     quint32 calcCksum;
     OstProto::FileMagic magic;
     OstProto::FileChecksum cksum, zeroCksum;
@@ -100,9 +100,12 @@ bool NativeFileFormat::open(
     if (file.size() < kFileMinSize)
         goto _checksum_missing;
 
+    if (file.size() > kMaxFileSize)
+        goto _too_large;
+
     buf.resize(file.size());
     size = file.read(buf.data(), buf.size());
-    if (size < 0)
+    if (size != buf.size())
         goto _read_fail;
 
     Q_ASSERT(file.atEnd());
@@ -149,9 +152,9 @@ bool NativeFileFormat::open(
         goto _cksum_verify_fail;
 
     // Parse the metadata first before we parse the full contents
+    metaSize = fileMetaSize((quint8*)buf.constData(), size, size);
     if (!meta.ParseFromArray(
-                (void*)(buf.constData() + kFileMetaDataOffset),
-                fileMetaSize((quint8*)buf.constData(), size)))
+                (void*)(buf.constData() + kFileMetaDataOffset), metaSize))
     {
         goto _metadata_parse_fail;
     }
@@ -184,11 +187,15 @@ bool NativeFileFormat::open(
 
     Q_ASSERT(meta.data().format_version_major() == kFileFormatVersionMajor);
 
-    // ByteSizeLong() does not include the Tag/Key, so we add 2 for that
-    contentOffset = kFileMetaDataOffset + int(meta.data().ByteSizeLong()) + 2;
+    // What the meta data takes in the file, which writing it again may not give
+    contentOffset = kFileMetaDataOffset + metaSize;
     contentSize = size - contentOffset - kFileChecksumSize;
     qDebug("%s: content offset/size = %d/%d", __FUNCTION__,
             contentOffset, contentSize);
+
+    // Negative if the meta data takes the checksum too
+    if (contentSize < 0)
+        goto _content_parse_fail;
 
     // Parse full contents
     if (!content.ParseFromArray(
@@ -254,6 +261,10 @@ _read_fail:
     goto _fail;
 _checksum_missing:
     error = QString(tr("%1 is too small (missing checksum)")).arg(fileName);
+    goto _fail;
+_too_large:
+    error = QString(tr("%1 is larger than 1 GiB, the most that Ostinato opens"))
+                .arg(fileName);
     goto _fail;
 _magic_missing:
     error = QString(tr("%1 is too small (missing magic value)"))
@@ -420,14 +431,18 @@ bool NativeFileFormat::isNativeFileFormat(
 
     // Assume tag/length for MetaData will fit in 8 bytes
     buf = file.peek(kFileMagicOffset + kFileMagicSize + 8);
-    if (!magic.ParseFromArray((void*)(buf.constData() + kFileMagicOffset),
-                kFileMagicSize))
+    if (buf.size() < kFileMagicSize
+            || !magic.ParseFromArray(
+                (void*)(buf.constData() + kFileMagicOffset), kFileMagicSize))
         goto _close_exit;
 
     if (magic.value() == kFileMagicValue) {
         OstProto::FileMeta meta;
-        int metaSize = fileMetaSize((quint8*)buf.constData(), buf.size());
-        buf = file.peek(kFileMagicOffset + kFileMagicSize + metaSize);
+        int metaSize = fileMetaSize((quint8*)buf.constData(), buf.size(),
+                                    qMin(file.size(), kMaxFileSize));
+        buf = file.peek(kFileMetaDataOffset + metaSize);
+        if (buf.size() < kFileMetaDataOffset + metaSize)
+            goto _close_exit;
         if (!meta.ParseFromArray(
                 (void*)(buf.constData() + kFileMetaDataOffset), metaSize)) {
             qDebug("%s: File MetaData\n%s", __FUNCTION__,
@@ -461,48 +476,37 @@ void NativeFileFormat::initFileMetaData(OstProto::FileMetaData &metaData)
         ->property("revision").toString().toUtf8().constData());
 }
 
-int NativeFileFormat::fileMetaSize(const quint8* file, int size)
+int NativeFileFormat::fileMetaSize(const quint8* file, int size,
+                                   qint64 fileSize)
 {
     int i = kFileMetaDataOffset;
-    uint result, shift;
     const int kWireTypeLengthDelimited = 2;
+
+    // A varint of 32 bits, which takes up to 5 bytes
+    auto varint = [&](quint64 &value) {
+        value = 0;
+        for (int shift = 0; shift < 35 && i < size; shift += 7) {
+            const quint8 byte = file[i++];
+            value |= quint64(byte & 0x7f) << shift;
+            if (!(byte & 0x80)) // MSB == 0?
+                return true;
+        }
+        return false;
+    };
 
     // An embedded Message field is encoded as
     // <Key> <Length> <Serialized-Value>
     // See Protobuf Encoding for more details
-
-    // Decode 'Key' varint
-    result = 0;
-    shift = 0;
-    while (i < size) {
-      quint8 byte = file[i++];
-      result |= (byte & 0x7f) << shift;
-      if (!(byte & 0x80)) // MSB == 0?
-        break;
-      shift += 7;
-    }
-
-    if (i >= size)
+    quint64 key, length;
+    if (!varint(key)
+            || key != ((OstProto::File::kMetaDataFieldNumber << 3)
+                        | kWireTypeLengthDelimited)
+            || !varint(length)
+            // signed: size() of what is not a regular file is 0
+            || qint64(length) > fileSize - i)
         return 0;
 
-    Q_ASSERT(result == ((OstProto::File::kMetaDataFieldNumber << 3)
-                            | kWireTypeLengthDelimited));
-
-    // Decode 'Length' varint
-    result = 0;
-    shift = 0;
-    while (i < size) {
-      quint8 byte = file[i++];
-      result |= (byte & 0x7f) << shift;
-      if (!(byte & 0x80)) // MSB == 0?
-        break;
-      shift += 7;
-    }
-
-    if (i >= size)
-        return 0;
-
-    return int(result+(i-kFileMetaDataOffset));
+    return int(length) + (i - kFileMetaDataOffset);
 }
 
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"

@@ -1,9 +1,19 @@
-// Unit tests for the drone command line parser (server/params.cpp).
+// Unit tests for the drone command line parser (server/params.cpp) and for the
+// settings that stop its start (server/rpclisten.h, server/safetypolicy.cpp).
+#include "auditlog.h"
 #include "params.h"
 #include "rpclisten.h"
+#include "rpctoken.h"
+#include "safetypolicy.h"
 
 #include <QHostAddress>
+#include <QSettings>
+#include <QTemporaryDir>
 #include <QtTest>
+
+#ifdef Q_OS_LINUX
+#include <unistd.h>
+#endif
 
 #include <optional>
 #include <vector>
@@ -33,6 +43,14 @@ private slots:
     void emptyAddressOption();
     void listenAddress_data();
     void listenAddress();
+    void badSettingStopsTheStart_data();
+    void badSettingStopsTheStart();
+    void missingFileStarts();
+    void badAuditFolderStopsTheStart_data();
+    void badAuditFolderStopsTheStart();
+    void relativeFolderIsNextToTheIni();
+    void previousToken_data();
+    void previousToken();
 };
 
 void TestDroneParams::defaults()
@@ -149,6 +167,201 @@ void TestDroneParams::listenAddress()
     QHostAddress address("203.0.113.7");
     QCOMPARE(rpcListenAddress(given, ini, &address), ok);
     QCOMPARE(address, expected);
+}
+
+void TestDroneParams::badSettingStopsTheStart_data()
+{
+    QTest::addColumn<QByteArray>("ini");
+    QTest::addColumn<bool>("readable");
+    // What the error must say; %1 is the file
+    QTest::addColumn<QString>("error");
+
+    QTest::newRow("badLimit")
+        << QByteArray("[Safety]\nMaxRate=100,5\n") << true
+        << QString("Safety/MaxRate ");
+    QTest::newRow("groupInLowerCase")
+        << QByteArray("[safety]\nMaxRate=100\n") << true
+        << QString("safety/MaxRate ");
+    QTest::newRow("lineWithoutEquals")
+        << QByteArray("[Safety]\nMaxRate 100\n") << true << QString("%1: ");
+    QTest::newRow("lineWithoutEqualsAndNoLimits")
+        << QByteArray("[RpcServer]\nToken secret\n") << true
+        << QString("%1: ");
+    QTest::newRow("brokenSection")
+        << QByteArray("[Safety\nMaxRate=100\n") << true << QString("%1: ");
+#ifdef Q_OS_LINUX
+    QTest::newRow("noReadPermission")
+        << QByteArray("[Safety]\nMaxRate=100\n") << false << QString("%1: ");
+#endif
+}
+
+void TestDroneParams::badSettingStopsTheStart()
+{
+    QFETCH(QByteArray, ini);
+    QFETCH(bool, readable);
+    QFETCH(QString, error);
+
+    QTemporaryDir dir;
+    QFile file(dir.filePath("drone.ini"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(ini);
+    file.close();
+    if (!readable) {
+#ifdef Q_OS_LINUX
+        if (::geteuid() == 0)
+            QSKIP("root reads every file");
+#endif
+        QVERIFY(file.setPermissions(QFileDevice::Permissions()));
+    }
+
+    // What Drone::init() does before anything else
+    const QSettings settings(file.fileName(), QSettings::IniFormat);
+    QString problem;
+    QVERIFY(!SafetyPolicy::fromSettings(settings, &problem));
+    if (error.contains("%1"))
+        error = error.arg(QDir::toNativeSeparators(settings.fileName()));
+    QVERIFY2(problem.startsWith(error), qPrintable(problem));
+    QVERIFY2(!problem.contains("secret"), qPrintable(problem));
+}
+
+void TestDroneParams::missingFileStarts()
+{
+    QTemporaryDir dir;
+    const QSettings settings(dir.filePath("drone.ini"), QSettings::IniFormat);
+
+    QString problem;
+    const auto policy = SafetyPolicy::fromSettings(settings, &problem);
+    QVERIFY2(policy, qPrintable(problem));
+    QCOMPARE(policy->maxBitsPerSec, 0.);
+    QVERIFY(policy->targets.isEmpty());
+}
+
+void TestDroneParams::badAuditFolderStopsTheStart_data()
+{
+    QTest::addColumn<QByteArray>("ini");
+    // What the error must say
+    QTest::addColumn<QString>("error");
+
+    QTest::newRow("empty")
+        << QByteArray("[Audit]\nFolder=\n") << QString("Audit/Folder ");
+    QTest::newRow("unknownKey")
+        << QByteArray("[Audit]\nFoldr=log\n") << QString("Audit/Foldr ");
+    QTest::newRow("groupInLowerCase")
+        << QByteArray("[audit]\nFolder=log\n") << QString("audit/Folder ");
+    QTest::newRow("aList")
+        << QByteArray("[Audit]\nFolder=a,b\n") << QString("Audit/Folder ");
+    QTest::newRow("aFileInItsPlace")
+        << QByteArray("[Audit]\nFolder=drone.ini\n") << QString("drone.ini: ");
+}
+
+void TestDroneParams::badAuditFolderStopsTheStart()
+{
+    QFETCH(QByteArray, ini);
+    QFETCH(QString, error);
+
+    QTemporaryDir dir;
+    QFile file(dir.filePath("drone.ini"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(ini);
+    file.close();
+
+    // What Drone::init() does: read the key, then open the log in the folder
+    const QSettings settings(file.fileName(), QSettings::IniFormat);
+    QString problem;
+    const auto folder = auditFolderFromSettings(settings, &problem);
+    if (folder) {
+        QVERIFY(!folder->isEmpty());
+        AuditLog log;
+        QVERIFY(!log.open(*folder, &problem));
+        QVERIFY2(problem.contains(error), qPrintable(problem));
+    }
+    else
+        QVERIFY2(problem.startsWith(error), qPrintable(problem));
+}
+
+void TestDroneParams::relativeFolderIsNextToTheIni()
+{
+    QTemporaryDir dir;
+    const auto folderOf = [&dir](const QByteArray &ini) {
+        QFile file(dir.filePath("drone.ini"));
+        if (!file.open(QIODevice::WriteOnly))
+            return std::optional<QString>();
+        file.write(ini);
+        file.close();
+        const QSettings settings(file.fileName(), QSettings::IniFormat);
+        QString problem;
+        return auditFolderFromSettings(settings, &problem);
+    };
+
+    QCOMPARE(folderOf("[Audit]\nFolder=log/drone\n"),
+             std::optional<QString>(dir.filePath("log/drone")));
+    const QString absolute = QDir::tempPath() + "/elsewhere";
+    QCOMPARE(folderOf("[Audit]\nFolder=" + absolute.toUtf8() + "\n"),
+             std::optional<QString>(absolute));
+    QCOMPARE(folderOf("[Safety]\nMaxRate=100\n"),
+             std::optional<QString>(QString()));
+}
+
+void TestDroneParams::previousToken_data()
+{
+    QTest::addColumn<QByteArray>("ini");
+    // The whole line on stderr that stops the start; empty: drone starts
+    QTest::addColumn<QString>("error");
+
+    const QByteArray now = "new-token-of-this-test";
+    const QByteArray old = "old-token-of-this-test";
+    const auto ini = [](const QByteArray &token, const QByteArray &previous) {
+        return "[RpcServer]\nToken=" + token + "\nPreviousToken=" + previous
+            + "\n";
+    };
+    const QString needsToken("RpcServer/PreviousToken needs RpcServer/Token: "
+        "it is the token that clients may still use after a change");
+
+    QTest::newRow("both") << ini(now, old) << QString();
+    QTest::newRow("only the token")
+        << "[RpcServer]\nToken=" + now + "\n" << QString();
+    QTest::newRow("empty previous one") << ini(now, "") << QString();
+    QTest::newRow("no token")
+        << "[RpcServer]\nPreviousToken=" + old + "\n" << needsToken;
+    QTest::newRow("empty token") << ini("", old) << needsToken;
+    QTest::newRow("the same") << ini(now, now)
+        << QString("RpcServer/PreviousToken is the same as RpcServer/Token");
+    QTest::newRow("short") << ini(now, "short-token")
+        << QString("RpcServer/PreviousToken is too short: "
+                   "use at least 16 characters");
+    QTest::newRow("comma") << ini(now, "old-token-of,this-test")
+        << QString("RpcServer/PreviousToken contains a comma: "
+                   "put the whole value in double quotes");
+    QTest::newRow("short token") << ini("short-token", old)
+        << QString("RpcServer/Token is too short: use at least 16 characters");
+}
+
+void TestDroneParams::previousToken()
+{
+    QFETCH(QByteArray, ini);
+    QFETCH(QString, error);
+
+    QTemporaryDir dir;
+    QFile file(dir.filePath("drone.ini"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(ini);
+    file.close();
+
+    // What Drone::init() does; 'problem' is what it writes on stderr
+    const QSettings settings(file.fileName(), QSettings::IniFormat);
+    QByteArray token, previous;
+    QString problem;
+    QCOMPARE(rpcTokensFromSettings(
+                 settings.value("RpcServer/Token"),
+                 settings.value("RpcServer/PreviousToken"),
+                 &token, &previous, &problem),
+             error.isEmpty());
+    QCOMPARE(problem, error);   // a fixed text: no token in it
+    if (error.isEmpty()) {
+        QCOMPARE(token, QByteArray("new-token-of-this-test"));
+        QCOMPARE(previous, QByteArray(ini.contains("old-token")
+                                          ? "old-token-of-this-test" : ""));
+    }
 }
 
 QTEST_APPLESS_MAIN(TestDroneParams)

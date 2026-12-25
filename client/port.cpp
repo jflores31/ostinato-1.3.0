@@ -525,6 +525,10 @@ bool Port::modifiablePortConfig(OstProto::Port &config) const
         modCfg.set_is_tracking_stream_stats(config.is_tracking_stream_stats());
         change = true;
     }
+    if (config.exact_interleaved_rates() != d.exact_interleaved_rates()) {
+        modCfg.set_exact_interleaved_rates(config.exact_interleaved_rates());
+        change = true;
+    }
 
 
     if (change) {
@@ -559,12 +563,16 @@ void Port::updateStats(OstProto::PortStats *portStats)
 {
     OstProto::PortState        oldState;
 
-    oldState = stats.state(); 
+    oldState = stats.state();
+    // Sent only while the port is leased: MergeFrom() would keep an ended one
+    stats.mutable_state()->clear_lease_owner();
+    stats.mutable_state()->clear_lease_ttl_ms();
     stats.MergeFrom(*portStats);
 
     if ((oldState.link_state() != stats.state().link_state())
         || (oldState.is_transmit_on() != stats.state().is_transmit_on())
-        || (oldState.is_capture_on() != stats.state().is_capture_on()))
+        || (oldState.is_capture_on() != stats.state().is_capture_on())
+        || (oldState.lease_owner() != stats.state().lease_owner()))
     {
         qDebug("portstate changed");
         emit portDataChanged(mPortGroupId, mPortId);

@@ -25,11 +25,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "rpcserver.h"
 #include "rpctls.h"
 #include "rpctoken.h"
+#include "safetypolicy.h"
 #include "settings.h"
 
 #include <QDir>
 #include <QFileInfo>
 #include <QMetaType>
+#include <QTimer>
 
 #include <cstdio>
 
@@ -65,6 +67,19 @@ bool Drone::init(const QString &environmentToken)
 
     qRegisterMetaType<SharedProtobufMessage>("SharedProtobufMessage");
 
+    // Before anything else: a drone.ini that cannot be read, or a limit that
+    // is not understood, must not leave drone running without it
+    QString problem;
+    const std::optional<SafetyPolicy> safety =
+        SafetyPolicy::fromSettings(*appSettings, &problem);
+    const std::optional<QString> auditFolder = safety
+        ? auditFolderFromSettings(*appSettings, &problem) : std::nullopt;
+    if (!auditFolder) {
+        fprintf(stderr, "%s\n", qPrintable(problem));
+        fflush(stderr);
+        return false;
+    }
+
     if (!rpcListenAddress(cmdLineAddr, iniAddr, &address)) {
         // Always on stderr: without -d the Qt message handler drops warnings
         fprintf(stderr, "Invalid listen address <%s> given by %s: "
@@ -76,12 +91,13 @@ bool Drone::init(const QString &environmentToken)
     }
 
     QByteArray token;
+    QByteArray previousToken;
     QByteArray envToken;
-    QString problem;
-    if (!rpcTokenFromSetting(appSettings->value(kRpcServerToken), &token,
-                             &problem)) {
-        // Never prints the token itself
-        fprintf(stderr, "RpcServer/Token %s\n", qPrintable(problem));
+    if (!rpcTokensFromSettings(appSettings->value(kRpcServerToken),
+                               appSettings->value(kRpcServerPreviousToken),
+                               &token, &previousToken, &problem)) {
+        // Never prints a token
+        fprintf(stderr, "%s\n", qPrintable(problem));
         fflush(stderr);
         return false;
     }
@@ -95,6 +111,8 @@ bool Drone::init(const QString &environmentToken)
         QList<QByteArray> tokens;
         if (!token.isEmpty())
             tokens << token;
+        if (!previousToken.isEmpty())
+            tokens << previousToken;
         if (!envToken.isEmpty())
             tokens << envToken;
         service->setRpcTokens(tokens);
@@ -109,6 +127,9 @@ bool Drone::init(const QString &environmentToken)
         else
             fprintf(stderr, "Clients must send the token given in %s\n",
                     kRpcTokenEnvVar);
+        if (!previousToken.isEmpty())
+            fprintf(stderr, "RpcServer/PreviousToken still opens this drone: "
+                    "take it out when no client uses it\n");
         fflush(stderr);
     }
 
@@ -150,6 +171,51 @@ bool Drone::init(const QString &environmentToken)
         fflush(stderr);
     }
 
+    QStringList limits;
+    if (safety->maxBitsPerSec)
+        limits << QString("%1 %2 Mbit/s").arg(kSafetyMaxRateKey,
+            QString::number(safety->maxBitsPerSec / 1e6, 'g', 10));
+    if (safety->maxPacketsPerSec)
+        limits << QString("%1 %2 packets/s").arg(kSafetyMaxPacketRateKey,
+            QString::number(safety->maxPacketsPerSec, 'g', 10));
+    if (safety->maxTransmitSeconds)
+        limits << QString("%1 %2 s").arg(kSafetyMaxDurationKey,
+            QString::number(safety->maxTransmitSeconds));
+    if (!safety->targets.isEmpty()) {
+        QStringList targets;
+        for (const auto &[network, prefix] : safety->targets)
+            targets << QString("%1/%2").arg(network.toString(),
+                                            QString::number(prefix));
+        limits << QString("%1 %2 (frames that are not IP: %3)")
+                      .arg(kSafetyAllowedTargetsKey, targets.join(", "),
+                           safety->allowNonIp ? "allowed" : "refused");
+    }
+    if (!limits.isEmpty()) {
+        fprintf(stderr, "Safety limits: %s\n",
+                qPrintable(limits.join("; ")));
+        fflush(stderr);
+    }
+
+    service->setSafetyPolicy(*safety);
+
+    // Before listening: a log that cannot be written stops the start
+    if (!auditFolder->isEmpty()) {
+        auto audit = std::make_unique<AuditLog>();
+        if (!audit->open(*auditFolder, &problem)
+                || !audit->append("opened", {{"version", QString(version)}},
+                                  &problem)) {
+            // One arg(): the folder may hold a "%1"
+            fprintf(stderr, "%s\n", qPrintable(QString("Audit/Folder %1: %2")
+                .arg(QDir::toNativeSeparators(*auditFolder), problem)));
+            fflush(stderr);
+            return false;
+        }
+        fprintf(stderr, "Audit log in %s\n",
+                qPrintable(QDir::toNativeSeparators(*auditFolder)));
+        fflush(stderr);
+        service->setAuditLog(std::move(audit));
+    }
+
     if (!rpcServer->registerService(service, address, appParams.servicePortNumber()))
     {
         // Always on stderr, like the other start up errors
@@ -162,6 +228,13 @@ bool Drone::init(const QString &environmentToken)
 
     connect(service, SIGNAL(notification(int, SharedProtobufMessage)), 
             rpcServer, SIGNAL(notifyClients(int, SharedProtobufMessage)));
+
+    // Port leases (ADR-0006) and Safety/MaxDuration: all in the main thread
+    connect(rpcServer, &RpcServer::connectionClosed,
+            service, &MyService::connectionClosed);
+    auto *secondTimer = new QTimer(this);
+    connect(secondTimer, &QTimer::timeout, service, &MyService::everySecond);
+    secondTimer->start(1000);
 
     if (appSettings->value(kRpcServerStopTxOnLastDisconnect, false).toBool()) {
         // Direct connection: both live in the main thread, so no new

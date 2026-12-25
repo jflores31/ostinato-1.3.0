@@ -82,7 +82,7 @@ The wire format and the `.proto` files of 1.3.0 must stay compatible (Plan Maest
    - **`required`:** a client in clear gets a v1 ERROR frame, "TLS required by this drone", and the connection is closed. A 1.3.0 GUI shows that text.
    - **Protocol and handshake:**
      - TLS 1.2 or later (`QSsl::TlsV1_2OrLater`). Both backends negotiated TLS 1.3 with `TLS_AES_256_GCM_SHA384` **[prototype]**.
-     - A handshake that does not end within 10 s closes the connection. Only the tests change that time (`RpcServer::setTlsHandshakeTimeout()`).
+     - A handshake that does not end within 10 s closes the connection. Only the tests change that time (`RpcServer::setTlsHandshakeTimeout()`). Since OST-500b the client has the same limit (`PbRpcChannel::setTlsHandshakeTimeout()`): it reports `SslHandshakeFailedError` and closes, and the GUI connects again as after any other failure.
      - **Write brake:** with TLS, the brake of decision 4 counts `bytesToWrite() + encryptedBytesToWrite()` and also restarts on `encryptedBytesWritten()`: `bytesToWrite()` of a `QSslSocket` only counts what is not encrypted yet. **[documented]** (Qt 6.12, `QSslSocket::encryptedBytesToWrite()`). The brake counts the second term only on an encrypted connection.
    - **GUI:**
      - **Turning TLS on:** "Use TLS" per endpoint, in the port group menu next to "Set token...". It is stored in the QSettings group `RpcTls` with the key `<host>:<port>`, as the tokens are in `RpcTokens` (`client/rpctokenstore.h:31-38`). Port groups live in session files (`client/portswindow.cpp:307-308`), and this setting belongs to this machine, as the token does: the session format does not change.

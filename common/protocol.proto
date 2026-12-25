@@ -43,6 +43,9 @@ message VersionCompatibility {
     // Absent when the client offered none (1.3.0, python-ostinato) or was
     // refused.
     optional uint32 rpc_features = 4;
+    // Seconds to wait before the next token. Only in a refusal for the pause
+    // after wrong tokens (rpc/authpause.h).
+    optional uint32 retry_after_sec = 5;
 }
 
 message StreamId {
@@ -209,6 +212,8 @@ message Ack {
     }
     required RpcStatus status = 1;
     optional string notes = 2;
+    // Why a port was refused: port_leased or lease_expired
+    optional string error_code = 3;
 }
 
 message PortId {
@@ -243,6 +248,7 @@ message Port {
     optional double speed = 10; // in Mbps
     optional uint32 mtu = 11;
     optional string user_description = 12;
+    optional bool exact_interleaved_rates = 13;  // off by default: the schedule of 1.3.0
 }
 
 message PortConfigList {
@@ -272,6 +278,26 @@ message PortState {
     optional LinkState link_state = 1 [default = LinkStateUnknown];
     optional bool is_transmit_on = 2 [default = false];
     optional bool is_capture_on = 3 [default = false];
+    // Only while the port is leased
+    optional string lease_owner = 4;
+    optional uint32 lease_ttl_ms = 5;
+}
+
+// New lease: port_id. Renewal and release: lease_id
+message LeaseRequest {
+    repeated PortId port_id = 1;
+    optional string owner = 2;      // shown to other users
+    optional uint32 ttl_ms = 3;     // 5000 to 300000; 30000 if missing
+    optional bytes lease_id = 4;
+    optional bool take_away = 5;    // releaseLease with port_id: break their leases
+}
+
+message LeaseReply {
+    optional bytes lease_id = 1;    // a secret of its owner
+    optional uint32 ttl_ms = 2;
+    // port_leased, port_busy, lease_expired or invalid_request
+    optional string error_code = 3;
+    optional string notes = 4;
 }
 
 message PortStats {
@@ -304,7 +330,8 @@ message PortStats {
     optional uint32 tx_windows = 30;
     optional double tx_window_pps_min = 31;
     optional double tx_window_pps_max = 32;
-    // Why the last transmit of an external engine broke; absent if it did not
+    // Why the last transmit of an external engine broke, or that drone stopped
+    // it at Safety/MaxDuration (any port); absent if neither
     optional string tx_error = 33;
 
     optional uint64 rx_drops = 100;
@@ -485,6 +512,10 @@ service OstService {
 
     // Capability manifest of each port (ADR-0005); kRpcFeatureCapabilities
     rpc getCapabilities(PortIdList) returns (PortCapabilitiesList);
+
+    // Port reservations (ADR-0006); kRpcFeatureLeases
+    rpc acquireLease(LeaseRequest) returns (LeaseReply);
+    rpc releaseLease(LeaseRequest) returns (Ack);
 
     // XXX: Add new RPCs at the end only to preserve backward compatibility
 }

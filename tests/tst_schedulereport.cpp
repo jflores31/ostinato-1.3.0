@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "schedulereport.h"
 
 #include <QElapsedTimer>
+#include <QRandomGenerator>
 #include <QtTest>
 
 #include <cmath>
@@ -38,6 +39,8 @@ private slots:
     void topSpeedHasNoDeviation();
     void saturatedPortFlagsStarvation();
     void longTurnsAreRefused();
+    void exactRates_data();
+    void exactRates();
 };
 
 namespace {
@@ -183,8 +186,19 @@ void TestScheduleReport::longTurnsAreRefused()
     timer.start();
     // 10^10 steps
     QVERIFY(!interleavedScheduleReport({pps(1e6), pps(0.0001)}));
-    // Bursts of no packet: walking them would never reach the packet limit
-    QVERIFY(!interleavedScheduleReport({bursts(1e6, 0), pps(0.0001)}));
+    // Bursts of no packet take no part: the report of the other stream is
+    // the one it has on its own
+    const auto alone = interleavedScheduleReport({pps(0.0001)});
+    const auto beside =
+        interleavedScheduleReport({bursts(1e6, 0), pps(0.0001)});
+    QVERIFY(alone && beside);
+    QCOMPARE(beside->turnNs, alone->turnNs);
+    QCOMPARE(beside->streams.at(0).packets, quint64(0));
+    QCOMPARE(beside->streams.at(0).targetPps, 0.0);
+    const StreamShare &other = beside->streams.at(1);
+    QCOMPARE(other.packets, alone->streams.at(0).packets);
+    QCOMPARE(other.scheduledPps, alone->streams.at(0).scheduledPps);
+    QCOMPARE(other.maxGapNs, alone->streams.at(0).maxGapNs);
     // 10^6 steps, each one over 2000 streams
     QList<InterleavedRate> many(2000, pps(1));
     many[0] = pps(1e6);
@@ -192,6 +206,45 @@ void TestScheduleReport::longTurnsAreRefused()
     QVERIFY(timer.elapsed() < 5000);
     // 100 steps of 200000 packets
     QVERIFY(!interleavedScheduleReport({bursts(0, 200000)}));
+}
+
+void TestScheduleReport::exactRates_data()
+{
+    QTest::addColumn<QList<InterleavedRate>>("rates");
+
+    QTest::newRow("1000, 7 and 5 pps")
+        << QList<InterleavedRate>{pps(1000), pps(7), pps(5)};
+    QRandomGenerator random(500);
+    for (int c = 0; c < 20; c++) {
+        QList<InterleavedRate> rates;
+        const int n = 1 + random.bounded(8);
+        for (int i = 0; i < n; i++)
+            rates.append(pps(std::pow(10000.0, random.generateDouble())));
+        QTest::addRow("random %d", c) << rates;
+    }
+}
+
+void TestScheduleReport::exactRates()
+{
+    QFETCH(QList<InterleavedRate>, rates);
+
+    const auto report = interleavedScheduleReport(rates, {}, true);
+    QVERIFY(report);
+    QCOMPARE(report->streams.size(), rates.size());
+    for (qsizetype i = 0; i < rates.size(); i++) {
+        const StreamShare &share = report->streams.at(i);
+        QVERIFY(share.deviationPct);
+        QVERIFY2(std::abs(*share.deviationPct) <= 1,
+                 qPrintable(QStringLiteral("%1 pps: %2%")
+                                .arg(rates.at(i).rate)
+                                .arg(*share.deviationPct)));
+    }
+    if (qstrcmp(QTest::currentDataTag(), "1000, 7 and 5 pps") == 0) {
+        QCOMPARE(report->turnNs, quint64(1000000000));
+        QCOMPARE(report->streams.at(0).scheduledPps, 1000.0);
+        QCOMPARE(report->streams.at(1).scheduledPps, 7.0);
+        QCOMPARE(report->streams.at(2).scheduledPps, 5.0);
+    }
 }
 
 QTEST_APPLESS_MAIN(TestScheduleReport)

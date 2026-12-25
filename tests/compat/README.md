@@ -6,7 +6,7 @@ Binary files that pin the formats a user's data and the RPC depend on (finding F
 |---|---|
 | `session.ossn` | a session: 2 port groups x 2 ports, 2 streams and 1 device group each |
 | `streams.ostm` | a streams file: one stream per value of `OstProto::Protocol::k` |
-| `rpc/<method>.req`, `rpc/<method>.resp` | the frame of the request and of the response of each of the 29 methods of `OstService` (name of the method in `protocol.proto`) |
+| `rpc/<method>.req`, `rpc/<method>.resp` | the frame of the request and of the response of each of the 31 methods of `OstService` (name of the method in `protocol.proto`) |
 | `rpc/notify.frame` | a `Notification` (`portConfigChanged`) |
 | `rpc/error.frame` | an error frame, with the text `compat error` |
 
@@ -14,12 +14,12 @@ An RPC frame is the 8 byte header (message type u16, method index or notificatio
 
 ## Fields after the fixtures
 
-The fixtures are the frames of 1.3.0. A field added to a message after them (all `optional`) is not in the files, so `fillMessage()` (`tests/compatfixtures.h`) leaves it unset at any depth, and `compatFieldsAfterFixtures()` there lists them by full name; `fieldsAfterFixturesAreOptional` checks that each one exists and is not required. Today: `OstProto.VersionInfo.rpc_features` and `OstProto.VersionCompatibility.rpc_features` (field 4 of both: RPC v2, OST-303a), and `OstProto.PortStats.tx_attempts` and `tx_failures` (fields 27 and 28, OST-403). Add a field to that list when a `.proto` grows one in a message of a fixture; do not regenerate the files. The frames here are the v1 frames, which every peer of 1.3.0 speaks; the v2 frame (12 bytes, with a call id) is tested in `tst_pbrpcchannel` and `tst_rpcserver`.
+The fixtures are the frames of 1.3.0. A field added to a message after them (all `optional`) is not in the files, so `fillMessage()` (`tests/compatfixtures.h`) leaves it unset at any depth, and `compatFieldsAfterFixtures()` there lists them by full name; `fieldsAfterFixturesAreOptional` checks that each one exists and is not required. Today: `OstProto.VersionInfo.rpc_features` and `OstProto.VersionCompatibility.rpc_features` (field 4 of both: RPC v2, OST-303a), and `OstProto.PortStats.tx_attempts` and `tx_failures` (fields 27 and 28, OST-403); the list in the code is the complete one. Add a field to that list when a `.proto` grows one in a message of a fixture; do not regenerate the files. The frames here are the v1 frames, which every peer of 1.3.0 speaks; the v2 frame (12 bytes, with a call id) is tested in `tst_pbrpcchannel` and `tst_rpcserver`.
 
 ## Where they come from
 
 - Written by the code of the base, with protobuf 3.21.12 (`OST_COMPAT_WRITE_FIXTURES=1`, below), on Windows. A Linux build writes the same bytes.
-- `rpc/getCapabilities.req` and `.resp` came later, with the method (OST-402, protobuf 36.2); the other files did not change.
+- `rpc/getCapabilities.req` and `.resp` came later, with the method (OST-402, protobuf 36.2), and so did those of `acquireLease` and `releaseLease` (OST-505); the other files did not change.
 - The schema is the one of 1.3.0 (`0b45670`) plus two `optional` fields: `VersionInfo.auth_token` and `VersionCompatibility.auth_failed` (OST-018).
 - The files carry the format version 0.2.4, the generator `Ostinato` 1.3.0 `custom@` (set by the test) and the CRC32C of the native file format. No dates, no host data.
 

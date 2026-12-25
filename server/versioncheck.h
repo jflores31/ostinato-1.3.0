@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 // The version check of drone (checkVersion): token first, then version
 
+#include "authpause.h"
 #include "pbrpccontroller.h"
 #include "protocol.pb.h"
 #include "rpcframe.h"
@@ -36,6 +37,15 @@ enum class VersionCheck {
     Invalid     // the version of the client is not valid; reply not touched
 };
 
+// A token is needed if any entry is not empty
+inline bool rpcTokenNeeded(const QList<QByteArray> &tokens)
+{
+    for (const QByteArray &token : tokens)
+        if (!token.isEmpty())
+            return true;
+    return false;
+}
+
 // Checks 'request' against the tokens of drone ('tokens': a token is needed if
 // any entry is not empty, and any of them is accepted) and its version. The
 // token goes before the version: a client without the token learns nothing
@@ -45,11 +55,7 @@ inline VersionCheck checkClientVersion(
         const OstProto::VersionInfo &request,
         OstProto::VersionCompatibility *reply)
 {
-    bool tokenNeeded = false;
-    for (const QByteArray &token : tokens)
-        tokenNeeded |= !token.isEmpty();
-
-    if (tokenNeeded
+    if (rpcTokenNeeded(tokens)
             && !rpcTokenMatchesAny(
                 tokens, QByteArray::fromStdString(request.auth_token()))) {
         reply->set_result(OstProto::VersionCompatibility::kIncompatible);
@@ -93,6 +99,38 @@ inline VersionCheck checkClientVersion(
 {
     return checkClientVersion(QList<QByteArray>{token}, serverVersion, request,
                               reply);
+}
+
+// The same, with the pause after a wrong token: during it, a token is refused
+// without being compared, and the reply says how long is left. Only a token
+// that is sent counts. The caller holds the lock of 'pause'.
+inline VersionCheck checkClientVersion(
+        const QList<QByteArray> &tokens, const QString &serverVersion,
+        const OstProto::VersionInfo &request,
+        OstProto::VersionCompatibility *reply,
+        AuthPause &pause, const QHostAddress &peer, qint64 nowMs)
+{
+    if (!rpcTokenNeeded(tokens) || request.auth_token().empty())
+        return checkClientVersion(tokens, serverVersion, request, reply);
+
+    const int wait = pause.remainingSec(peer, nowMs);
+    if (wait) {
+        reply->set_result(OstProto::VersionCompatibility::kIncompatible);
+        reply->set_auth_failed(true);
+        reply->set_notes(QString(
+            "Too many wrong tokens from this address: wait %1 s")
+                .arg(wait).toStdString());
+        reply->set_retry_after_sec(quint32(wait));
+        return VersionCheck::Refused;
+    }
+
+    const VersionCheck result =
+        checkClientVersion(tokens, serverVersion, request, reply);
+    if (reply->auth_failed())
+        pause.failed(peer, nowMs);
+    else
+        pause.succeeded(peer);
+    return result;
 }
 
 // What MyService::checkVersion does with the outcome of the check

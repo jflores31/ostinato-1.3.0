@@ -529,7 +529,10 @@ private slots:
         const EngineCapabilities pcap = pcapCapabilities();
         QVERIFY(pcap.lengthModes.contains("list"));
         QVERIFY(pcap.fieldModifiers.contains("list"));
-        QCOMPARE(pcap.features, QStringList({"repeat", "seed"}));
+        QCOMPARE(pcap.features,
+                 QStringList({"exact_interleaved_rates", "repeat", "seed"}));
+        QVERIFY(!legacyCapabilities().features.contains(
+            "exact_interleaved_rates"));
         QCOMPARE(pcap.signatures,
                  QStringList({"guid", "ttag", "sequence"}));
         QVERIFY(!legacyCapabilities().lengthModes.contains("list"));

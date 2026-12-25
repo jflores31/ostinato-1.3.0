@@ -88,6 +88,7 @@ private slots:
     void showTokenPrompt(quint32 portGroupId);
 
     void on_actionExclusive_Control_triggered(bool checked);
+    void on_actionBreak_Lease_triggered();
     void when_actionPort_Configuration_triggered(
             const QModelIndex &portIndex = QModelIndex());
 

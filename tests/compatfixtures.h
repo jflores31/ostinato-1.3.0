@@ -74,6 +74,8 @@ inline std::vector<std::string> compatFieldsAfterFixtures()
 {
     return {"OstProto.VersionInfo.rpc_features",
             "OstProto.VersionCompatibility.rpc_features",
+            "OstProto.VersionCompatibility.retry_after_sec",
+            "OstProto.Port.exact_interleaved_rates",
             "OstProto.PortStats.tx_attempts",
             "OstProto.PortStats.tx_failures",
             "OstProto.PortStats.tx_duration",
@@ -103,7 +105,10 @@ inline std::vector<std::string> compatFieldsAfterFixtures()
             "OstProto.StreamStats.ipdv_max",
             "OstProto.StreamStats.ipdv_p99_abs",
             "OstProto.StreamStats.timestamp_source",
-            "OstProto.PortCapabilitiesList.agent_json"};
+            "OstProto.PortCapabilitiesList.agent_json",
+            "OstProto.Ack.error_code",
+            "OstProto.PortState.lease_owner",
+            "OstProto.PortState.lease_ttl_ms"};
 }
 
 // The same for repeated fields, which are never required

@@ -52,6 +52,7 @@ qt_add_executable(drone
     linuxport.cpp
     linuxutils.cpp
     params.cpp
+    safetypolicy.cpp
     streamtiming.cpp
     turbo.cpp
     winhostdevice.cpp
@@ -61,6 +62,7 @@ qt_add_executable(drone
     packetbuffer.cpp
     externaljob.cpp
     jobstore.cpp
+    leasetable.cpp
     nicinventory.cpp
     engines/engineport.cpp
     engines/enginescript.cpp

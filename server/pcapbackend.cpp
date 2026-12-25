@@ -29,9 +29,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 extern ProtocolManager *OstProtocolManager;
 
-QString packetListErrorText(int errorFlags, quint64 memoryLimit)
+QString packetListErrorText(int errorFlags, quint64 memoryLimit,
+                            const QString &safetyProblem)
 {
     const auto flags = static_cast<FrameValueAttrib::ErrorFlags>(errorFlags);
+
+    // The list is empty because of drone.ini: nothing else matters
+    if (flags & (FrameValueAttrib::RateLimitError
+                 | FrameValueAttrib::TargetError))
+        return safetyProblem;
 
     if (flags & FrameValueAttrib::MemoryLimitError)
         return QString("Error building packet buffers - more than %1 MiB "
@@ -41,6 +47,11 @@ QString packetListErrorText(int errorFlags, quint64 memoryLimit)
 
     if (flags & FrameValueAttrib::OutOfMemoryError)
         return "Error building packet buffers - out of buffer memory";
+
+    if (flags & FrameValueAttrib::TooManyStepsError)
+        return "Error building packet buffers - the streams of the port take "
+               "too many steps to build (very different rates on many "
+               "streams, or frames of 4 bytes or less, which are not sent)";
 
     // If smac resolve fails, dmac will always fail - so check that first
     // and report only that so as not to confuse users (they may not realize
@@ -127,10 +138,9 @@ BackendResult PcapBackend::prepare()
     if (port_->isDirty()) {
         const int error = port_->updatePacketList();
         const QString text = packetListErrorText(
-            error, port_->packetListMemoryLimit());
+            error, port_->packetListMemoryLimit(), port_->safetyProblem());
         // The list was emptied: nothing to transmit
-        if (error & (FrameValueAttrib::MemoryLimitError
-                     | FrameValueAttrib::OutOfMemoryError)) {
+        if (error & FrameValueAttrib::kPacketListErrors) {
             job_.moveTo(JobState::Failed, text);
             return {false, text, {}};
         }
@@ -177,6 +187,13 @@ JobState PcapBackend::state() const
     const JobState state = job_.state();
     return state == JobState::Running && !port_->isTransmitOn()
         ? JobState::Completed : state;
+}
+
+// Not job_, which is used under the lock of the port: state() sees the port off,
+// and stop() records it
+bool PcapBackend::requestStop()
+{
+    return port_->requestStop();
 }
 
 // The packet list stays: a start with no changes uses it again

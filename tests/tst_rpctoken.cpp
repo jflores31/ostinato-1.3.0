@@ -16,9 +16,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
 // Unit tests for the optional RPC token (rpc/rpctoken.h, server/versioncheck.h):
-// comparison, reading the setting, redaction of the token in debug dumps and
-// the version check of drone.
+// comparison, reading the setting, redaction of the token in debug dumps, the
+// version check of drone and its pause after a wrong token (rpc/authpause.h).
 
+#include "authpause.h"
 #include "rpctoken.h"
 #include "versioncheck.h"
 #include "fileformat.pb.h"
@@ -138,6 +139,29 @@ private slots:
         OstProto::PortId portId;
         portId.set_id(3);
         QCOMPARE(rpcRedactedDebugString(portId), portId.DebugString());
+    }
+
+    // 'lease_id' is a secret too, in requests and in replies
+    void redactedDebugStringLeaseId()
+    {
+        OstProto::LeaseRequest request;
+        request.set_owner("kept");
+        OstProto::LeaseReply reply;
+        reply.set_notes("kept");
+        QCOMPARE(rpcRedactedDebugString(request), request.DebugString());
+        QCOMPARE(rpcRedactedDebugString(reply), reply.DebugString());
+
+        request.set_lease_id("s3cret-lease-0123");
+        reply.set_lease_id("s3cret-lease-0123");
+        for (const std::string &text : {rpcRedactedDebugString(request),
+                                        rpcRedactedDebugString(reply)}) {
+            QVERIFY(text.find("s3cret") == std::string::npos);
+            QVERIFY(text.find("<redacted>") != std::string::npos);
+            QVERIFY(text.find("kept") != std::string::npos);
+        }
+        // The original messages are untouched
+        QCOMPARE(request.lease_id(), std::string("s3cret-lease-0123"));
+        QCOMPARE(reply.lease_id(), std::string("s3cret-lease-0123"));
     }
 
     void versionCheck_data()
@@ -364,7 +388,7 @@ private slots:
 
         QTest::newRow("all the bits: the supported ones")
             << QByteArray() << QByteArray() << "1.3.0" << true
-            << quint32(0xFFFF) << VersionCheck::Accepted << true << quint32(3);
+            << quint32(0xFFFF) << VersionCheck::Accepted << true << quint32(7);
         QTest::newRow("bit 0")
             << QByteArray() << QByteArray() << "1.3.0" << true << quint32(1)
             << VersionCheck::Accepted << true << quint32(1);
@@ -374,8 +398,11 @@ private slots:
         QTest::newRow("bits 0 and 1")
             << QByteArray() << QByteArray() << "1.3.0" << true << quint32(3)
             << VersionCheck::Accepted << true << quint32(3);
+        QTest::newRow("bit 2: leases")
+            << QByteArray() << QByteArray() << "1.3.0" << true << quint32(4)
+            << VersionCheck::Accepted << true << quint32(4);
         QTest::newRow("only reserved bits")
-            << QByteArray() << QByteArray() << "1.3.0" << true << quint32(0xFC)
+            << QByteArray() << QByteArray() << "1.3.0" << true << quint32(0xF8)
             << VersionCheck::Accepted << true << quint32(0);
         QTest::newRow("offers 0")
             << QByteArray() << QByteArray() << "1.3.0" << true << quint32(0)
@@ -420,6 +447,147 @@ private slots:
                  outcome);
         QCOMPARE(reply.has_rpc_features(), answers);
         QCOMPARE(reply.rpc_features(), answered);
+    }
+
+    void pauseDoubles()
+    {
+        AuthPause pause;
+        const QHostAddress peer("192.0.2.1");
+        QCOMPARE(pause.remainingSec(peer, 0), 0);
+
+        qint64 now = 0;
+        for (int sec : {1, 2, 4, 8, 16, 32, 60, 60}) {
+            pause.failed(peer, now);
+            QCOMPARE(pause.remainingSec(peer, now), sec);
+            QCOMPARE(pause.remainingSec(peer, now + 500), sec); // rounded up
+            now += sec * 1000;
+            QCOMPARE(pause.remainingSec(peer, now - 1), 1);
+            QCOMPARE(pause.remainingSec(peer, now), 0);
+        }
+    }
+
+    void pauseIsPerPeer_data()
+    {
+        QTest::addColumn<QString>("first");
+        QTest::addColumn<QString>("second");
+        QTest::addColumn<bool>("same");
+
+        QTest::newRow("same IPv4") << "192.0.2.1" << "192.0.2.1" << true;
+        QTest::newRow("other IPv4") << "192.0.2.1" << "192.0.2.2" << false;
+        QTest::newRow("mapped in IPv6")
+            << "192.0.2.1" << "::ffff:192.0.2.1" << true;
+        QTest::newRow("other one mapped")
+            << "::ffff:192.0.2.1" << "::ffff:192.0.2.2" << false;
+        QTest::newRow("same /64")
+            << "2001:db8:1:2::1" << "2001:db8:1:2:ffff::2" << true;
+        QTest::newRow("other /64")
+            << "2001:db8:1:2::1" << "2001:db8:1:3::1" << false;
+        QTest::newRow("no scope") << "fe80::1%2" << "fe80::2%3" << true;
+        QTest::newRow("no address") << "" << "" << true;
+        QTest::newRow("IPv4 and no address") << "192.0.2.1" << "" << false;
+    }
+
+    void pauseIsPerPeer()
+    {
+        QFETCH(QString, first);
+        QFETCH(QString, second);
+        QFETCH(bool, same);
+        const QHostAddress a(first), b(second);
+
+        QCOMPARE(peerKey(a) == peerKey(b), same);
+        QCOMPARE(peerKey(a).isNull(), first.isEmpty());
+
+        AuthPause pause;
+        pause.failed(a, 0);
+        QCOMPARE(pause.remainingSec(b, 0), same ? 1 : 0);
+    }
+
+    // Through the version check: during the pause nothing is compared
+    void refusalDoesNotExtendIt()
+    {
+        const QList<QByteArray> tokens{"0123456789abcdef"};
+        const QHostAddress peer("192.0.2.1");
+        AuthPause pause;
+        const auto check = [&](const char *token, qint64 now) {
+            OstProto::VersionInfo request;
+            request.set_version("1.3.0");
+            request.set_auth_token(token);
+            OstProto::VersionCompatibility reply;
+            checkClientVersion(tokens, "1.3.0", request, &reply, pause, peer,
+                               now);
+            return reply;
+        };
+
+        QVERIFY(!check("fedcba9876543210", 0).has_retry_after_sec());
+        QCOMPARE(check("fedcba9876543210", 500).retry_after_sec(), 1u);
+        const auto refused = check("0123456789abcdef", 999);
+        QVERIFY(refused.auth_failed());
+        QCOMPARE(refused.retry_after_sec(), 1u);
+        QCOMPARE(refused.result(),
+                 OstProto::VersionCompatibility::kIncompatible);
+        QCOMPARE(check("0123456789abcdef", 1000).result(),
+                 OstProto::VersionCompatibility::kCompatible);
+    }
+
+    void rightTokenForgetsIt()
+    {
+        AuthPause pause;
+        const QHostAddress peer("192.0.2.1");
+        pause.failed(peer, 0);
+        pause.failed(peer, 1000);
+        QCOMPARE(pause.remainingSec(peer, 1000), 2);
+
+        pause.succeeded(peer);
+        QCOMPARE(pause.remainingSec(peer, 1000), 0);
+        pause.failed(peer, 1000);
+        QCOMPARE(pause.remainingSec(peer, 1000), 1);
+    }
+
+    void tenQuietMinutesForgetIt()
+    {
+        constexpr qint64 kTenMinutes = 10 * 60 * 1000;
+        AuthPause pause;
+        const QHostAddress kept("192.0.2.1"), forgotten("192.0.2.2");
+        pause.failed(kept, 0);
+        pause.failed(forgotten, 0);
+
+        pause.failed(kept, kTenMinutes - 1);
+        QCOMPARE(pause.remainingSec(kept, kTenMinutes - 1), 2);
+        pause.failed(forgotten, kTenMinutes);
+        QCOMPARE(pause.remainingSec(forgotten, kTenMinutes), 1);
+    }
+
+    // 1024 addresses at most: the one whose pause ends first goes, and those
+    // forgotten before it
+    void tableIsBounded()
+    {
+        const auto peer = [](int i) { return QHostAddress(0x0a000000u + i); };
+        const int first = 0, extra = 2000;
+
+        AuthPause pause;
+        pause.failed(peer(first), 0);       // ends at 1 s, the rest at 2 s
+        for (int i = 1; i < 1024; i++) {
+            pause.failed(peer(i), 0);
+            pause.failed(peer(i), 0);
+        }
+        QCOMPARE(pause.remainingSec(peer(first), 0), 1);
+        pause.failed(peer(extra), 0);
+        QCOMPARE(pause.remainingSec(peer(extra), 0), 1);
+        QCOMPARE(pause.remainingSec(peer(first), 0), 0);
+        for (int i = 1; i < 1024; i++)
+            QCOMPARE(pause.remainingSec(peer(i), 0), 2);
+
+        // Its pause ends after that of 'recent', but it is forgotten
+        constexpr qint64 kTenMinutes = 10 * 60 * 1000;
+        AuthPause other;
+        for (int i = 0; i < 7; i++)
+            other.failed(peer(first), 0);   // ends at 60 s
+        other.failed(peer(1), 1);           // ends at 1.001 s
+        for (int i = 2; i < 1024; i++)
+            other.failed(peer(i), kTenMinutes);
+        other.failed(peer(extra), kTenMinutes);
+        other.failed(peer(1), kTenMinutes);
+        QCOMPARE(other.remainingSec(peer(1), kTenMinutes), 2);
     }
 
     void sessionHasNoTokenField()

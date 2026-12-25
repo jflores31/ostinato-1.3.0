@@ -642,6 +642,99 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(server.connectionCount(), 0, 2000);
     }
 
+    // ----- the handshake deadline of the client -----
+
+    // A server that accepts and never answers the ClientHello
+    void stalledHandshakeTimesOut()
+    {
+        RecordingServer stalled;
+        stalled.silent = true;
+        QVERIFY(stalled.listen(QHostAddress::LocalHost, 0));
+        PortIdsService service;
+        RpcServer drone(false);
+        QVERIFY(start(&drone, &service, RpcTlsMode::Required));
+
+        PbRpcChannel channel("127.0.0.1", stalled.serverPort(),
+                             OstProto::Notification::default_instance());
+        channel.setTls(true, fingerprint_);
+        channel.setTlsHandshakeTimeout(200);
+        QSignalSpy connected(&channel, &PbRpcChannel::connected);
+        QSignalSpy disconnected(&channel, &PbRpcChannel::disconnected);
+        QSignalSpy errors(&channel, &PbRpcChannel::error);
+        QString reason;
+        QObject::connect(&channel, &PbRpcChannel::error, &channel, [&]() {
+            reason = channel.errorString();
+        });
+        channel.establish();
+
+        QTRY_COMPARE_WITH_TIMEOUT(disconnected.count(), 1, 10000);
+        QCOMPARE(errors.count(), 1);
+        QCOMPARE(errors.at(0).at(0).toInt(),
+                 int(QAbstractSocket::SslHandshakeFailedError));
+        QCOMPARE(reason, QString("the TLS handshake did not end in 0.2 s"));
+        QCOMPARE(connected.count(), 0);
+
+        // A loaded machine may need more than 200 ms for a good handshake
+        channel.setTlsHandshakeTimeout(kRpcTlsHandshakeTimeoutMs);
+        channel.establish(QString("127.0.0.1"), drone.serverPort());
+        QTRY_COMPARE_WITH_TIMEOUT(connected.count(), 1, 10000);
+        QVERIFY2(!channel.errorString().contains("did not end"),
+                 qPrintable(channel.errorString()));
+    }
+
+    void endedHandshakeStopsTheTimer()
+    {
+        PortIdsService service;
+        RpcServer server(false);
+        QVERIFY(start(&server, &service, RpcTlsMode::Required));
+
+        PbRpcChannel channel("127.0.0.1", server.serverPort(),
+                             OstProto::Notification::default_instance());
+        channel.setTls(true, fingerprint_);
+        channel.setTlsHandshakeTimeout(2000);
+        QSignalSpy connected(&channel, &PbRpcChannel::connected);
+        QSignalSpy disconnected(&channel, &PbRpcChannel::disconnected);
+        QSignalSpy errors(&channel, &PbRpcChannel::error);
+        channel.establish();
+        QTRY_COMPARE_WITH_TIMEOUT(connected.count(), 1, 10000);
+
+        QTest::qWait(2500);
+        QCOMPARE(errors.count(), 0);
+        QCOMPARE(disconnected.count(), 0);
+        QCOMPARE(channel.state(), QAbstractSocket::ConnectedState);
+    }
+
+    // The abort() of the attempt that timed out does not drop the one that
+    // the slot of error() starts
+    void reconnectFromTheErrorSlotIsKept()
+    {
+        RecordingServer stalled;
+        stalled.silent = true;
+        QVERIFY(stalled.listen(QHostAddress::LocalHost, 0));
+        PortIdsService service;
+        RpcServer drone(false);
+        QVERIFY(start(&drone, &service, RpcTlsMode::Required));
+
+        PbRpcChannel channel("127.0.0.1", stalled.serverPort(),
+                             OstProto::Notification::default_instance());
+        channel.setTls(true, fingerprint_);
+        channel.setTlsHandshakeTimeout(200);
+        QSignalSpy connected(&channel, &PbRpcChannel::connected);
+        int failures = 0;
+        QObject::connect(&channel, &PbRpcChannel::error, &channel, [&]() {
+            if (++failures > 1)
+                return;
+            channel.tearDown();
+            channel.setTlsHandshakeTimeout(kRpcTlsHandshakeTimeoutMs);
+            channel.establish(QString("127.0.0.1"), drone.serverPort());
+        });
+        channel.establish();
+
+        QTRY_COMPARE_WITH_TIMEOUT(connected.count(), 1, 10000);
+        QCOMPARE(channel.state(), QAbstractSocket::ConnectedState);
+        QCOMPARE(failures, 1);
+    }
+
     // The token of the version check goes inside the TLS: a proxy between the
     // channel and drone sees neither the token nor the frame
     void tokenOverTlsIsNotInClear()

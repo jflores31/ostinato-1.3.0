@@ -27,6 +27,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "interfaceinfo.h"
 #include "packetbuffer.h"
 #include "packetlistcount.h"
+#include "settings.h"
 
 #include <QString>
 #include <QIODevice>
@@ -37,6 +38,28 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // The client warns about frames longer than this (StreamBase::framesCutByDrone())
 static_assert(AbstractPort::kMaxPktSize == kMaxDronePktSize,
         "kMaxDronePktSize must match the packet buffer of drone");
+
+quint64 AbstractPort::wireBytes(int length)
+{
+    return quint64(qMax(length + kFcsSize, 64)) + Packet::kEthOverhead;
+}
+
+namespace {
+
+// A time or a delay of the packet list as the TX thread takes it, cut to us
+// (PcapTxThread::appendToPacketList() and loopNextPacketSet())
+qint64 listUsecs(long sec, long nsec)
+{
+    return qint64(sec) * 1000000 + nsec / 1000;
+}
+
+// How long one run of a packet set takes, up to the next one
+double packetSetSeconds(qint64 firstUsec, qint64 lastUsec, qint64 delayUsec)
+{
+    return double(lastUsec - firstUsec + delayUsec) / 1e6;
+}
+
+} // namespace
 
 AbstractPort::AbstractPort(int id, const char *device)
 {
@@ -100,6 +123,13 @@ bool AbstractPort::canModify(const OstProto::Port &port, bool *dirty)
         *dirty = true;
         allow = !isTransmitOn();
     }
+
+    if (port.has_exact_interleaved_rates()
+            && (port.exact_interleaved_rates()
+                    != data_.exact_interleaved_rates())) {
+        *dirty = true;
+        allow = !isTransmitOn();
+    }
     if (*dirty)
         isSendQueueDirty_ = true;
 
@@ -126,6 +156,9 @@ bool AbstractPort::modify(const OstProto::Port &port)
 
     if (port.has_transmit_mode())
         data_.set_transmit_mode(port.transmit_mode());
+
+    if (port.has_exact_interleaved_rates())
+        data_.set_exact_interleaved_rates(port.exact_interleaved_rates());
 
     if (port.has_is_tracking_stream_stats())
         ret |= setTrackStreamStats(port.is_tracking_stream_stats());
@@ -228,29 +261,94 @@ bool AbstractPort::setRateAccuracy(Accuracy accuracy)
     return true;
 }
 
+void TargetSummary::add(const uchar *frame, int length)
+{
+    const FrameTarget read = frameTarget(frame, length,
+                                         firstByteRewritten(frame, length));
+    if (read.kind == FrameTarget::Address) {
+        if (first.isEmpty())
+            first = read.address.toString();
+        if (targets.size() < kMax)
+            targets.insert(read.address);
+        else if (!targets.contains(read.address))
+            more = true;
+        return;
+    }
+    QSet<size_t> &frames =
+        read.kind == FrameTarget::NotIp ? nonIp : unreadable;
+    if (frames.size() < kMax)
+        frames.insert(qHashBits(frame, size_t(length)));
+}
+
 int AbstractPort::updatePacketList()
 {
     int error = 0;
-    switch(data_.transmit_mode())
-    {
-    case OstProto::kSequentialTransmit:
-        error = updatePacketListSequential();
-        break;
-    case OstProto::kInterleavedTransmit:
-        error = updatePacketListInterleaved();
-        break;
-    default:
-        Q_ASSERT(false); // Unreachable!!!
-        break;
+    safetyProblem_.clear();
+    targets_.reset();
+    if (keepTargets_ && framesAreEthernet())
+        targets_.emplace();
+    if (!safety_.targets.isEmpty() && !framesAreEthernet()) {
+        error = refusePacketList(FrameValueAttrib::TargetError,
+            QString("the port is not Ethernet, so drone cannot read its "
+                    "destinations, and %1 in drone.ini sets a limit")
+                .arg(kSafetyAllowedTargetsKey));
+    }
+    else {
+        switch(data_.transmit_mode())
+        {
+        case OstProto::kSequentialTransmit:
+            error = updatePacketListSequential();
+            break;
+        case OstProto::kInterleavedTransmit:
+            error = updatePacketListInterleaved();
+            break;
+        default:
+            Q_ASSERT(false); // Unreachable!!!
+            break;
+        }
     }
 
-    // A list that failed for lack of memory is empty: the port stays dirty, so
-    // that the next start builds it and fails again
-    if (error & (FrameValueAttrib::MemoryLimitError
-                 | FrameValueAttrib::OutOfMemoryError))
+    // A list that failed is empty: the port stays dirty, so that the next
+    // start builds it and fails again
+    if (error & FrameValueAttrib::kPacketListErrors)
         isSendQueueDirty_ = true;
 
     return error;
+}
+
+int AbstractPort::refusePacketList(FrameValueAttrib::ErrorFlag flag,
+                                   const QString &problem)
+{
+    clearPacketList();
+    safetyProblem_ = problem;
+    return flag;
+}
+
+// Why the frame a stream is about to send may not go; empty if it may
+QString AbstractPort::targetProblem(const uchar *frame, int length,
+                                    uint streamId) const
+{
+    QString target;
+    const QString stream = QString::number(streamId);
+
+    switch (checkTarget(safety_, frame, length,
+                        firstByteRewritten(frame, length), &target)) {
+    case TargetCheck::Allowed:
+        return QString();
+    case TargetCheck::Refused:
+        return QString("stream %1 sends to %2, which is not in %3 of "
+                       "drone.ini")
+            .arg(stream, target, kSafetyAllowedTargetsKey);
+    case TargetCheck::NotIp:
+        return QString("stream %1 sends a frame that is not IP (%2), and %3 "
+                       "of drone.ini is off")
+            .arg(stream, target, kSafetyAllowNonIpKey);
+    case TargetCheck::Truncated:
+        break;
+    }
+    return QString("stream %1 sends a frame whose destination drone cannot "
+                   "read, and %2 in drone.ini sets a limit")
+        .arg(stream, kSafetyAllowedTargetsKey);
 }
 
 int AbstractPort::packetListAppendFailed()
@@ -268,12 +366,14 @@ int AbstractPort::updatePacketListSequential()
 {
     double duration = 0;  // in nanosec
     quint64 totalPkts = 0;
+    quint64 emptyFrames = 0;
     QList<uint> ttagMarkers;
     bool ttagMarkersCapWarned = false;
     uint ttagRepeatInterval;
     FrameValueAttrib packetListAttrib;
-    long    sec = 0;
-    long    nsec = 0;
+    // 64 bits: a gap of over 2.147 s does not fit in the 'long' of Windows
+    qint64  sec = 0;
+    qint64  nsec = 0;
 
     qDebug("In %s", __FUNCTION__);
 
@@ -322,7 +422,8 @@ int AbstractPort::updatePacketListSequential()
                     y = split.y;
                     if (streamList_[i]->burstRate() > 0)
                     {
-                        ibg = 1e9/double(streamList_[i]->burstRate());
+                        ibg = qMin(1e9/double(streamList_[i]->burstRate()),
+                                   kMaxGapNs);
                         ibg1 = quint64(ceil(ibg));
                         ibg2 = quint64(floor(ibg));
                         nb1  = quint64((ibg - double(ibg2)) * double(setSize));
@@ -342,7 +443,8 @@ int AbstractPort::updatePacketListSequential()
                 burstSize = x + y;
                 if (streamList_[i]->packetRate() > 0)
                 {
-                    ipg = 1e9/double(streamList_[i]->packetRate());
+                    ipg = qMin(1e9/double(streamList_[i]->packetRate()),
+                               kMaxGapNs);
                     ipg1 = quint64(ceil(ipg));
                     ipg2 = quint64(floor(ipg));
                     npx1  = quint64((ipg - double(ipg2)) * double(x));
@@ -378,13 +480,28 @@ int AbstractPort::updatePacketListSequential()
             qDebug("npx2 = %llu", npx2);
             qDebug("npy2 = %llu\n", npy2);
 
+            const long delaySec = long(loopDelay / 1000000000);
+            const long delayNsec = long(loopDelay % 1000000000);
+
             if (n >= 1) {
-                loopNextPacketSet(x, n, 0, loopDelay);
+                loopNextPacketSet(x, n, delaySec, delayNsec);
                 qDebug("PacketSet: n = %llu, x = %llu, delay = %llu ns",
                         qulonglong(n), qulonglong(x), loopDelay);
             }
             else if (n == 0)
                 x = 0;
+
+            // What the stream sends, to check the limits: packets, bytes on
+            // the line and the time the TX thread takes for them
+            double sentPackets = 0, sentBytes = 0, sentSeconds = 0;
+            quint64 setRepeats = n ? n : 1; // of the current packet set
+            qint64 setFirst = -1, setLast = 0;
+            const auto addSetTime = [&] {
+                if (setFirst >= 0)
+                    sentSeconds += double(setRepeats) * packetSetSeconds(
+                        setFirst, setLast, listUsecs(delaySec, delayNsec));
+                setFirst = -1;
+            };
 
             quint64 pktCount = n*x + y;
             for (quint64 j = 0; j < (x+y); j++)
@@ -399,47 +516,74 @@ int AbstractPort::updatePacketListSequential()
                             pktBuf_, sizeof(pktBuf_), int(j), &attrib);
                     packetListAttrib += attrib;
                 }
-                if (len <= 0)
+                if (len <= 0) {
+                    // With one frame for all, there is nothing left to send
+                    if (frameVariableCount <= 1)
+                        break;
+                    if (++emptyFrames > kMaxEmptyFrames) {
+                        clearPacketList(); // don't leave it half baked
+                        packetListAttrib.errorFlags |=
+                            FrameValueAttrib::TooManyStepsError;
+                        goto _out_of_memory;
+                    }
                     continue;
+                }
 
                 // Create a packet set for 'y' with repeat = 1
                 if (j == x) {
-                    loopNextPacketSet(y, 1, 0, loopDelay);
+                    loopNextPacketSet(y, 1, delaySec, delayNsec);
                     qDebug("PacketSet: n = 1, y = %llu, delay = %llu",
                             qulonglong(y), loopDelay);
+                    addSetTime();
+                    setRepeats = 1;
                 }
 
-                qDebug("q(%d, %llu) sec = %lu nsec = %lu",
-                        i, qulonglong(j), sec, nsec);
+                qDebug("q(%d, %llu) sec = %lld nsec = %lld",
+                        i, qulonglong(j), qlonglong(sec), qlonglong(nsec));
 
-                if (!appendToPacketList(sec, nsec, pktBuf_, len)) {
+                if (!safety_.targets.isEmpty()) {
+                    const QString problem = targetProblem(pktBuf_, len,
+                                                    streamList_[i]->id());
+                    if (!problem.isEmpty())
+                        return refusePacketList(FrameValueAttrib::TargetError,
+                                                problem);
+                }
+                // Once for each frame that is made, not for each repeat
+                if (targets_ && (j == 0 || frameVariableCount > 1))
+                    targets_->add(pktBuf_, len);
+
+                if (!appendToPacketList(long(sec), long(nsec), pktBuf_, len)) {
                     packetListAttrib.errorFlags |= FrameValueAttrib::ErrorFlag(
                             packetListAppendFailed());
                     goto _out_of_memory;
                 }
 
-                if ((j > 0) && (((j+1) % burstSize) == 0))
-                {
-                    nsec += (j < nb1) ? ibg1 : ibg2;
-                    while (nsec >= long(1e9))
-                    {
-                        sec++;
-                        nsec -= long(1e9);
-                    }
-                }
-                else
-                {
-                    if (j < x)
-                        nsec += (j < npx1) ? ipg1 : ipg2;
-                    else
-                        nsec += ((j-x) < npy1) ? ipg1 : ipg2;
+                setLast = listUsecs(long(sec), long(nsec));
+                if (setFirst < 0)
+                    setFirst = setLast;
+                sentPackets += double(setRepeats);
+                sentBytes += double(setRepeats) * double(wireBytes(len));
 
-                    while (nsec >= long(1e9))
-                    {
-                        sec++;
-                        nsec -= long(1e9);
-                    }
-                }
+                if (((j+1) % burstSize) == 0)
+                    nsec += (j < nb1) ? ibg1 : ibg2;
+                else if (j < x)
+                    nsec += (j < npx1) ? ipg1 : ipg2;
+                else
+                    nsec += ((j-x) < npy1) ? ipg1 : ipg2;
+                // Not one second at a time: a slow enough stream would take
+                // for ever
+                sec += nsec / 1000000000;
+                nsec %= 1000000000;
+            }
+
+            addSetTime();
+            if (sentPackets > 0) {
+                const QString problem = safety_.rateProblem(
+                    sentPackets, sentBytes, sentSeconds);
+                if (!problem.isEmpty())
+                    return refusePacketList(FrameValueAttrib::RateLimitError,
+                        QString("stream %1 %2").arg(
+                            QString::number(streamList_[i]->id()), problem));
             }
 
             // loopDelay == 0 implies 0 pps i.e. top speed
@@ -581,6 +725,15 @@ int AbstractPort::updatePacketListInterleaved()
         rates.append(rate);
         streamId.append(i);
 
+        // With no gap between two sends there is no rate to keep to a limit
+        if (rate.burstSize && !(rate.rate > 0 && rate.rate <= 1e9)) {
+            const QString problem = safety_.rateProblem(0, 0, 0);
+            if (!problem.isEmpty())
+                return refusePacketList(FrameValueAttrib::RateLimitError,
+                    QString("stream %1 %2").arg(
+                        QString::number(streamList_[i]->id()), problem));
+        }
+
         if (streamList_[i]->isFrameVariable())
         {
             isVariable.append(true);
@@ -597,6 +750,8 @@ int AbstractPort::updatePacketListInterleaved()
                     (uchar*)pktBuf.last().data(), pktBuf.last().size(),
                     0, &attrib));
             packetListAttrib += attrib;
+            if (pktLen.last() == 0)
+                rates.last().burstSize = 0; // nothing to send
         }
 
         hasTtag.append(streamList_[i]->hasProtocol(
@@ -604,7 +759,8 @@ int AbstractPort::updatePacketListInterleaved()
         numStreams++;
     } // for i
 
-    const InterleavedPlan plan = interleavedPlan(rates);
+    const InterleavedPlan plan =
+        interleavedPlan(rates, data_.exact_interleaved_rates());
     const QList<InterleavedStream> &sched = plan.streams;
     const quint64 minGap = plan.minGap;
     const quint64 duration = plan.durationNs;
@@ -616,6 +772,9 @@ int AbstractPort::updatePacketListInterleaved()
     const quint64 durNsec = duration % ulong(1e9);
     quint64 lastPktTxSec = 0;
     quint64 lastPktTxNsec = 0;
+    quint64 firstPktTxSec = 0;
+    quint64 firstPktTxNsec = 0;
+    double totalWireBytes = 0;  // for the limits
 
     // Count total packets we are going to add, so that we can create
     // an explicit packet set first. A packet with no data is skipped, but its
@@ -626,10 +785,28 @@ int AbstractPort::updatePacketListInterleaved()
     QList<quint64> ttagSchedNsec(numStreams, 0);
     QList<bool> ttagDue(numStreams, false);
     QList<uint> ttagMarkers;
+    quint64 emptyFrames = 0;
+    quint64 totalBytes = 0;
+    const quint64 byteLimit = packetListMemoryLimit(); // 0: none
 
-    forEachInterleavedPacket(sched, minGap, durSec, durNsec,
+    // Before the walk, whose steps look at every stream
+    if (duration / minGap
+            > kMaxScheduleVisits / quint64(qMax<qsizetype>(sched.size(), 1))) {
+        packetListAttrib.errorFlags |= FrameValueAttrib::TooManyStepsError;
+        goto _out_of_memory;
+    }
+
+    // The list is empty while counting: stopping here leaves it so
+    if (!forEachInterleavedPacket(sched, minGap, durSec, durNsec,
         [&](int i, quint64 index, quint64 sec, quint64 nsec,
             quint64 burstSec, quint64 burstNsec) {
+            // frameLen() takes an int index
+            if (totalPkts + emptyFrames >= INT_MAX) {
+                packetListAttrib.errorFlags |=
+                    FrameValueAttrib::OutOfMemoryError;
+                return InterleavedVisit::Stop;
+            }
+
             // Ttag marker every TtagTimeInterval for each stream, on the
             // first packet added of a burst that starts after the last
             // marker's interval
@@ -640,12 +817,28 @@ int AbstractPort::updatePacketListInterleaved()
                                 && (burstNsec >= ttagSchedNsec.at(i))));
             }
 
-            // Same length test as frameValue() makes
-            const bool isEmpty = isVariable.at(i) ?
-                    streamList_[streamId.at(i)]->frameLen(int(index)) <= kFcsSize
-                    : pktLen.at(i) == 0;
-            if (isEmpty)
+            // The length frameValue() gives
+            const int len = isVariable.at(i) ?
+                    qMin(streamList_[streamId.at(i)]->frameLen(int(index))
+                             - kFcsSize, int(kMaxPktSize))
+                    : int(pktLen.at(i));
+            if (len <= 0) {
+                if (++emptyFrames > kMaxEmptyFrames) {
+                    packetListAttrib.errorFlags |=
+                        FrameValueAttrib::TooManyStepsError;
+                    return InterleavedVisit::Stop;
+                }
                 return InterleavedVisit::Skipped;
+            }
+
+            // The list takes more than the frames: what would fit is not
+            // refused here
+            totalBytes += quint64(len);
+            if (byteLimit && totalBytes > byteLimit) {
+                packetListAttrib.errorFlags |=
+                    FrameValueAttrib::MemoryLimitError;
+                return InterleavedVisit::Stop;
+            }
 
             if (ttagDue.at(i)) {
                 ttagMarkers.append(totalPkts);
@@ -654,11 +847,17 @@ int AbstractPort::updatePacketListInterleaved()
                 ttagDue[i] = false;
             }
 
+            if (totalPkts == 0) {
+                firstPktTxSec = sec;
+                firstPktTxNsec = nsec;
+            }
+            totalWireBytes += double(wireBytes(len));
             lastPktTxSec = sec;
             lastPktTxNsec = nsec;
             totalPkts++;
             return InterleavedVisit::Added;
-        });
+        }))
+        goto _out_of_memory;
 
     // Nothing to send: leave the packet list empty
     if (totalPkts > 0) {
@@ -670,6 +869,28 @@ int AbstractPort::updatePacketListInterleaved()
             delaySec--;
         }
 
+        // Of the whole port: what the schedule gives, which may be more than
+        // the streams ask for
+        const double seconds = packetSetSeconds(
+            listUsecs(long(firstPktTxSec), long(firstPktTxNsec)),
+            listUsecs(long(lastPktTxSec), long(lastPktTxNsec)),
+            listUsecs(long(delaySec), long(delayNsec)));
+        const QString overLimit = safety_.rateProblem(
+            double(totalPkts), totalWireBytes, seconds);
+        if (!overLimit.isEmpty()) {
+            QString problem = "the schedule of the port " + overLimit;
+            double asked = 0;   // packets per second
+            for (const InterleavedRate &rate : std::as_const(rates))
+                asked += interleavedUsableRate(rate.rate)
+                             * double(rate.burstSize);
+            if (double(totalPkts) > asked * seconds * 1.01) {
+                problem += "; that is more than its streams ask for";
+                if (!data_.exact_interleaved_rates())
+                    problem += ": turn on exact_interleaved_rates of the port";
+            }
+            return refusePacketList(FrameValueAttrib::RateLimitError, problem);
+        }
+
         // XXX: For interleaved mode, we ALWAYS have a single packet set with
         // one repeat
         loopNextPacketSet(totalPkts, 1, delaySec, delayNsec);
@@ -678,6 +899,7 @@ int AbstractPort::updatePacketListInterleaved()
                 totalPkts, durSec, durNsec, delaySec, delayNsec);
 
         // Now build the packet list
+        QString refusedTarget;
         const bool built = forEachInterleavedPacket(sched, minGap, durSec,
             durNsec,
             [&](int i, quint64 index, quint64 sec, quint64 nsec, quint64,
@@ -703,6 +925,14 @@ int AbstractPort::updatePacketListInterleaved()
                     return InterleavedVisit::Skipped;
 
                 qDebug("q(%d) TS = %llu.%09llu", i, sec, nsec);
+                if (!safety_.targets.isEmpty()) {
+                    refusedTarget = targetProblem(buf, len,
+                                        streamList_[streamId.at(i)]->id());
+                    if (!refusedTarget.isEmpty())
+                        return InterleavedVisit::Stop;
+                }
+                if (targets_ && (index == 0 || isVariable.at(i)))
+                    targets_->add(buf, len);
                 if (!appendToPacketList(sec, nsec, buf, len)) {
                     packetListAttrib.errorFlags |= FrameValueAttrib::ErrorFlag(
                             packetListAppendFailed());
@@ -711,6 +941,9 @@ int AbstractPort::updatePacketListInterleaved()
 
                 return InterleavedVisit::Added;
             });
+        if (!refusedTarget.isEmpty())
+            return refusePacketList(FrameValueAttrib::TargetError,
+                                    refusedTarget);
         if (!built)
             goto _out_of_memory;
 
@@ -903,8 +1136,13 @@ void AbstractPort::clearDeviceNeighbors()
     isSendQueueDirty_ = true;
 }
 
-void AbstractPort::resolveDeviceNeighbors()
+bool AbstractPort::resolveDeviceNeighbors()
 {
+    // A call that has just come in while drone waits for the port gives way
+    // before it goes through the devices
+    if (stopWanted_)
+        return false;
+
     // For a user triggered 'Resolve Neighbors', the behaviour we want is
     //   IP not in cache - send ARP/NDP request
     //   IP present in cache, but unresolved - re-send ARP/NDP request
@@ -937,6 +1175,12 @@ void AbstractPort::resolveDeviceNeighbors()
         int frameCount = stream->frameVariableCount();
 
         for (int j = 0; j < frameCount; j++) {
+            // Each frame may take a script long, and drone may be waiting for
+            // the port
+            if (stopWanted_) {
+                isSendQueueDirty_ = true;
+                return false;
+            }
             // we need the packet contents only uptil the L3 header
             int pktLen = stream->frameValue(pktBuf_, kMaxL3PktSize, j);
             if (pktLen) {
@@ -946,6 +1190,7 @@ void AbstractPort::resolveDeviceNeighbors()
         }
     }
     isSendQueueDirty_ = true;
+    return true;
 }
 
 quint64 AbstractPort::deviceMacAddress(int streamId, int frameIndex)

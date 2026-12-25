@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "fakedrone.h"
 #include "streamrandom.h"
 
+#include "auditlog.h"
 #include "capture/rustcapturereader.h"
 #include "crc32c.h"
 #include "fileformat.pb.h"
@@ -32,6 +33,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <google/protobuf/util/message_differencer.h>
 
 #include <QtEndian>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -81,6 +83,26 @@ struct Run
     {
         return summary().toUtf8() + "\nout: " + out + "\nerr: " + err;
     }
+};
+
+// A drone that pauses after a wrong token, as MyService does; its clock does
+// not move, and the CLI runs come one after another
+class PausingDrone : public FakeDrone
+{
+public:
+    void checkVersion(::google::protobuf::RpcController *controller,
+                      const ::OstProto::VersionInfo *request,
+                      ::OstProto::VersionCompatibility *response,
+                      ::google::protobuf::Closure *done) override
+    {
+        applyVersionCheck(checkClientVersion({token}, "1.3.0", *request,
+                              response, pause_, QHostAddress::LocalHost, 0),
+                          *request, static_cast<PbRpcController*>(controller));
+        done->Run();
+    }
+
+private:
+    AuthPause pause_;
 };
 
 // 'run' is evaluated once: it may be a call to runCli()
@@ -282,6 +304,21 @@ QStringList issuesOf(const Run &run)
                     + issue.value("field").toString();
     }
     return list;
+}
+
+// The manifest of a port that has exact interleaved rates
+QByteArray exactManifest()
+{
+    EngineCapabilities caps = FakeDrone::capabilities();
+    caps.features = {QStringLiteral("exact_interleaved_rates")};
+    return QJsonDocument(caps.toJson()).toJson(QJsonDocument::Compact);
+}
+
+// 'port' of a scenario, with its exact_rates
+QJsonObject withExactRates(QJsonObject port, bool on)
+{
+    port["exact_rates"] = on;
+    return port;
 }
 
 } // namespace
@@ -956,6 +993,22 @@ private slots:
         }
     }
 
+    // With the text of drone, which says how long to wait
+    void wrongTokenPauseSaysHowLong()
+    {
+        PausingDrone drone;
+        drone.token = kToken;
+        QVERIFY(drone.start());
+        const QStringList args{"ports", "--drone", drone.address()};
+
+        CLI_COMPARE(runCli(args, kWrongToken), "3 auth_failed");
+        const Run run = runCli(args, kToken);
+        CLI_COMPARE(run, "3 auth_failed");
+        QCOMPARE(run.doc.value("error").toObject().value("message").toString(),
+            QString("Too many wrong tokens from this address: wait 1 s"));
+        QVERIFY(!(run.out + run.err).contains(kToken));
+    }
+
     void tlsConnects()
     {
         FakeDrone drone;
@@ -1427,6 +1480,43 @@ private slots:
                     "4 engine_failed");
     }
 
+    void cutTransmitIsAFailure_data()
+    {
+        QTest::addColumn<QString>("engine");    // empty: drone sends no manifest
+        QTest::addColumn<QByteArray>("outcome");
+        QTest::newRow("pcap port") << "pcap" << QByteArray("4 transmit_stopped");
+        QTest::newRow("no manifests")
+            << QString() << QByteArray("4 transmit_stopped");
+        QTest::newRow("external engine")
+            << "trex-stl" << QByteArray("4 engine_failed");
+    }
+
+    // drone stopped the port at its limit of time: the run did not end well
+    void cutTransmitIsAFailure()
+    {
+        QFETCH(QString, engine);
+        QFETCH(QByteArray, outcome);
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.txError = QStringLiteral(
+            "stopped after 60 s, the limit of Safety/MaxDuration");
+        if (engine.isEmpty()) {
+            drone.grantsCapabilities = false;
+        } else {
+            EngineCapabilities caps = FakeDrone::capabilities();
+            caps.engineId = engine;
+            drone.manifests[1] = QJsonDocument(caps.toJson()).toJson();
+        }
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "1", "--streams", ostm});
+        CLI_COMPARE(run, outcome.constData());
+        QVERIFY(run.out.contains("limit of Safety/MaxDuration"));
+    }
+
     void rateIsReported_data()
     {
         QTest::addColumn<bool>("streams"); // --streams, not a scenario
@@ -1777,6 +1867,138 @@ private slots:
             loaded.value("streams").toArray()[0].toObject();
         QVERIFY(qAbs(stream.value("target_pps").toDouble() - 148809.5) < 0.1);
         QVERIFY(!agent.hasPendingConnections());
+
+        // Frames of 4 bytes are not sent: the stream takes no part, whatever
+        // its rate
+        QJsonObject empty = scenarioEntry(5, 1000000);
+        QJsonObject emptyStream = empty.value("stream").toObject();
+        QJsonObject core = emptyStream.value("core").toObject();
+        core["frame_len"] = 4;
+        emptyStream["core"] = core;
+        empty["stream"] = emptyStream;
+        QVERIFY(writeScenario(file, {interleavedPort(
+            address, "1", {scenarioEntry(1, 1000), empty})}));
+        const Run some = runCli({"schedule", file});
+        CLI_COMPARE(some, "0 ok");
+        const QJsonObject report =
+            some.doc.value("ports").toArray()[0].toObject();
+        QCOMPARE(report.value("turn_ns").toInteger(), qint64(100000000));
+        const QJsonObject unsent =
+            report.value("streams").toArray()[1].toObject();
+        QCOMPARE(unsent.value("packets").toInt(), 0);
+        QCOMPARE(unsent.value("target_pps").toDouble(), 0.0);
+    }
+
+    void scheduleWithExactRates()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        const QJsonObject port = interleavedPort("127.0.0.1:1", "1", {
+            scenarioEntry(1, 1000), scenarioEntry(2, 7),
+            scenarioEntry(3, 5)});
+        for (bool exact : {false, true}) {
+            QVERIFY(writeScenario(file, {withExactRates(port, exact)}));
+            const Run run = runCli({"schedule", file});
+            CLI_COMPARE(run, "0 ok");
+            const QJsonObject report =
+                run.doc.value("ports").toArray()[0].toObject();
+            QCOMPARE(report.value("exact_rates"), QJsonValue(exact));
+            QCOMPARE(report.value("turn_ns").toInteger(),
+                     qint64(exact ? 1000000000 : 200000000));
+            QCOMPARE(report.value("streams").toArray()[1].toObject()
+                         .value("scheduled_pps").toDouble(),
+                     exact ? 7.0 : 10.0);
+        }
+    }
+
+    void portsShowsExactRates()
+    {
+        FakeDrone drone;
+        drone.manifests[1] = exactManifest();
+        drone.manifests[2] = exactManifest();
+        drone.exactPorts = {2};
+        QVERIFY(drone.start());
+        const Run run = runCli({"ports", "--drone", drone.address()});
+        CLI_COMPARE(run, "0 ok");
+        const QJsonArray ports = run.doc.value("ports").toArray();
+        QCOMPARE(ports.at(0).toObject().value("exact_interleaved_rates"),
+                 QJsonValue(false));
+        QCOMPARE(ports.at(1).toObject().value("exact_interleaved_rates"),
+                 QJsonValue(true));
+
+        // Not of a port that does not have it
+        drone.manifests.clear();
+        const Run old = runCli({"ports", "--drone", drone.address()});
+        CLI_COMPARE(old, "0 ok");
+        QVERIFY(!old.doc.value("ports").toArray().at(1).toObject()
+                     .contains("exact_interleaved_rates"));
+    }
+
+    void oldDroneRefusesExactRates()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        const QJsonObject port = interleavedPort(drone.address(), "1",
+                                                 {scenarioEntry(1, 1000)});
+        QVERIFY(writeScenario(file, {withExactRates(port, true)}));
+
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, "2 invalid_scenario");
+        QCOMPARE(issuesOf(run), QStringList(
+                     "unsupported_feature ports[0].exact_rates"));
+        QVERIFY(drone.changes.isEmpty());
+
+        // Without asking for them it runs, and the field is not sent
+        for (const QJsonObject &plain : {port, withExactRates(port, false)}) {
+            QVERIFY(writeScenario(file, {plain}));
+            const Run some = runCli({"run", "--scenario", file});
+            CLI_COMPARE(some, "0 ok");
+            QVERIFY(drone.exactRates.isEmpty());
+        }
+    }
+
+    void exactRatesReachTheDrone()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone drone;
+        drone.manifests[1] = exactManifest();
+        QVERIFY(drone.start());
+        QVERIFY(writeScenario(file, {withExactRates(
+            interleavedPort(drone.address(), "1", {scenarioEntry(1, 1000)}),
+            true)}));
+
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, "0 ok");
+        QCOMPARE(drone.changes.first(), "modifyPort");
+        QCOMPARE(drone.exactRates, (QMap<quint32, bool>{{1, true}}));
+        QCOMPARE(drone.modes.value(1), int(OstProto::kInterleavedTransmit));
+    }
+
+    void scenarioWithoutTheKeyTurnsItOff()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.manifests[2] = exactManifest();
+        drone.exactPorts = {2}; // port 2 is interleaved already
+        QVERIFY(drone.start());
+
+        // --streams leaves the port as it is, as it does with its mode
+        const Run streams = runCli({"run", "--drone", drone.address(),
+                                    "--port", "2", "--streams", ostm});
+        CLI_COMPARE(streams, "0 ok");
+        QVERIFY(!drone.changes.contains("modifyPort"));
+
+        QVERIFY(writeScenario(file, {interleavedPort(
+            drone.address(), "2", {scenarioEntry(1, 1000)})}));
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, "0 ok");
+        QCOMPARE(drone.exactRates, (QMap<quint32, bool>{{2, false}}));
     }
 
     void scheduleRefuses_data()
@@ -1835,6 +2057,467 @@ private slots:
                         .toString().contains("eth9"));
     }
 
+    // Port leases (ADR-0006): run takes them, renews them and gives them back
+    void runTakesAndReleasesTheLease()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        const QString report = dir.filePath("report.json");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "2", "--streams", ostm, "--report", report});
+        CLI_COMPARE(run, "0 ok");
+        QCOMPARE(drone.leaseCalls, QStringList({"acquire", "release"}));
+        QCOMPARE(drone.leasedPorts, QList<quint32>({2}));
+        QCOMPARE(drone.leaseOwner, "ostinato-cli: in.ostm");
+        QCOMPARE(drone.askedTtlMs, 30000u);
+        // The id is a secret
+        QVERIFY(!(run.out + run.err + readFile(report))
+                     .contains(FakeDrone::kFakeLeaseId));
+
+        const QString file = dir.filePath("s.json");
+        FakeDrone scenario;
+        QVERIFY(scenario.start());
+        QVERIFY(writeScenario(file, {
+            ethernetPort(scenario.address(), "1", 800),
+            ethernetPort(scenario.address(), "2", 800)}));
+        CLI_COMPARE(runCli({"run", "--scenario", file}), "0 ok");
+        QCOMPARE(scenario.leaseCalls, QStringList({"acquire", "release"}));
+        QCOMPARE(scenario.leasedPorts, QList<quint32>({1, 2}));
+        QCOMPARE(scenario.leaseOwner, "ostinato-cli: s.json");
+    }
+
+    // The drone that ends first keeps its lease until the results are read
+    void leaseOutlivesALongRun()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone quick, slow;
+        quick.leaseTtlMs = slow.leaseTtlMs = 1500;
+        slow.txPolls = 25;
+        QVERIFY(quick.start());
+        QVERIFY(slow.start());
+        QVERIFY(writeScenario(file, {scenarioPort(quick.address(), "1"),
+                                     scenarioPort(slow.address(), "1")}));
+
+        CLI_COMPARE(runCli({"run", "--scenario", file}), "0 ok");
+        QVERIFY(quick.leaseCalls.count("renew") >= 3);
+        QVERIFY(slow.leaseCalls.count("renew") >= 3);
+        QCOMPARE(quick.leaseCalls.last(), "release");
+    }
+
+    void leaseOutlivesTheBuildOfAnotherDrone()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone waiting, building;
+        waiting.leaseTtlMs = building.leaseTtlMs = 1500;
+        building.buildMs = 3500;
+        QVERIFY(waiting.start());
+        QVERIFY(building.start());
+        QVERIFY(writeScenario(file, {scenarioPort(waiting.address(), "1"),
+                                     scenarioPort(building.address(), "1")}));
+
+        CLI_COMPARE(runCli({"run", "--scenario", file}), "0 ok");
+        QVERIFY(waiting.leaseCalls.count("renew") >= 3);
+        // One waits for its reply, they do not pile up behind the build: 1,
+        // and those of the 1.2 s before that getStats (7 more would be there)
+        QVERIFY2(building.renewalsAfterBuild >= 0
+                     && building.renewalsAfterBuild <= 4,
+                 qPrintable(QString::number(building.renewalsAfterBuild)));
+    }
+
+    void takeAwayDuringRunExits4_data()
+    {
+        QTest::addColumn<QString>("at");
+        // startTransmit finds it lost: the Ack says so
+        QTest::newRow("before the start") << "build";
+        QTest::newRow("while sending") << "getStats";
+    }
+
+    void takeAwayDuringRunExits4()
+    {
+        QFETCH(QString, at);
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        const QString report = dir.filePath("report.json");
+        QVERIFY(writeStreams(ostm));
+        QVERIFY(writeFile(report, "an older report"));
+        FakeDrone drone;
+        drone.txPolls = -1;
+        drone.takeAwayAt = at;
+        drone.takeAwayStops = true;
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "1", "--streams", ostm, "--report", report});
+        CLI_COMPARE(run, "4 lease_expired");
+        QVERIFY(!run.doc.contains("tx_pkts"));
+        QCOMPARE(readFile(report), QByteArray("an older report"));
+        QVERIFY(!drone.changes.contains("stopTransmit"));
+    }
+
+    // The renewal finds it lost while another one sends on the port
+    void lostLeaseStopsNothing()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone lost, other;
+        lost.txPolls = other.txPolls = -1;
+        lost.leaseTtlMs = 600;
+        lost.takeAwayAt = "getStats";
+        QVERIFY(lost.start());
+        QVERIFY(other.start());
+        QVERIFY(writeScenario(file, {scenarioPort(lost.address(), "1"),
+                                     scenarioPort(other.address(), "1")}));
+
+        const Run run = runCli({"run", "--scenario", file, "--timeout", "30"});
+        CLI_COMPARE(run, "4 lease_expired");
+        QCOMPARE(run.doc.value("error").toObject().value("agent").toString(),
+                 lost.address());
+        QVERIFY(!lost.changes.contains("stopTransmit"));
+        QCOMPARE(other.changes.last(), "stopTransmit");
+    }
+
+    // Lost between two renewals: asked before the stop of the timeout
+    void lostLeaseIsAskedBeforeStopping()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.txPolls = -1;
+        drone.takeAwayAt = "getStats";
+        QVERIFY(drone.start());
+
+        CLI_COMPARE(runCli({"run", "--drone", drone.address(), "--port", "1",
+                            "--streams", ostm, "--timeout", "1"}),
+                    "4 lease_expired");
+        QVERIFY(drone.leaseCalls.contains("renew"));
+        QVERIFY(!drone.changes.contains("stopTransmit"));
+    }
+
+    void takenAtTheEndIsAFailure_data()
+    {
+        QTest::addColumn<int>("txPolls");
+        QTest::newRow("ended") << 2;
+        QTest::newRow("timed out") << -1;
+    }
+
+    void takenAtTheEndIsAFailure()
+    {
+        QFETCH(int, txPolls);
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        const QString report = dir.filePath("report.json");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.txPolls = txPolls;
+        drone.takeAwayAt = "getStreamStats"; // the last reading
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "1", "--streams", ostm, "--timeout", "1",
+                                "--report", report});
+        CLI_COMPARE(run, "4 lease_expired");
+        QVERIFY(!run.doc.contains("tx_pkts"));
+        QVERIFY(!QFile::exists(report));
+    }
+
+    void failedStreamsRunStopsThePort_data()
+    {
+        QTest::addColumn<bool>("confirmed");
+        QTest::newRow("stopped, then released") << true;
+        // Not stopped: the lease is left to expire, which stops the port
+        QTest::newRow("not confirmed") << false;
+    }
+
+    void failedStreamsRunStopsThePort()
+    {
+        QFETCH(bool, confirmed);
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.startError = "fake warning";
+        drone.refuseRenew = !confirmed;
+        QVERIFY(drone.start());
+
+        CLI_COMPARE(runCli({"run", "--drone", drone.address(), "--port", "1",
+                            "--streams", ostm}),
+                    "4 drone_refused");
+        QCOMPARE(drone.changes.contains("stopTransmit"), confirmed);
+        QCOMPARE(drone.leaseCalls.contains("release"), confirmed);
+        if (confirmed)
+            QCOMPARE(drone.changesAtRelease.last(), "stopTransmit");
+    }
+
+    // Its expiry is what is left to stop a port that goes on after the stop
+    void portStillSendingKeepsTheLease()
+    {
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.txPolls = -1;
+        drone.ignoresStop = true;
+        QVERIFY(drone.start());
+
+        const Run run = runCli({"run", "--drone", drone.address(), "--port",
+                                "1", "--streams", ostm, "--timeout", "1"});
+        CLI_COMPARE(run, "5 timeout");
+        QVERIFY(run.out.contains("has not stopped it"));
+        QVERIFY(drone.changes.contains("stopTransmit"));
+        QVERIFY(!drone.leaseCalls.contains("release"));
+    }
+
+    void receiveOnlyPortIsNotLeased()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone drone, receiver;
+        QVERIFY(drone.start());
+        QVERIFY(receiver.start());
+        QVERIFY(writeScenario(file, {
+            receivePort(drone.address(), "2"),
+            ethernetPort(drone.address(), "1", 800),
+            receivePort(receiver.address(), "2")}));
+
+        CLI_COMPARE(runCli({"run", "--scenario", file}), "0 ok");
+        QCOMPARE(drone.leasedPorts, QList<quint32>({1}));
+        QVERIFY(receiver.leaseCalls.isEmpty());
+    }
+
+    void runOnLeasedPortExits4_data()
+    {
+        QTest::addColumn<bool>("receiveOnly");
+        QTest::newRow("a port that sends") << false;
+        QTest::newRow("a port that only receives") << true;
+    }
+
+    void runOnLeasedPortExits4()
+    {
+        QFETCH(bool, receiveOnly);
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone drone;
+        drone.holders[receiveOnly ? 2 : 1] = "alice";
+        drone.busyPorts = {1, 2}; // the lease is what is said first
+        QVERIFY(drone.start());
+        QJsonArray ports{ethernetPort(drone.address(), "1", 800)};
+        if (receiveOnly) {
+            drone.busyPorts.clear();
+            ports.append(receivePort(drone.address(), "2"));
+        }
+        QVERIFY(writeScenario(file, ports));
+
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, "4 port_leased");
+        QVERIFY2(run.doc.value("error").toObject().value("message").toString()
+                     .contains("\"alice\""),
+                 run.dump().constData());
+        QVERIFY(drone.changes.isEmpty());
+        QVERIFY(drone.leaseCalls.isEmpty());
+    }
+
+    void secondDroneLeasedLeavesTheFirstAlone_data()
+    {
+        QTest::addColumn<bool>("late");
+        QTest::newRow("seen at the checks") << false;
+        QTest::newRow("refused when asked") << true;
+    }
+
+    void secondDroneLeasedLeavesTheFirstAlone()
+    {
+        QFETCH(bool, late);
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        FakeDrone free, leased;
+        if (late)
+            leased.lateHolder = "alice";
+        else
+            leased.holders[1] = "alice";
+        QVERIFY(free.start());
+        QVERIFY(leased.start());
+        QVERIFY(writeScenario(file, {scenarioPort(free.address(), "1"),
+                                     scenarioPort(leased.address(), "1")}));
+
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, "4 port_leased");
+        QVERIFY(run.out.contains("alice"));
+        QCOMPARE(run.doc.value("error").toObject().value("agent").toString(),
+                 leased.address());
+        QCOMPARE(free.leaseCalls, late ? QStringList({"acquire", "release"})
+                                       : QStringList());
+        QVERIFY(free.changes.isEmpty());
+        QVERIFY(leased.changes.isEmpty());
+    }
+
+    // A drone without the bit gets the calls of before the leases
+    void runOnOldDroneAsToday_data()
+    {
+        QTest::addColumn<QString>("problem");
+        QTest::addColumn<QString>("expected");
+        QTest::addColumn<QString>("lastCall");
+        QTest::newRow("ok") << "" << "0 ok" << "startTransmit";
+        QTest::newRow("timeout") << "timeout" << "5 timeout" << "stopTransmit";
+        QTest::newRow("refused start")
+            << "start" << "4 drone_refused" << "startTransmit";
+    }
+
+    void runOnOldDroneAsToday()
+    {
+        QFETCH(QString, problem);
+        QFETCH(QString, expected);
+        QFETCH(QString, lastCall);
+        QTemporaryDir dir;
+        const QString ostm = dir.filePath("in.ostm");
+        QVERIFY(writeStreams(ostm));
+        FakeDrone drone;
+        drone.grantsLeases = false;
+        if (problem == "timeout")
+            drone.txPolls = -1;
+        if (problem == "start")
+            drone.startError = "fake warning";
+        QVERIFY(drone.start());
+
+        CLI_COMPARE(runCli({"run", "--drone", drone.address(), "--port", "1",
+                            "--streams", ostm, "--timeout", "1"}),
+                    expected.toLatin1());
+        QCOMPARE(drone.changes.mid(0, 5),
+                 QStringList({"addStream", "modifyStream",
+                              "resolveDeviceNeighbors", "build",
+                              "startTransmit"}));
+        QCOMPARE(drone.changes.last(), lastCall);
+        QVERIFY(drone.leaseCalls.isEmpty());
+    }
+
+    void portsShowTheLease()
+    {
+        FakeDrone drone;
+        drone.holders[1] = "alice";
+        QVERIFY(drone.start());
+        const Run run = runCli({"ports", "--drone", drone.address()});
+        CLI_COMPARE(run, "0 ok");
+        const QJsonArray ports = run.doc.value("ports").toArray();
+        QCOMPARE(ports.at(0).toObject().value("lease").toObject(),
+                 (QJsonObject{{"owner", "alice"}, {"ttl_ms", 30000}}));
+        QVERIFY(ports.at(1).toObject().contains("lease"));
+        QVERIFY(ports.at(1).toObject().value("lease").isNull());
+
+        FakeDrone old;
+        old.grantsLeases = false;
+        QVERIFY(old.start());
+        const Run before = runCli({"ports", "--drone", old.address()});
+        CLI_COMPARE(before, "0 ok");
+        const QJsonObject first =
+            before.doc.value("ports").toArray().at(0).toObject();
+        QVERIFY(first.contains("lease") && first.value("lease").isNull());
+    }
+
+    // The log of drone, with no drone
+    void auditVerify_data()
+    {
+        QTest::addColumn<QString>("damage");
+        QTest::addColumn<QStringList>("args");
+        QTest::addColumn<QString>("expected");
+        const QStringList verify{"audit", "verify", "{log}"};
+        const auto contains = [&verify](const QString &hash) {
+            return verify + QStringList{"--contains", hash};
+        };
+
+        QTest::newRow("good") << "" << verify << "0 ok";
+        QTest::newRow("hash that is there")
+            << "" << contains("{hash}") << "0 ok";
+        QTest::newRow("hash that is not")
+            << "" << contains(QString(64, 'a')) << "2 hash_not_found";
+        QTest::newRow("broken") << "break" << verify << "2 audit_broken";
+        QTest::newRow("broken, with a hash")
+            << "break" << contains("{hash}") << "2 audit_broken";
+        QTest::newRow("cut at the end") << "cut" << verify << "0 ok";
+        QTest::newRow("no folder")
+            << "" << QStringList{"audit", "verify", "{log}/none"}
+            << "2 open_failed";
+        QTest::newRow("empty folder")
+            << "" << QStringList{"audit", "verify", "{empty}"}
+            << "2 open_failed";
+
+        QTest::newRow("no verb") << "" << QStringList{"audit"} << "1 usage";
+        QTest::newRow("no folder given")
+            << "" << QStringList{"audit", "verify"} << "1 usage";
+        QTest::newRow("another verb")
+            << "" << QStringList{"audit", "show", "{log}"} << "1 usage";
+        QTest::newRow("two folders")
+            << "" << (verify + QStringList{"{empty}"}) << "1 usage";
+        QTest::newRow("short hash") << "" << contains("abcd") << "1 usage";
+        QTest::newRow("hash that is not hex")
+            << "" << contains(QString(64, 'z')) << "1 usage";
+        QTest::newRow("empty hash") << "" << contains("") << "1 usage";
+        QTest::newRow("it connects to no drone")
+            << "" << (verify + QStringList{"--drone", "127.0.0.1:1"})
+            << "1 usage";
+    }
+
+    void auditVerify()
+    {
+        QFETCH(QString, damage);
+        QFETCH(QStringList, args);
+        QFETCH(QString, expected);
+        QTemporaryDir dir;
+        QTemporaryDir empty;
+        const QString file = dir.filePath("audit-000001.jsonl");
+        {
+            AuditLog log(1024 * 1024, 0);
+            QString error;
+            QVERIFY2(log.open(dir.path(), &error), qPrintable(error));
+            for (int port = 0; port < 3; port++)
+                QVERIFY(log.append("stop", {{"port", port}}));
+        }
+        QByteArrayList list = readFile(file).split('\n');
+        QCOMPARE(list.size(), 4);   // the last one is empty
+        const auto hashOf = [&list](int line) {
+            return QString::fromLatin1(QCryptographicHash::hash(list.at(line),
+                QCryptographicHash::Sha256).toHex());
+        };
+        const QString second = hashOf(1);
+        const QString last = hashOf(2);
+        if (damage == "break") {
+            list[1].replace("\"port\":1", "\"port\":7");
+            QVERIFY(writeFile(file, list.join('\n')));
+        } else if (damage == "cut") {
+            QVERIFY(writeFile(file, list.join('\n') + "{\"seq\""));
+        }
+        for (QString &arg : args) {
+            arg.replace("{log}", dir.path());
+            arg.replace("{empty}", empty.path());
+            arg.replace("{hash}", second.toUpper());
+        }
+
+        const Run run = runCli(args);
+        QVERIFY2(run.summary() == expected, run.dump().constData());
+        const QString command =
+            args.value(0) == "audit" ? "audit" : QString();
+        QCOMPARE(run.doc.value("command").toString(), command);
+        const QJsonObject error = run.doc.value("error").toObject();
+        if (expected == "0 ok") {
+            QCOMPARE(run.doc.value("files"), QJsonValue(1));
+            QCOMPARE(run.doc.value("entries"), QJsonValue(3));
+            QCOMPARE(run.doc.value("last_hash").toString(), last);
+            QCOMPARE(run.doc.contains("warnings"), damage == "cut");
+        } else if (run.code() == "audit_broken") {
+            QCOMPARE(error.value("file").toString(), "audit-000001.jsonl");
+            QCOMPARE(error.value("line"), QJsonValue(3));
+            QVERIFY(error.value("message").toString().contains("prev"));
+        }
+        // nothing is written, the lock neither
+        QVERIFY(QDir(empty.path()).isEmpty());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files),
+                 QStringList{"audit-000001.jsonl"});
+    }
+
     void helpAndVersion()
     {
         for (const QString &option : {QStringLiteral("--help"),
@@ -1843,6 +2526,7 @@ private slots:
             QCOMPARE(run.exitCode, 0);
             QVERIFY(run.out.contains("ostinato-cli"));
         }
+        QVERIFY(runCli({"--help"}).out.contains("ostinato-cli audit verify"));
     }
 };
 

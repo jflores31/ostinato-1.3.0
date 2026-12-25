@@ -25,6 +25,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QtGlobal>
 
+#include <atomic>
+
 #if defined(Q_OS_LINUX)
 #include <sys/time.h> // struct timeval
 #include <time.h>
@@ -101,18 +103,24 @@ inline qint64 usecFromTimeval(const struct timeval &tv)
     return qint64(tv.tv_sec) * 1000000 + tv.tv_usec;
 }
 
-// Calls delayFn for usecs microseconds in chunks of at most
-// kMaxUdelayChunk, so that each one fits an unsigned long on every
-// platform; does nothing if usecs <= 0
-static inline void udelayChunked(void (*delayFn)(unsigned long), qint64 usecs)
+// Calls delayFn for usecs microseconds, in chunks of at most
+// kMaxUdelayChunk with a look at 'stop' before each one, so that a stop does
+// not wait for a long gap; does nothing if usecs <= 0
+static inline void udelayChunked(void (*delayFn)(unsigned long), qint64 usecs,
+                                 const std::atomic<bool> &stop)
 {
-    static constexpr qint64 kMaxUdelayChunk = 0x7fffffff;
+    static constexpr qint64 kMaxUdelayChunk = 100000;   // 100 ms
 
-    while (usecs > 0) {
-        const qint64 chunk = qMin(usecs, kMaxUdelayChunk);
-        delayFn(static_cast<unsigned long>(chunk));
-        usecs -= chunk;
+    while (usecs > kMaxUdelayChunk && !stop) {
+        TimeStamp start, end;
+        getTimeStamp(&start);
+        delayFn(static_cast<unsigned long>(kMaxUdelayChunk));
+        getTimeStamp(&end);
+        // What it oversleeps (usleep does) must not add up chunk after chunk
+        usecs -= qMax(kMaxUdelayChunk, udiffTimeStamp(&start, &end));
     }
+    if (usecs > 0 && !stop)
+        delayFn(static_cast<unsigned long>(usecs));
 }
 
 #endif

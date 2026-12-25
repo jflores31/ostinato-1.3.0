@@ -129,6 +129,8 @@ PortGroup::PortGroup(QString serverName, quint16 port)
 PortGroup::~PortGroup()
 {
     qDebug("PortGroup Destructor");
+    // No signal from here: the list may not hold this port group any more
+    reconnectTimer->stop();
     // Disconnect and free rpc channel etc.
     PortGroup::disconnectFromHost();
     // The channel first: the done() of the calls it still holds run when it is
@@ -154,6 +156,7 @@ void PortGroup::setConfigAtConnect(const OstProto::PortGroupContent *config)
 
 void PortGroup::connectToHost()
 {
+    reconnectTimer->stop(); // this is the attempt: none is left pending
     applyTlsSettings(rpcChannel->serverName(), rpcChannel->serverPort());
     reconnect = true;
     compat = kUnknown;
@@ -162,6 +165,7 @@ void PortGroup::connectToHost()
 
 void PortGroup::connectToHost(QString serverName, quint16 port)
 {
+    reconnectTimer->stop();
     applyTlsSettings(serverName, port);
     reconnect = true;
     compat = kUnknown;
@@ -211,6 +215,14 @@ const QString PortGroup::serverFullName() const
         serverName() : QString("%1:%2").arg(serverName()).arg(serverPort());
 }
 
+void PortGroup::cancelReconnect()
+{
+    if (!reconnectTimer->isActive())
+        return;
+    reconnectTimer->stop();
+    emit portGroupDataChanged(mPortGroupId);
+}
+
 // ------------------------------------------------
 //                      Slots
 // ------------------------------------------------
@@ -242,6 +254,7 @@ void PortGroup::on_rpcChannel_connected()
 {
     // With TLS this comes after the handshake: the token is sent encrypted
     tlsEstablished_ = true;
+    unknownStatsPortWarned_ = false;
 
     OstProto::VersionInfo *verInfo = new OstProto::VersionInfo;
     OstProto::VersionCompatibility *verCompat = 
@@ -256,9 +269,10 @@ void PortGroup::on_rpcChannel_connected()
     qDebug("requesting version check ...");
     verInfo->set_client_name("ostinato");
     verInfo->set_version(version);
-    // The v2 frame (call ids) and getCapabilities(): used if drone accepts
-    // them in its reply
-    verInfo->set_rpc_features(kRpcFeatureCallId | kRpcFeatureCapabilities);
+    // The v2 frame (call ids), getCapabilities() and port leases: used if
+    // drone accepts them in its reply
+    verInfo->set_rpc_features(kRpcFeatureCallId | kRpcFeatureCapabilities
+                              | kRpcFeatureLeases);
     // Asked at each connection: the token may have changed since the last one
     const QByteArray authToken =
         rpcTokenMemory().token(serverName(), serverPort(), appSettings);
@@ -290,7 +304,7 @@ void PortGroup::processVersionCompatibility(PbRpcController *controller)
         logError(id(), "Drone requires TLS: turn on Use TLS for this port "
                        "group");
         reconnect = false;
-        reconnectTimer->stop();
+        cancelReconnect();
         goto _error_exit;
     }
 
@@ -303,12 +317,29 @@ void PortGroup::processVersionCompatibility(PbRpcController *controller)
         goto _error_exit;
     }
 
+    // The pause of drone after wrong tokens: it did not look at the one sent,
+    // so it is not asked for again. Drone closes, and the reconnection waits
+    if (verCompat->result() == OstProto::VersionCompatibility::kIncompatible
+            && verCompat->auth_failed() && verCompat->has_retry_after_sec()) {
+        // From the network: from 1 s to the longest wait there is
+        const quint32 wait = qBound(quint32(1), verCompat->retry_after_sec(),
+                                    quint32(kMaxReconnectWaitTime / 1000));
+        logWarn(id(), QString("Too many wrong tokens from this address: "
+                              "trying again in %1 s").arg(wait));
+        reconnectAfter = int(wait) * 1000;
+        // The connection may be down already, with the timer running
+        if (reconnectTimer->isActive())
+            reconnectTimer->start(reconnectAfter);
+        goto _error_exit;
+    }
+
     if (verCompat->result() == OstProto::VersionCompatibility::kIncompatible
             && verCompat->auth_failed()) {
         logError(id(), "Drone needs a token: the token sent is missing or "
                        "wrong");
         compat = kIncompatible;
         reconnect = false;
+        reconnectTimer->stop(); // the disconnection may have started it
         emit portGroupDataChanged(mPortGroupId);
         emit authenticationRequired(mPortGroupId);
         goto _error_exit;
@@ -321,6 +352,7 @@ void PortGroup::processVersionCompatibility(PbRpcController *controller)
                             .arg(QString::fromStdString(verCompat->notes())));
         compat = kIncompatible;
         reconnect = false;
+        reconnectTimer->stop(); // before the box: its event loop would run it
         emit portGroupDataChanged(mPortGroupId);
 
         QMessageBox msgBox;
@@ -341,6 +373,7 @@ void PortGroup::processVersionCompatibility(PbRpcController *controller)
     compat = kCompatible;
     capabilitiesGranted_ =
         verCompat->rpc_features() & kRpcFeatureCapabilities;
+    leasesGranted_ = verCompat->rpc_features() & kRpcFeatureLeases;
 
     {
         OstProto::Void *void_ = new OstProto::Void;
@@ -368,7 +401,6 @@ void PortGroup::on_rpcChannel_disconnected()
     atConnectPortConfig_.clear();
 
     emit portListChanged(mPortGroupId);
-    emit portGroupDataChanged(mPortGroupId);
 
     // Disconnected during apply? Restore UI.
     if (applyTimer_.isValid()) {
@@ -398,6 +430,8 @@ void PortGroup::on_rpcChannel_disconnected()
                             .arg(double(reconnectAfter)/1000.0));
         reconnectTimer->start(reconnectAfter);
     }
+    // After the timer: the views ask isReconnectPending()
+    emit portGroupDataChanged(mPortGroupId);
 
     if (connectWhenDisconnected_) {
         connectWhenDisconnected_ = false;
@@ -437,7 +471,7 @@ void PortGroup::on_rpcChannel_tlsCertificateUnknown(
                           "SHA-256 fingerprint %1").arg(
                               QString::fromLatin1(fingerprint)));
     reconnect = false;
-    reconnectTimer->stop();
+    cancelReconnect();
     pendingCertificate_ = fingerprint;
     emit certificateTrustRequired(mPortGroupId);
 }
@@ -452,14 +486,13 @@ void PortGroup::on_rpcChannel_tlsCertificateMismatch(
                         .arg(QString::fromLatin1(pinned),
                              QString::fromLatin1(presented)));
     reconnect = false;
-    reconnectTimer->stop();
+    cancelReconnect();
 }
 
 void PortGroup::on_rpcChannel_error(QAbstractSocket::SocketError socketError)
 {
     qDebug("%s: error %d %s:%u", __FUNCTION__, socketError,
             qPrintable(rpcChannel->serverName()), rpcChannel->serverPort());
-    emit portGroupDataChanged(mPortGroupId);
 
     // The handshake did not end: never goes on in clear text (the channel
     // retries with TLS, as long as the port group reconnects). Not when there
@@ -495,6 +528,8 @@ void PortGroup::on_rpcChannel_error(QAbstractSocket::SocketError socketError)
                             .arg(double(reconnectAfter)/1000.0));
         reconnectTimer->start(reconnectAfter);
     }
+    // After the timer: the views ask isReconnectPending()
+    emit portGroupDataChanged(mPortGroupId);
 }
 
 void PortGroup::on_rpcChannel_notification(int notifType, 
@@ -685,13 +720,21 @@ void PortGroup::processPortConfigList(PbRpcController *controller)
 
     //emit portListAboutToBeChanged(mPortGroupId);
 
-    for(int i = 0; i < portConfigList->port_size(); i++)
     {
-        uint    id;
-
-        id = portConfigList->port(i).port_id().id();
-        // FIXME: don't mix port id & index into mPorts[]
-        mPorts[id]->updatePortConfig(portConfigList->mutable_port(i));
+        bool warned = false; // one warning per reply, whatever the drone sends
+        for(int i = 0; i < portConfigList->port_size(); i++)
+        {
+            const uint portId = portConfigList->port(i).port_id().id();
+            const int index = portIndexById(portId);
+            if (index < 0) {
+                if (!warned)
+                    logWarn(id(), QString("Ignoring unknown port id %1 in a "
+                                "port configuration reply").arg(portId));
+                warned = true;
+                continue;
+            }
+            mPorts[index]->updatePortConfig(portConfigList->mutable_port(i));
+        }
     }
 
     // FIXME: Ideally we should emit portGroupDataChanged since only 
@@ -801,6 +844,7 @@ void PortGroup::when_configApply(int portIndex)
     mainWindow->setDisabled(true);
 
     applyTimer_.start();
+    applyRefusedByLease_ = false;
 
     //
     // Update/Sync DeviceGroups
@@ -943,6 +987,12 @@ void PortGroup::when_configApply(int portIndex)
                 portIndex, controller));
 }
 
+// Only a refusal by lease has an error_code
+void PortGroup::noteLeaseRefusal(const OstProto::Ack &ack)
+{
+    applyRefusedByLease_ |= !ack.error_code().empty();
+}
+
 void PortGroup::processAddDeviceGroupAck(PbRpcController *controller)
 {
     if (droppedWithConnection(controller))
@@ -961,6 +1011,7 @@ void PortGroup::processAddDeviceGroupAck(PbRpcController *controller)
         goto _error_exit;
     }
 
+    noteLeaseRefusal(*ack);
     if (ack->status())
         logError(id(), dgidList->port_id().id(),
                  QString::fromStdString(ack->notes()));
@@ -987,6 +1038,7 @@ void PortGroup::processDeleteDeviceGroupAck(PbRpcController *controller)
         goto _error_exit;
     }
 
+    noteLeaseRefusal(*ack);
     if (ack->status())
         logError(id(), dgidList->port_id().id(),
                  QString::fromStdString(ack->notes()));
@@ -1002,20 +1054,21 @@ void PortGroup::processModifyDeviceGroupAck(int /*portIndex*/,
         return;
 
     qDebug("In %s", __FUNCTION__);
-    OstProto::DeviceGroupIdList *dgidList
-            = static_cast<OstProto::DeviceGroupIdList*>(controller->request());
+    OstProto::DeviceGroupConfigList *dgList
+        = static_cast<OstProto::DeviceGroupConfigList*>(controller->request());
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());
 
     if (controller->Failed())
     {
         qDebug("%s: rpc failed(%s)", __FUNCTION__,
                 qPrintable(controller->ErrorString()));
-        logError(id(), dgidList->port_id().id(), controller->ErrorString());
+        logError(id(), dgList->port_id().id(), controller->ErrorString());
         goto _error_exit;
     }
 
+    noteLeaseRefusal(*ack);
     if (ack->status())
-        logError(id(), dgidList->port_id().id(),
+        logError(id(), dgList->port_id().id(),
                  QString::fromStdString(ack->notes()));
 
 _error_exit:
@@ -1041,6 +1094,7 @@ void PortGroup::processAddStreamAck(PbRpcController *controller)
         goto _error_exit;
     }
 
+    noteLeaseRefusal(*ack);
     if (ack->status())
         logError(id(), streamIdList->port_id().id(),
                  QString::fromStdString(ack->notes()));
@@ -1068,6 +1122,7 @@ void PortGroup::processDeleteStreamAck(PbRpcController *controller)
         goto _error_exit;
     }
 
+    noteLeaseRefusal(*ack);
     if (ack->status())
         logError(id(), streamIdList->port_id().id(),
                  QString::fromStdString(ack->notes()));
@@ -1094,6 +1149,7 @@ void PortGroup::processModifyStreamAck(int portIndex,
         goto _error_exit;
     }
 
+    noteLeaseRefusal(*ack);
     if (ack->status())
         logError(id(), mPorts[portIndex]->id(),
                  QString::fromStdString(ack->notes()));
@@ -1112,9 +1168,15 @@ void PortGroup::processApplyBuildAck(int portIndex, PbRpcController *controller)
     OstProto::Ack *ack = static_cast<OstProto::Ack*>(controller->response());
 
     qDebug("apply completed");
-    logInfo(id(), mPorts[portIndex]->id(),
-            QString("All port changes applied - in %1s")
-                .arg(applyTimer_.elapsed()/1e3));
+    noteLeaseRefusal(*ack);
+    if (applyRefusedByLease_)
+        logError(id(), mPorts[portIndex]->id(),
+                 QString("Changes not applied: the port is leased. Apply them "
+                         "again when it is free"));
+    else
+        logInfo(id(), mPorts[portIndex]->id(),
+                QString("All port changes applied - in %1s")
+                    .arg(applyTimer_.elapsed()/1e3));
     applyTimer_.invalidate();
 
     if (controller->Failed())
@@ -1130,7 +1192,10 @@ void PortGroup::processApplyBuildAck(int portIndex, PbRpcController *controller)
                  QString::fromStdString(ack->notes()));
 
 _error_exit:
-    mPorts[portIndex]->when_syncComplete();
+    // Still pending if the lease of another client refused any of them: shown
+    // as applied, a later Start would send the streams drone had before
+    if (!applyRefusedByLease_)
+        mPorts[portIndex]->when_syncComplete();
     emit applyFinished();
 
     mainWindow->setEnabled(true);
@@ -1350,15 +1415,23 @@ void PortGroup::processUpdatedPortConfig(PbRpcController *controller)
         goto _exit;
     }
 
-    for(int i = 0; i < portConfigList->port_size(); i++)
     {
-        uint    id;
+        bool warned = false;
+        for(int i = 0; i < portConfigList->port_size(); i++)
+        {
+            const uint portId = portConfigList->port(i).port_id().id();
+            const int index = portIndexById(portId);
+            if (index < 0) {
+                if (!warned)
+                    logWarn(id(), QString("Ignoring unknown port id %1 in a "
+                                "port configuration reply").arg(portId));
+                warned = true;
+                continue;
+            }
+            mPorts[index]->updatePortConfig(portConfigList->mutable_port(i));
 
-        id = portConfigList->port(i).port_id().id();
-        // FIXME: don't mix port id & index into mPorts[]
-        mPorts[id]->updatePortConfig(portConfigList->mutable_port(i));
-
-        emit portGroupDataChanged(mPortGroupId, id);
+            emit portGroupDataChanged(mPortGroupId, index);
+        }
     }
 
 
@@ -1452,6 +1525,13 @@ void PortGroup::processStreamIdList(int portIndex, PbRpcController *controller)
         }
 
         OstProto::Port portCfg = newPortContent->port_config();
+        if (portCfg.exact_interleaved_rates()
+                && !mPorts[portIndex]->hasExactRates())
+        {
+            portCfg.clear_exact_interleaved_rates();
+            logWarn(id(), portId, tr("This drone does not have Exact rates: "
+                                     "left out of the port configuration"));
+        }
         if (mPorts[portIndex]->modifiablePortConfig(portCfg))
         {
             OstProto::PortConfigList *portConfigList =
@@ -1864,6 +1944,15 @@ void PortGroup::processDeviceGroupConfigList(int portIndex,
 
 _exit:
     delete controller;
+}
+
+int PortGroup::portIndexById(uint id) const
+{
+    for (int i = 0; i < mPorts.size(); i++) {
+        if (mPorts.at(i)->id() == id)
+            return i;
+    }
+    return -1;
 }
 
 // The id drone knows a port by, from its position in mPorts (which is what
@@ -2346,15 +2435,65 @@ void PortGroup::processPortStatsList()
 
     for(int i = 0; i < portStatsList_->port_stats_size(); i++)
     {
-        uint id = portStatsList_->port_stats(i).port_id().id();
-        // FIXME: don't mix port id & index into mPorts[]
-        mPorts[id]->updateStats(portStatsList_->mutable_port_stats(i));
+        uint portId = portStatsList_->port_stats(i).port_id().id();
+        const int index = portIndexById(portId);
+        if (index < 0) {
+            if (!unknownStatsPortWarned_) // they come every second
+                logWarn(id(), QString("Ignoring unknown port id %1 in port "
+                                      "statistics").arg(portId));
+            unknownStatsPortWarned_ = true;
+            continue;
+        }
+        mPorts[index]->updateStats(portStatsList_->mutable_port_stats(i));
     }
 
     emit statsChanged(mPortGroupId);
 
 _error_exit:
     isGetStatsPending_ = false;
+}
+
+void PortGroup::breakLease(quint32 portId, const QString &owner)
+{
+    const int index = portIndexById(portId);
+    if (!leasesGranted_ || index < 0)
+        return;
+
+    // The user confirmed it for the lease of 'owner', not for one that took
+    // its place while being asked
+    if (mPorts[index]->leaseOwner() != owner) {
+        logWarn(id(), portId, QString("The lease changed meanwhile: not "
+                                      "broken"));
+        return;
+    }
+
+    logInfo(id(), portId, QString("Breaking the lease of %1").arg(owner));
+    auto *request = new OstProto::LeaseRequest;
+    request->add_port_id()->set_id(portId);
+    request->set_take_away(true);
+    auto *ack = new OstProto::Ack;
+    auto *controller = new PbRpcController(request, ack);
+    serviceStub->releaseLease(controller, request, ack,
+        NewCallback(this, &PortGroup::processBreakLeaseAck, controller));
+}
+
+// The next reading of the statistics (one a second) shows the port free
+void PortGroup::processBreakLeaseAck(PbRpcController *controller)
+{
+    if (droppedWithConnection(controller))
+        return;
+
+    const auto *request =
+        static_cast<OstProto::LeaseRequest*>(controller->request());
+    const auto *ack = static_cast<OstProto::Ack*>(controller->response());
+    const quint32 portId = request->port_id(0).id();
+
+    if (controller->Failed())
+        logError(id(), portId, controller->ErrorString());
+    else if (ack->status())
+        logError(id(), portId, QString::fromStdString(ack->notes()));
+
+    delete controller;
 }
 
 void PortGroup::clearPortStats(QList<uint> *portList)

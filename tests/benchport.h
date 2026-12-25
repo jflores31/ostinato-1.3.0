@@ -53,6 +53,16 @@ public:
     int stopCalls() const { return stopCalls_; }
     // Called while the list is built (from clearPacketList()) and stopped
     std::function<void()> hook;
+    // The packet sets of the last list and what drone gave for each, kept when
+    // a test asks: it allocates for each packet
+    struct Sent { long sec, nsec; QByteArray frame; };
+    struct Set { qint64 repeats; long delaySec, delayNsec; QList<Sent> packets; };
+    bool keepSets = false;
+    QList<Set> sets;
+    bool ethernet = true;
+    bool framesAreEthernet() const override { return ethernet; }
+    // 256 on Windows, 16 on Linux; 1 here
+    void setMinPacketSetSize(ulong packets) { minPacketSetSize_ = packets; }
 
     void setPacketListMemoryLimit(quint64 bytes) override { limit_ = bytes; }
     quint64 packetListMemoryLimit() const override { return limit_; }
@@ -60,8 +70,12 @@ public:
 
     StreamStats pendingRx;
     RxSequences rxSequences;
+    // Called by a read of the stream stats, under the read lock of the port
+    std::function<void()> statsHook;
     void updateStreamStats() override
     {
+        if (statsHook)
+            statsHook();
         QWriteLocker lock(&streamStatsLock_);
         for (auto it = pendingRx.cbegin(); it != pendingRx.cend(); ++it) {
             streamStats_[it.key()].rx_pkts += it->rx_pkts;
@@ -90,14 +104,18 @@ public:
         appendedBytes_ = 0;
         packetSets_ = 0;
         limitReached_ = false;
+        sets.clear();
         if (hook)
             hook();
     }
-    void loopNextPacketSet(qint64, qint64, long, long) override
+    void loopNextPacketSet(qint64, qint64 repeats, long sec, long nsec) override
     {
         packetSets_++;
+        if (keepSets)
+            sets.append({repeats, sec, nsec, {}});
     }
-    bool appendToPacketList(long, long, const uchar *packet, int length) override
+    bool appendToPacketList(long sec, long nsec, const uchar *packet,
+                            int length) override
     {
         if (length < 0 || length > kMaxPktSize)
             return false;
@@ -106,6 +124,9 @@ public:
             return false;
         }
         std::memcpy(copy_, packet, size_t(length));
+        if (keepSets && !sets.isEmpty())
+            sets.last().packets.append({sec, nsec,
+                QByteArray(reinterpret_cast<const char*>(packet), length)});
         appendedPackets_++;
         appendedBytes_ += quint64(length);
         return true;
@@ -136,16 +157,22 @@ public:
     double lastTransmitDuration() override { return lastDuration; }
     TxWindowStats txWindows() override { return windows; }
 
-    void startCapture() override {}
-    void stopCapture() override {}
-    bool isCaptureOn() override { return false; }
+    void startCapture() override { capturing_ = true; }
+    void stopCapture() override { capturing_ = false; }
+    bool isCaptureOn() override { return capturing_; }
     QIODevice* captureData() override { return nullptr; }
 
     void startDeviceEmulation() override {}
     void stopDeviceEmulation() override {}
-    int sendEmulationPacket(PacketBuffer *) override { return 0; }
+    int sendEmulationPacket(PacketBuffer *) override
+    {
+        emulationPackets_++;
+        return 0;
+    }
+    int emulationPackets() const { return emulationPackets_; }
 
 private:
+    std::atomic<int> emulationPackets_{0};
     quint64 appendedPackets_ = 0;
     quint64 appendedBytes_ = 0;
     int packetSets_ = 0;
@@ -154,8 +181,9 @@ private:
     quint64 failFrom_ = ~quint64(0);
     bool keep_ = false;
     std::atomic<bool> transmitting_{false};
-    int startCalls_ = 0;
-    int stopCalls_ = 0;
+    std::atomic<bool> capturing_{false};
+    std::atomic<int> startCalls_{0};
+    std::atomic<int> stopCalls_{0};
     uchar copy_[kMaxPktSize];
 };
 

@@ -31,6 +31,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QStringList>
 #include <QTemporaryDir>
 
+#include <atomic>
 #include <optional>
 
 // What an engine gives of its script
@@ -73,7 +74,8 @@ public:
 
     // Once. Empty, or why it was not started
     QString start(const QByteArray &job);
-    void requestStop();
+    // Does not wait; false if there was no transmit to stop. Any thread
+    bool requestStop();
     void waitForEnd();
     bool stopRequested() const { return stopRequested_; }
     bool isStarting() const;
@@ -93,7 +95,8 @@ private:
     const EngineScriptSpec spec_;
     const QStringList names_;
     QTemporaryDir dir_;         // the job file
-    bool running_ = false, ended_ = false, stopRequested_ = false;
+    bool running_ = false, ended_ = false;
+    std::atomic<bool> stopRequested_{false};    // written under mutex_
     QString error_;             // why it failed, as a line said it
     QString message_;
     QList<quint64> counters_;

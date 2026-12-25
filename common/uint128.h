@@ -160,12 +160,14 @@ inline UInt128 UInt128::operator*(const uint &other) const
 
 inline UInt128 UInt128::operator<<(const int &shift) const
 {
-    UInt128 shifted;
-
+    if (shift <= 0)
+        return *this;
+    if (shift >= 128)
+        return UInt128(0, 0);
     if (shift < 64)
         return UInt128((hi_<<shift) | (lo_>>(64-shift)), lo_ << shift);
 
-    return UInt128(hi_<<(shift-64), 0);
+    return UInt128(lo_<<(shift-64), 0);
 }
 
 inline UInt128 UInt128::operator~() const

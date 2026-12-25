@@ -30,6 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "userscript.pb.h"
 
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -40,8 +41,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 
 extern ProtocolManager *OstProtocolManager;
@@ -994,6 +997,47 @@ private slots:
         QCOMPARE(result.error, why);
     }
 
+    // drone does not see the frames of MoonGen: with a list of targets, nothing
+    void engineWithTargetsRefused()
+    {
+        QFile::remove(seenFile());
+        Engine engine(fakeSettings());
+        engine.add(frameStream());
+        SafetyPolicy policy;
+        policy.targets.append(QHostAddress::parseSubnet("10.0.0.0/8"));
+        engine.port.setSafetyPolicy(policy);
+
+        const BackendResult result = engine.backend.prepare();
+
+        QVERIFY(!result.ok);
+        QCOMPARE(result.error,
+                 "drone cannot see the frames of this engine, and "
+                 "Safety/AllowedTargets in drone.ini sets a limit");
+        QVERIFY(!engine.backend.start().ok);
+        QVERIFY(!engine.backend.isStarting());
+        QVERIFY(!QFile::exists(seenFile()));
+    }
+
+    void engineOverTheRateRefused()
+    {
+        QFile::remove(seenFile());
+        Engine engine(fakeSettings());
+        engine.add(bursts(0, 10, 5, 100));  // 1000 packets/s of 64 bytes
+        SafetyPolicy policy;
+        policy.maxBitsPerSec = 100'000;
+        engine.port.setSafetyPolicy(policy);
+
+        const BackendResult result = engine.backend.prepare();
+
+        QVERIFY(!result.ok);
+        QCOMPARE(result.error,
+                 "stream 1 would send 0.672 Mbit/s, over the 0.1 Mbit/s of "
+                 "Safety/MaxRate in drone.ini");
+        QVERIFY(!engine.backend.start().ok);
+        QVERIFY(!engine.backend.isStarting());
+        QVERIFY(!QFile::exists(seenFile()));
+    }
+
     void nothingToSend()
     {
         QFile::remove(seenFile());
@@ -1117,6 +1161,46 @@ private slots:
             QVERIFY(engine.backend.prepare().ok);
             QCOMPARE(engine.backend.failure(), QString());
         }
+    }
+
+    // drone asks for a stop, and whether the engine starts, without the lock of
+    // the port, while another thread prepares, starts and stops: the run
+    // changes under its feet (ASan)
+    void requestStopWhileItRestarts()
+    {
+        qputenv("FAKE_MOONGEN_MODE", "endless");
+        Engine engine(fakeSettings());
+        engine.add(packets(0, 100, 1000));
+
+        std::atomic<bool> done{false};
+        std::atomic<int> asked{0};      // answers "there was one to stop"
+        std::unique_ptr<QThread> other(QThread::create([&] {
+            while (!done) {
+                engine.backend.isStarting();
+                if (engine.backend.requestStop())
+                    asked++;
+                QThread::yieldCurrentThread();
+            }
+        }));
+        other->start();
+        const auto join = qScopeGuard([&] {
+            done = true;
+            other->wait();
+        });
+
+        QElapsedTimer clock;
+        clock.start();
+        for (int i = 0; i < 20; i++) {
+            const int before = asked;
+            QVERIFY(engine.backend.prepare().ok);
+            QVERIFY(engine.backend.start().ok);
+            QTRY_VERIFY(asked > before);
+            engine.backend.stop();      // broken or not: the stop may be early
+            QVERIFY(engine.backend.stop().ok);      // told once
+            QVERIFY(!engine.port.isTransmitOn());
+        }
+        QVERIFY(clock.elapsed() < 60000);
+        QVERIFY(!engine.backend.requestStop());
     }
 
     void failures_data()

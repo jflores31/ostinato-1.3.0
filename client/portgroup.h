@@ -26,6 +26,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QHostAddress>
 #include <QSet>
 #include <QTcpSocket>
+#include <QTimer>
 
 #include "../common/protocol.pb.h"
 #include "pbrpcchannel.h"
@@ -46,7 +47,6 @@ namespace OstProto {
 }
 
 class QFile;
-class QTimer;
 
 class PortGroup : public QObject {
     Q_OBJECT
@@ -67,8 +67,11 @@ private:
     PbRpcController *statsController;
     bool            isGetStatsPending_;
     bool            capabilitiesGranted_ = false; // by drone, in checkVersion
+    bool            leasesGranted_ = false;       // by drone, in checkVersion
+    bool            unknownStatsPortWarned_ = false; // in this connection
     QSet<quint32>   viewCapturePending_; // ids of the ports with a View Capture
     QElapsedTimer   applyTimer_;
+    bool            applyRefusedByLease_ = false; // some call of this Apply
 
     // TLS of the connection in course (see connectToHost())
     bool            tlsRequested_ = false;
@@ -96,8 +99,12 @@ public:
     void disconnectFromHost() {
         reconnect = false;
         connectWhenDisconnected_ = false;
+        cancelReconnect(); // also cancels a wait in course
         rpcChannel->tearDown();
     }
+
+    // A reconnection is waiting for its time: disconnectFromHost() cancels it
+    bool isReconnectPending() const { return reconnectTimer->isActive(); }
 
     // Connects, as soon as the channel is down if it is not yet. The token is
     // asked from rpcTokenMemory() at each connection, so the one entered a
@@ -176,6 +183,7 @@ public:
             PbRpcController *controller);
 
     bool portIdAt(uint portIndex, quint32 *portId) const;
+    int portIndexById(uint id) const; // position in mPorts, or -1
 
     void startTx(QList<uint> *portList = NULL);
     void processStartTxAck(PbRpcController *controller);
@@ -193,6 +201,12 @@ public:
     void processResolveDeviceNeighborsAck(PbRpcController *controller);
     void clearDeviceNeighbors(QList<uint> *portList = NULL);
     void processClearDeviceNeighborsAck(PbRpcController *controller);
+
+    // Drone has port leases (ADR-0006) and takes them away on request
+    bool hasLeases() const { return leasesGranted_; }
+    // Breaks the lease of that port, only if 'owner' still holds it
+    void breakLease(quint32 portId, const QString &owner);
+    void processBreakLeaseAck(PbRpcController *controller);
 
     void getPortStats();
     void processPortStatsList();
@@ -234,6 +248,9 @@ private slots:
     void when_portListChanged(quint32 portGroupId);
 
 private:
+    // Stops the wait for a reconnection, if any, and tells the views
+    void cancelReconnect();
+    void noteLeaseRefusal(const OstProto::Ack &ack);
     // setTls() of the channel for the drone host:port, as the settings say
     void applyTlsSettings(const QString &host, quint16 port);
 

@@ -31,15 +31,16 @@ struct PortGroupConnectActions {
 
 // From the state of the port group's socket (PortGroup::socketState(), not
 // PortGroup::state(), which hides it behind -1 once drone refused the
-// connection)
+// connection) and PortGroup::isReconnectPending(): during the wait, Connect
+// connects now and Disconnect cancels it
 inline PortGroupConnectActions portGroupConnectActions(
-        QAbstractSocket::SocketState socketState)
+        QAbstractSocket::SocketState socketState, bool reconnecting)
 {
     // No default: the compiler warns if an enumerator is missing
     switch (socketState) {
     case QAbstractSocket::UnconnectedState:
     case QAbstractSocket::ClosingState:
-        return {true, false};
+        return {true, reconnecting};
 
     case QAbstractSocket::HostLookupState:
     case QAbstractSocket::ConnectingState:

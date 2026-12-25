@@ -922,7 +922,8 @@ void TestUserScript::nestedScriptCallKeepsOneDeadline()
     // protocolFrameHeaderCksum() of the parent asks this same script for
     // protocolFrameSize(): a nested call into the script. The hanging row
     // spends 600 ms before it: with a deadline of its own the nested call
-    // would end the whole thing after 1600 ms, not 1000
+    // would end the whole thing after 1600 ms, not 1000. The passing row does
+    // not wait: the time it spent counted against the limit of a loaded machine
     const QString program = QString(
         "var nested = 0, armed = false;\n"
         "protocol.protocolFrameSize = function (i) {\n"
@@ -932,13 +933,14 @@ void TestUserScript::nestedScriptCallKeepsOneDeadline()
         "};\n"
         "protocol.protocolFrameValue = function (i) {\n"
         "    if (i == 1) {\n"
-        "        var t = Date.now();\n"
-        "        while (Date.now() - t < 600) {}\n"
+        "        %2\n"
         "        armed = %1;\n"
         "        protocol.protocolFrameHeaderCksum(i, Protocol.CksumIpPseudo);\n"
         "    }\n"
         "    return [nested & 0xff];\n"
-        "};\n").arg(hangs ? "true" : "false");
+        "};\n").arg(hangs ? "true" : "false",
+                    hangs ? "var t = Date.now(); while (Date.now() - t < 600) {}"
+                          : "");
 
     StreamBase stream;
     makeScriptStream(stream, program);
@@ -963,6 +965,7 @@ void TestUserScript::nestedScriptCallKeepsOneDeadline()
                  qPrintable(QString("%1 -> %2").arg(uchar(before.at(0)))
                                                .arg(uchar(after.at(0)))));
         QVERIFY(proto->isScriptValid());
+        QVERIFY2(timer.elapsed() < 500, qPrintable(QString::number(timer.elapsed())));
     }
 }
 

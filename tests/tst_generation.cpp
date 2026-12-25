@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "abstractprotocol.h"
 #include "enginecapabilities.h"
+#include "iputils.h"
 #include "protocollistiterator.h"
 #include "protocolmanager.h"
 #include "streambase.h"
@@ -29,6 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <google/protobuf/text_format.h>
 
 #include <QCryptographicHash>
+#include <QSet>
 #include <QTest>
 #include <QtEndian>
 
@@ -493,6 +495,196 @@ private slots:
         QCOMPARE(stream->frameVariableCount(), 30);
         payload->removeVariableField(0);
         QCOMPARE(stream->frameVariableCount(), 15);
+    }
+
+    void zeroCountIsOne_data()
+    {
+        QTest::addColumn<QString>("protocol"); // %1: the count
+
+        struct { const char *name, *text, *inc, *dec; } const fields[] = {
+            {"mac dst", "protocol { protocol_id { id: 100 } [OstProto.mac] { "
+                        "dst_mac: 0x10 dst_mac_mode: %2 dst_mac_count: %1 "
+                        "src_mac_mode: e_mm_fixed } }",
+             "e_mm_inc", "e_mm_dec"},
+            {"mac src", "protocol { protocol_id { id: 100 } [OstProto.mac] { "
+                        "src_mac: 0x10 src_mac_mode: %2 src_mac_count: %1 "
+                        "dst_mac_mode: e_mm_fixed } }",
+             "e_mm_inc", "e_mm_dec"},
+            {"arp sender hw",
+             "protocol { protocol_id { id: 300 } [OstProto.arp] { "
+             "sender_hw_addr: 0x10 sender_hw_addr_mode: %2 "
+             "sender_hw_addr_count: %1 } }",
+             "kIncrement", "kDecrement"},
+            {"arp sender ip",
+             "protocol { protocol_id { id: 300 } [OstProto.arp] { "
+             "sender_proto_addr: 0x0a000010 sender_proto_addr_mode: %2 "
+             "sender_proto_addr_count: %1 } }",
+             "kIncrementHost", "kDecrementHost"},
+            {"arp target hw",
+             "protocol { protocol_id { id: 300 } [OstProto.arp] { "
+             "target_hw_addr: 0x10 target_hw_addr_mode: %2 "
+             "target_hw_addr_count: %1 } }",
+             "kIncrement", "kDecrement"},
+            {"arp target ip",
+             "protocol { protocol_id { id: 300 } [OstProto.arp] { "
+             "target_proto_addr: 0x0a000010 target_proto_addr_mode: %2 "
+             "target_proto_addr_count: %1 } }",
+             "kIncrementHost", "kDecrementHost"},
+            {"ip4 src", "protocol { protocol_id { id: 301 } [OstProto.ip4] { "
+                        "src_ip: 0x0a000010 src_ip_mode: %2 "
+                        "src_ip_count: %1 } }",
+             "e_im_inc_host", "e_im_dec_host"},
+            {"ip4 dst", "protocol { protocol_id { id: 301 } [OstProto.ip4] { "
+                        "dst_ip: 0x0a000010 dst_ip_mode: %2 "
+                        "dst_ip_count: %1 } }",
+             "e_im_inc_host", "e_im_dec_host"},
+            {"ip6 src", "protocol { protocol_id { id: 302 } [OstProto.ip6] { "
+                        "src_addr_lo: 0x10 src_addr_mode: %2 "
+                        "src_addr_count: %1 } }",
+             "kIncHost", "kDecHost"},
+            {"ip6 dst", "protocol { protocol_id { id: 302 } [OstProto.ip6] { "
+                        "dst_addr_lo: 0x10 dst_addr_mode: %2 "
+                        "dst_addr_count: %1 } }",
+             "kIncHost", "kDecHost"},
+            {"igmp", "protocol { protocol_id { id: 403 } [OstProto.igmp] { "
+                     "group_address { v4: 0xe0000110 } group_mode: %2 "
+                     "group_count: %1 } }",
+             "kIncrementGroup", "kDecrementGroup"},
+            {"mld", "protocol { protocol_id { id: 404 } [OstProto.mld] { "
+                    "group_address { v6_hi: 0xff0e000000000000 v6_lo: 0x110 } "
+                    "group_mode: %2 group_count: %1 group_prefix: 64 } }",
+             "kIncrementGroup", "kDecrementGroup"},
+        };
+        for (const auto &f : fields) {
+            const QString text(f.text);
+            QTest::addRow("%s, increment", f.name)
+                << text.arg("%1", f.inc);
+            QTest::addRow("%s, decrement", f.name)
+                << text.arg("%1", f.dec);
+        }
+        // the random modes of IPv6 divided by the count too
+        QTest::newRow("ip6 src, random")
+            << "protocol { protocol_id { id: 302 } [OstProto.ip6] { "
+               "src_addr_mode: kRandomHost src_addr_count: %1 } }";
+        QTest::newRow("ip6 dst, random")
+            << "protocol { protocol_id { id: 302 } [OstProto.ip6] { "
+               "dst_addr_mode: kRandomHost dst_addr_count: %1 } }";
+    }
+
+    void zeroCountIsOne()
+    {
+        QFETCH(QString, protocol);
+        const QString text = "core { is_enabled: true frame_len: 128 "
+                             "random_seed: 7 } control { num_packets: 10 } ";
+        const auto zero = make(text + protocol.arg(0));
+        const auto one = make(text + protocol.arg(1));
+        for (int i : {0, 1, 5})
+            QCOMPARE(frame(*zero, i).toHex(' '), frame(*one, i).toHex(' '));
+    }
+
+    void prefixMasks()
+    {
+        for (quint32 prefix = 0; prefix <= 32; prefix++) {
+            quint32 mask = 0;
+            for (quint32 bit = 0; bit < prefix; bit++)
+                mask |= quint32(1) << (31 - bit);
+            QCOMPARE(ipUtils::ip4PrefixMask(prefix), mask);
+        }
+        QCOMPARE(ipUtils::ip4PrefixMask(33), ~quint32(0));
+        QCOMPARE(ipUtils::ip4PrefixMask(UINT_MAX), ~quint32(0));
+
+        quint64 hi = 0, lo = 0;
+        for (quint32 prefix = 0; prefix <= 128; prefix++) {
+            const UInt128 mask = ipUtils::ip6PrefixMask(prefix);
+            QCOMPARE(mask.hi64(), hi);
+            QCOMPARE(mask.lo64(), lo);
+            if (prefix < 64)
+                hi |= quint64(1) << (63 - prefix);
+            else if (prefix < 128)
+                lo |= quint64(1) << (127 - prefix);
+        }
+        for (quint32 prefix : {129u, UINT_MAX})
+            QVERIFY(ipUtils::ip6PrefixMask(prefix) == UInt128(hi, lo));
+
+        const UInt128 value(0x0123456789abcdefULL, 0xfedcba9876543210ULL);
+        for (int shift : {-1, 0, 1, 63, 64, 65, 127, 128, 200}) {
+            const int by = qMax(shift, 0);
+            quint64 words[2] = {0, 0}; // low, high
+            for (int bit = by; bit < 128; bit++) {
+                const int from = bit - by;
+                const quint64 word = from < 64 ? value.lo64() : value.hi64();
+                words[bit / 64] |= ((word >> (from % 64)) & 1) << (bit % 64);
+            }
+            const UInt128 shifted = value << shift;
+            QCOMPARE(shifted.hi64(), words[1]);
+            QCOMPARE(shifted.lo64(), words[0]);
+        }
+    }
+
+    void groupStaysInPrefix_data()
+    {
+        QTest::addColumn<QString>("protocol");
+        QTest::addColumn<int>("offset"); // of the group address in the frame
+        QTest::addColumn<QByteArray>("address");
+        QTest::addColumn<int>("prefix");
+        QTest::addColumn<int>("distinct"); // addresses in 300 frames; 0: any
+
+        const char *const modes[][2] = {{"increment", "kIncrementGroup"},
+                                        {"decrement", "kDecrementGroup"},
+                                        {"random", "kRandomGroup"}};
+        for (const auto &mode : modes) {
+            for (int prefix : {0, 24, 48, 64, 65, 120, 128}) {
+                QTest::addRow("mld /%d, %s", prefix, mode[0])
+                    << QString("protocol { protocol_id { id: 404 } "
+                               "[OstProto.mld] { group_address { "
+                               "v6_hi: 0xff3e123456789abc "
+                               "v6_lo: 0xdef0fedcba9876a5 } group_mode: %1 "
+                               "group_count: 1000 group_prefix: %2 } }")
+                           .arg(mode[1]).arg(prefix)
+                    << 8
+                    << QByteArray::fromHex("ff3e123456789abcdef0fedcba9876a5")
+                    << prefix
+                    << (prefix == 120 && &mode == modes ? 256 : 0);
+            }
+            for (int prefix : {0, 24, 31, 32}) {
+                QTest::addRow("igmp /%d, %s", prefix, mode[0])
+                    << QString("protocol { protocol_id { id: 403 } "
+                               "[OstProto.igmp] { group_address { "
+                               "v4: 0xe5a5c3a5 } group_mode: %1 "
+                               "group_count: 1000 group_prefix: %2 } }")
+                           .arg(mode[1]).arg(prefix)
+                    << 4 << QByteArray::fromHex("e5a5c3a5") << prefix << 0;
+            }
+        }
+    }
+
+    void groupStaysInPrefix()
+    {
+        QFETCH(QString, protocol);
+        QFETCH(int, offset);
+        QFETCH(QByteArray, address);
+        QFETCH(int, prefix);
+        QFETCH(int, distinct);
+
+        const auto stream = make("core { is_enabled: true frame_len: 64 "
+                                 "random_seed: 7 } "
+                                 "control { num_packets: 1000 } " + protocol);
+        QSet<QByteArray> seen;
+        for (int i = 0; i < 300; i++) {
+            const QByteArray group = frame(*stream, i).mid(offset,
+                                                           address.size());
+            QCOMPARE(group.size(), address.size());
+            for (int bit = 0; bit < prefix; bit++) {
+                const int mask = 0x80 >> (bit % 8);
+                if ((group.at(bit / 8) ^ address.at(bit / 8)) & mask)
+                    QFAIL(qPrintable(QString("frame %1: %2 is outside the "
+                                             "prefix").arg(i)
+                                         .arg(QString(group.toHex()))));
+            }
+            seen.insert(group);
+        }
+        if (distinct)
+            QCOMPARE(int(seen.size()), distinct);
     }
 
     void payloadWithNoRoomAddsNothing_data()

@@ -155,7 +155,55 @@ Limits:
 
 - On Linux `tx_pkts` and `tx_bytes`, and with them the rates in bits, are the counters of the interface: they include any other traffic that leaves through it.
 - Bursts over 1 s apart, or streams at different rates, pull the minimum and the maximum apart even when drone keeps to the schedule.
-- The interleaved schedule does not give every stream the rate asked (see [SCENARIO_FORMAT.md](SCENARIO_FORMAT.md#schedule)): the deviation shows it, nothing corrects it.
+- The interleaved schedule does not give every stream the rate asked (see [SCENARIO_FORMAT.md](SCENARIO_FORMAT.md#schedule)): the deviation shows it, and `Port.exact_interleaved_rates` (off by default) corrects it with a longer turn (`interleavedPlan()`, `server/packetlistcount.h`).
+
+## Port leases
+
+A lease (OST-505, [ADR-0006](ADR-0006-controller.md), decision 2) reserves ports for one client and stops them when it goes silent; what a user sees is in [SAFETY.md](SAFETY.md). `rpc_features` bit 2 (`kRpcFeatureLeases`) announces `acquireLease()` and `releaseLease()`.
+
+- **Who calls.** `RpcServer` numbers the connections from 1 and `RpcConnection` puts the number in the controller of each call (`RpcPeer`, `rpc/pbrpccontroller.h`). 0 is "not known", and never owns a lease.
+- **The table** (`server/leasetable.*`) is pure: ports, connections and a clock that the tests give. It has its own mutex and touches no port.
+- **The question** (`MyService::leaseRefusal()`) is asked by the 13 calls that write, under the write lock of the port and before anything changes. The answer is always an `Ack` with `kRpcError`, `notes` and `error_code`, never `SetFailed()`.
+- **Order of the locks:** the port first, the table after, never the other way round.
+- **A call in progress keeps its lease.** `MyService::CallMethod()` tells the table when each call starts and ends. It reads the number of the connection first: `done->Run()` deletes the controller.
+- **The end of a lease** (`MyService::stopBroken()`), by the 1 s timer of `Drone` in the main thread or by a `take_away` in the thread of who asks: the table marks the ports as being stopped, which belong to nobody; the service asks all of them to stop, waits for each one, and tells the table, also if a stop fails. So a stop never reaches the traffic of the next owner. For the same reason a start that waits for its engine leaves alone a port that is another one's by then (`waitForEngines()`).
+
+## Limits of the traffic
+
+`Safety/` in `drone.ini` (OST-507a, [ADR-0006](ADR-0006-controller.md), decision 8) limits the rate, the duration and the destinations; what a user sees is in [SAFETY.md](SAFETY.md).
+
+- **The policy** (`SafetyPolicy`, `server/safetypolicy.*`) is pure: it reads the settings, judges a rate and reads a frame. `Drone::init()` reads it before anything else and stops the start if the file or a key is not understood. `MyService` gives it to each port by value before drone listens, so it needs no lock.
+- **Where it is applied:** inside `AbstractPort::updatePacketList()`, the only place that both `build` and `PcapBackend::prepare()` go through. A check in `prepare()` would not see a list that `build` made.
+- **The rate** is worked out from what the TX thread is given (packets, bytes, times cut to microseconds, gap after each set), not from what the streams ask for: by stream in sequential mode, of the whole port in interleaved mode. So a change in how `PcapTxThread` waits has to be made in that count too (`listUsecs()`, `packetSetSeconds()`).
+- **The destinations** are read frame by frame just before `appendToPacketList()`, from the bytes that go out. As it sends, drone rewrites the trailer of anything that looks like a signature, and the L4 checksum (`server/txpacket.h`). In a short frame that trailer can lie over the IP header, so `checkTarget()` also gets the first byte that may change (`firstByteRewritten()`) and refuses the frame if it is inside what it has read.
+- **A list that is refused** is emptied and leaves the port dirty (`RateLimitError` and `TargetError`, in `kPacketListErrors`), so every start builds it again and fails again. The port keeps the reason (`safetyProblem()`), which is read under its lock.
+- **External engines** do not build a list: `ScriptBackend::prepare()` checks the rates of the streams and refuses any list of destinations, so there the refusal comes with the start and not with `build`.
+- **The duration** is a deadline for each port in `MyService`, set only where `start()` has just worked and looked at once a second by `everySecond()`, which stops the ports with the same steps as a lease that ends. It runs in the main thread, so a stop cannot wait for a gap of the TX thread: every wait of that thread goes through `udelayChunked()`, which looks at the stop each 100 ms, and with no wait it is looked at after each set, which may hold no packet and be repeated for ever.
+- **A cut does not need the lock of the port.** Any client can hold it for long (a build, a read of many streams), so `MyService::askToStop()` calls `TrafficBackend::requestStop()` without it, for the limit and for a lease that ends. That method and `isStarting()` are the only two of a backend that can be called so, and never while its `start()` runs. `stopLock_`, a leaf mutex, makes looking at the deadline, asking and keeping why (`stopAsked_`) one step, and `starting_` keeps it out of a `start()`.
+- **The lock is only for what is written down:** `stopPorts()` waits 20 ms at most for each port, and the one that does not give its lock is tried again a second later. Until then `getStats()` and the audit log already read the reason in `stopAsked_`, and a `startTransmit()` that comes first notes the cut and takes back the old deadline before it starts, so that they do not stop the new transmit. A long call that is allowed while a port sends still has to give way for the rest: `AbstractPort::resolveDeviceNeighbors()` looks at `stopWanted()` first and before each frame.
+
+## Audit log
+
+`Audit/Folder` in `drone.ini` (OST-507b, [ADR-0006](ADR-0006-controller.md), decision 9) turns on a log of what drone sends; what is in it and what it is good for is in [SAFETY.md](SAFETY.md).
+
+- **The file** (`AuditLog`, `common/auditlog.*`) knows nothing of ports: numbered lines of JSON, each with the SHA-256 of the one before it. It has its own mutex and calls nobody, so it goes last in the order of the locks: port, leases, log. It is in `common/` because `ostinato-cli audit verify` reads it with the same class.
+- **Each entry opens the file**, which has to exist and to be as long as drone left it. With the file always open, Linux would go on writing in one that somebody deleted, and drone would send with no record.
+- **`append()` or `appendLimited()`:** `opened`, `start`, `stop` and `closed` are always written. What a client can repeat without sending goes through the second one, 60 a minute of each event for each client: `MyService::logEvent()` gives its `peerKey()` as `from`, and a port leased by another has a count of its own. 32 counts of an event at most, and one more for the rest and for `auth_failed`, which anybody without the token can cause from many addresses.
+- **A `start` is written before `backend->start()`,** under the write lock of the port (`MyService::logStart()`); if it cannot be, the port does not start. From then on the port has an open entry, and only `logStop()` closes it, once `state()` says that the transmit is over. Everything that stops a port calls `logStopCause()` first: it closes what had already ended by itself, so that this is not put down to who came late, and the first cause wins. `everySecond()` closes what ended by itself.
+- **Whoever adds another way to start or to stop a port has to call them too,** or a `start` is left without its `stop`.
+- **The destinations** (`TargetSummary`, `server/abstractport.h`) are gathered while the list is built, only with a log, with the reader of `checkTarget()` (`frameTarget()`): a start can use the list that an earlier `build` made.
+- **The reason a client gets has no path in it;** the path goes to the standard error of drone.
+
+## Who gets in
+
+OST-507c; what it does for whoever runs drone is in [SAFETY.md](SAFETY.md#who-gets-in).
+
+- **The pause after a wrong token** is `AuthPause` (`rpc/authpause.h`), a table of 1024 addresses at most with no lock and no clock of its own. `checkClientVersion()` (`server/versioncheck.h`) asks it, compares the token and writes the result down; `MyService::checkVersion()` calls it under one mutex, so that 32 connections at once do not try 32 tokens. That mutex is never taken with the lock of a port, and it is free again before the audit log is written.
+- **`peerKey()`** says who a peer is, for the pause and for the limit of connections: an IPv4 address (also when it comes mapped in IPv6), or the /64 of an IPv6 one.
+- **`VersionCompatibility.retry_after_sec`** is only in a refusal by the pause. Without it the reply is the one of before, byte for byte. In the GUI it goes to `reconnectAfter`, between 1 and 60 s whatever drone says, and no dialog opens. Any other refusal stops the reconnection: `disconnected()` comes before the reply is handled, so the timer is already running and `reconnect = false` is not enough. While a reconnection waits (`PortGroup::isReconnectPending()`) both Connect and Disconnect are on, and `portGroupDataChanged` comes after the timer starts or stops, because the menu asks it.
+- **The limit of connections** is in `RpcServer::incomingConnection()`, before the thread is made. A connection that is refused was never one: it does not count and emits neither `connectionClosed()` nor `lastClientDisconnected()`, which could stop transmits.
+- **When it is full**, the oldest connection that has not passed `checkVersion` leaves its place to the new one: of the same `peerKey()` at the 32, of any at the 64. `RpcServer` knows a connection by its number (`Open` in `open_`) and never by a pointer, because it deletes itself in its own thread: it emits `placeNeeded(number)`, and the connection, in its thread, closes if it has not passed the check, as with the 10 s. If it had just passed, it stays, and `versionChecked()` says so to the server. One that is leaving does not count for the 64 and the 32, only for a maximum of 72 and 40, over which the new one is refused: without it, connections that pass the check just as they are asked to leave would add up.
+- **The 10 s to pass the version check** are a timer of `RpcConnection`, started when the connection is, not with its first byte.
 
 ## Invariants of the GUI (from CLAUDE.md)
 
@@ -172,6 +220,7 @@ Linux presets `linux-release`, `linux-clang-release` and `linux-asan` are in `CM
 - [ADR-0001-base.md](ADR-0001-base.md): this repository is the base of the product.
 - [ADR-0002-stack.md](ADR-0002-stack.md): the technology stack.
 - [ADR-0005-traffic-backend.md](ADR-0005-traffic-backend.md): the traffic backend contract and the engine capability manifest.
+- [ADR-0006-controller.md](ADR-0006-controller.md): the controller, its storage, the port leases and the API keys.
 
 ## Tasks already applied
 

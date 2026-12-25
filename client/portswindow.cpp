@@ -97,6 +97,7 @@ PortsWindow::PortsWindow(PortGroupList *pgl, QWidget *parent)
 
     tvPortList->addAction(actionExclusive_Control);
     tvPortList->addAction(actionPort_Configuration);
+    tvPortList->addAction(actionBreak_Lease);
 
     // PortList, StreamList, DeviceWidget actions combined
     // make this window's actions
@@ -529,6 +530,9 @@ void PortsWindow::updatePortViewActions(const QModelIndex& currentIndex)
     if (proxyPortModel)
         current = proxyPortModel->mapToSource(current);
 
+    // Only on a leased port (below)
+    actionBreak_Lease->setDisabled(true);
+
     if (!current.isValid())
     {
         qDebug("current is now invalid");
@@ -553,8 +557,9 @@ void PortsWindow::updatePortViewActions(const QModelIndex& currentIndex)
 
         // By the state of the socket, not of the port group: once drone
         // refused the connection the latter is -1 and Connect must be on
-        const PortGroupConnectActions connectActions =
-            portGroupConnectActions(plm->portGroup(current).socketState());
+        const PortGroup &group = plm->portGroup(current);
+        const PortGroupConnectActions connectActions = portGroupConnectActions(
+            group.socketState(), group.isReconnectPending());
         actionConnect_Port_Group->setEnabled(connectActions.connect);
         actionDisconnect_Port_Group->setEnabled(connectActions.disconnect);
     }
@@ -570,6 +575,9 @@ void PortsWindow::updatePortViewActions(const QModelIndex& currentIndex)
         else
             actionExclusive_Control->setChecked(false);
         actionPort_Configuration->setEnabled(true);
+        actionBreak_Lease->setEnabled(
+            plm->portGroup(current.parent()).hasLeases()
+            && !plm->port(current).leaseOwner().isEmpty());
     }
 
 _EXIT:
@@ -924,6 +932,35 @@ void PortsWindow::on_actionExclusive_Control_triggered(bool checked)
     }
 }
 
+void PortsWindow::on_actionBreak_Lease_triggered()
+{
+    const QModelIndex current = currentSourceIndex();
+    if (!current.isValid() || !plm->isPort(current))
+        return;
+
+    const Port &port = plm->port(current);
+    const quint32 portGroupId = port.portGroupId();
+    const quint32 portId = port.id();
+    const QString owner = port.leaseOwner();
+    if (owner.isEmpty())
+        return;
+
+    QMessageBox box(this);
+    const DeleteBoxButtons b = setupBreakLeaseBox(box,
+            QString("%1-%2 (%3)").arg(QString::number(portGroupId),
+                    QString::number(portId), port.userAlias()),
+            owner);
+    box.exec();
+    if (box.clickedButton() != b.del)
+        return;
+
+    // The port group may have been deleted while the dialog was open ('port'
+    // too); breakLease() looks at the port and at its owner again
+    const int index = plm->indexOfPortGroup(portGroupId);
+    if (index >= 0)
+        plm->portGroupByIndex(index).breakLease(portId, owner);
+}
+
 void PortsWindow::when_actionPort_Configuration_triggered(
         const QModelIndex &portIndex)
 {
@@ -947,10 +984,11 @@ void PortsWindow::when_actionPort_Configuration_triggered(
     config.set_user_description(port.userDescription().toStdString());
     config.set_transmit_mode(port.transmitMode());
     config.set_is_tracking_stream_stats(port.trackStreamStats());
+    config.set_exact_interleaved_rates(port.exactRates());
     config.set_is_exclusive_control(port.hasExclusiveControl());
     config.set_user_name(port.userName().toStdString());
 
-    PortConfigDialog dialog(config, port.getStats().state(), this);
+    PortConfigDialog dialog(config, port.getStats().state(), port, this);
 
     if (dialog.exec() == QDialog::Accepted)
         plm->portGroup(current.parent()).modifyPort(current.row(), config);

@@ -25,8 +25,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 class AbstractPort;
 
 // What went wrong in AbstractPort::updatePacketList(), with no "Port N: " nor
-// line end; empty without an error
-QString packetListErrorText(int errorFlags, quint64 memoryLimit);
+// line end; empty without an error. safetyProblem: AbstractPort::safetyProblem()
+QString packetListErrorText(int errorFlags, quint64 memoryLimit,
+                            const QString &safetyProblem = {});
 
 // The libpcap/Npcap engine of one port. It does not own the port, which must
 // outlive it
@@ -43,6 +44,7 @@ public:
     BackendStats snapshot() const override;
     JobState state() const override;
     void cleanup() override;
+    bool requestStop() override;
 
 private:
     AbstractPort *port_;

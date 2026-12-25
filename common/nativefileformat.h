@@ -61,7 +61,8 @@ public:
 
 private:
     void initFileMetaData(OstProto::FileMetaData &metaData);
-    int fileMetaSize(const quint8* file, int size);
+    // 'file' holds the first 'size' bytes of a file of 'fileSize'
+    int fileMetaSize(const quint8* file, int size, qint64 fileSize);
 
     static const int kFileMagicSize = 12;
     static const int kFileChecksumSize = 5;
@@ -71,6 +72,8 @@ private:
     static const int kFileMetaDataOffset = kFileMagicSize;
 
     static const char* kFileMagicValue;
+
+    static constexpr qint64 kMaxFileSize = 1024 * 1024 * 1024;
 
     // Native file format version
     static const uint kFileFormatVersionMajor = 0;

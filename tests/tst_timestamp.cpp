@@ -39,6 +39,7 @@ private slots:
     void timevalDiff();
     void udelayChunked_data();
     void udelayChunked();
+    void udelayChunkedMakesUpForOversleep();
     void delayAbove2147s();
     void streamTimingLatencyAbove2s();
 };
@@ -46,9 +47,21 @@ private slots:
 namespace {
 
 QList<unsigned long> gDelays;
+std::atomic<bool> gStop;
+int gStopAt = -1; // the call that stops
 
 void recordDelay(unsigned long usecs)
 {
+    gDelays.append(usecs);
+    if (gDelays.size() == gStopAt)
+        gStop = true;
+}
+
+// The first call sleeps far longer than asked
+void oversleepOnce(unsigned long usecs)
+{
+    if (gDelays.isEmpty())
+        QThread::msleep(270);
     gDelays.append(usecs);
 }
 
@@ -199,27 +212,56 @@ void TestTimestamp::timevalDiff()
 void TestTimestamp::udelayChunked_data()
 {
     QTest::addColumn<qint64>("usecs");
+    QTest::addColumn<int>("stopAt");    // call; 0: before the first one
     QTest::addColumn<QList<unsigned long>>("expected");
 
-    QTest::newRow("zero") << qint64(0) << QList<unsigned long>();
-    QTest::newRow("negative") << qint64(-5) << QList<unsigned long>();
-    QTest::newRow("1000") << qint64(1000) << QList<unsigned long>{1000};
-    QTest::newRow("maxChunk") << qint64(0x7fffffff)
-        << QList<unsigned long>{2147483647UL};
-    QTest::newRow("maxChunk+1") << qint64(0x80000000LL)
-        << QList<unsigned long>{2147483647UL, 1UL};
-    QTest::newRow("5000000000") << qint64(5000000000LL)
-        << QList<unsigned long>{2147483647UL, 2147483647UL, 705032706UL};
+    QTest::newRow("zero") << qint64(0) << -1 << QList<unsigned long>();
+    QTest::newRow("negative") << qint64(-5) << -1 << QList<unsigned long>();
+    QTest::newRow("1000") << qint64(1000) << -1
+        << QList<unsigned long>{1000};
+    QTest::newRow("a chunk") << qint64(100000) << -1
+        << QList<unsigned long>{100000};
+    QTest::newRow("a chunk and 1") << qint64(100001) << -1
+        << QList<unsigned long>{100000, 1};
+    QTest::newRow("two and a half") << qint64(250000) << -1
+        << QList<unsigned long>{100000, 100000, 50000};
+    QTest::newRow("stopped before") << qint64(1000) << 0
+        << QList<unsigned long>();
+    QTest::newRow("stopped half way") << qint64(5000000000LL) << 2
+        << QList<unsigned long>{100000, 100000};
 }
 
 void TestTimestamp::udelayChunked()
 {
     QFETCH(qint64, usecs);
+    QFETCH(int, stopAt);
     QFETCH(QList<unsigned long>, expected);
 
     gDelays.clear();
-    ::udelayChunked(recordDelay, usecs);
+    gStopAt = stopAt;
+    gStop = stopAt == 0;
+    ::udelayChunked(recordDelay, usecs, gStop);
     QCOMPARE(gDelays, expected);
+}
+
+// What a chunk oversleeps is not waited again: a wait that ends on its own
+// does not grow with the number of its chunks
+void TestTimestamp::udelayChunkedMakesUpForOversleep()
+{
+#ifdef Q_OS_WIN32
+    LARGE_INTEGER freq;
+    QVERIFY(QueryPerformanceFrequency(&freq));
+    gTicksFreq = freq.QuadPart;
+#endif
+    gDelays.clear();
+    const std::atomic<bool> stop{false};
+    ::udelayChunked(oversleepOnce, 1000000, stop);
+
+    qint64 asked = 0;
+    for (unsigned long usecs : std::as_const(gDelays))
+        asked += usecs;
+    // 270 ms slept in the first one, of which 100 ms were asked
+    QVERIFY2(asked <= 850000, qPrintable(QString::number(asked)));
 }
 
 // Regression: a delay above 2147 s (2^31 usecs) does not overflow, even where

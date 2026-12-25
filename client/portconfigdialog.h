@@ -24,11 +24,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "protocol.pb.h"
 #include <QDialog>
 
+class Port;
+
 class PortConfigDialog : public QDialog, public Ui::PortConfigDialog
 {
 public:
+    // 'port' gives its capabilities and the streams of the deviation line
     PortConfigDialog(OstProto::Port &portConfig,
                      const OstProto::PortState& portState,
+                     Port &port,
                      QWidget *parent);
 
 private:
