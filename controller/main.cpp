@@ -17,6 +17,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 // ostinato-controller: the REST API of the Controller, and its keys
 
+#include "agentregistry.h"
 #include "apikeys.h"
 #include "httpapi.h"
 #include "settings.h"
@@ -30,6 +31,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLoggingCategory>
 #include <QSettings>
 
 #include <cstdio>
@@ -38,6 +40,20 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifdef Q_OS_UNIX
 #include <unistd.h>
 #endif
+
+// The hooks of ostproto for the addresses of the emulated devices: they are
+// drone's, the Controller does not know them
+quint64 getDeviceMacAddress(int /*portId*/, int /*streamId*/,
+                            int /*frameIndex*/)
+{
+    return 0;
+}
+
+quint64 getNeighborMacAddress(int /*portId*/, int /*streamId*/,
+                              int /*frameIndex*/)
+{
+    return 0;
+}
 
 namespace {
 
@@ -92,6 +108,8 @@ int main(int argc, char *argv[])
     QCoreApplication app(argc, argv);
     QCoreApplication::setOrganizationName("Ostinato");
     QCoreApplication::setApplicationName("Controller");
+    // The RPC channel dumps each message, at every beat
+    QLoggingCategory::setFilterRules(QStringLiteral("default.debug=false"));
 
     QCommandLineParser parser;
     parser.addOptions({{"config", QString(), "file"},
@@ -183,11 +201,8 @@ int main(int argc, char *argv[])
     if (!settings)
         return fail(Input, error);
     Store store;
-    QString warning;
-    if (!store.open(settings->folder, &error, &warning))
+    if (!store.open(settings->folder, &error))
         return fail(Input, error);
-    if (!warning.isEmpty())
-        say(warning);
 
     if (list) {
         const auto keys = listKeys(store, &error);
@@ -227,7 +242,11 @@ int main(int argc, char *argv[])
         return Ok;
     }
 
-    HttpApi api(apiRoutes(), store, log, limitsFor(settings->address));
+    // Before the API, whose routes ask it, and destroyed after it
+    AgentRegistry agents(store, log);
+    if (!agents.load(&error))
+        return fail(Input, error);
+    HttpApi api(apiRoutes(agents), store, log, limitsFor(settings->address));
     if (!api.listen(settings->address, settings->port, settings->tls, &error))
         return fail(Input, QString("cannot listen on %1 port %2: %3")
                                .arg(settings->address.toString())

@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QSet>
 #include <QTimer>
 
 #include <algorithm>
@@ -115,13 +116,39 @@ RunCode connectDrone(DroneClient &client, const DroneAddress &address,
 
 // The ports of drone, with their configuration
 bool readPorts(DroneClient &client, OstProto::PortConfigList *ports,
-               QString *error)
+               QString *error, int timeoutMs, int maxPorts, bool *cut)
 {
     OstProto::PortIdList ids;
-    return client.call(&OstProto::OstService::Stub::getPortIdList,
-                       OstProto::Void(), &ids, error)
-        && client.call(&OstProto::OstService::Stub::getPortConfig, ids, ports,
-                       error);
+    if (!client.call(&OstProto::OstService::Stub::getPortIdList,
+                     OstProto::Void(), &ids, error, timeoutMs))
+        return false;
+    QSet<quint32> wanted;
+    if (maxPorts) { // before anything else is asked of drone
+        OstProto::PortIdList first;
+        for (const OstProto::PortId &id : ids.port_id()) {
+            if (wanted.contains(id.id()))
+                continue;
+            if (wanted.size() == maxPorts) {
+                if (cut)
+                    *cut = true;
+                break;
+            }
+            wanted.insert(id.id());
+            *first.add_port_id() = id;
+        }
+        ids = first;
+    }
+    if (!client.call(&OstProto::OstService::Stub::getPortConfig, ids, ports,
+                     error, timeoutMs))
+        return false;
+    if (maxPorts) { // drone answers what it likes: once each of those asked
+        OstProto::PortConfigList asked;
+        for (OstProto::Port &port : *ports->mutable_port())
+            if (wanted.remove(port.port_id().id()))
+                asked.add_port()->Swap(&port);
+        ports->Swap(&asked);
+    }
+    return true;
 }
 
 QString transmitMode(const OstProto::Port &port)

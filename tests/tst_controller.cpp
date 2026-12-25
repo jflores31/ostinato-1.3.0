@@ -19,22 +19,27 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // program run as one. Everything stays on 127.0.0.1 and ::1, and every run of
 // the program takes its settings from a folder of the test
 
+#include "agentregistry.h"
 #include "apikeys.h"
 #include "httpapi.h"
 #include "settings.h"
 #include "store.h"
 
 #include "auditlog.h"
+#include "fakedrone.h"
 #include "rpctls.h"
 
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QRegularExpression>
+#include <QSemaphore>
 #include <QSettings>
 #include <QSqlQuery>
 #include <QSslSocket>
@@ -103,7 +108,7 @@ int echoes = 0;     // how many times a route of the test ran
 int bigAnswers = 0;
 
 // The routes of the Controller and some of the test, one for each access
-QList<Route> testRoutes()
+QList<Route> testRoutes(AgentRegistry &agents)
 {
     const auto echo = [](const ApiRequest &request) {
         ++echoes;
@@ -113,7 +118,7 @@ QList<Route> testRoutes()
             {"role", request.key.id.isEmpty() ? QString()
                                               : roleName(request.key.role)}}};
     };
-    QList<Route> routes = apiRoutes();
+    QList<Route> routes = apiRoutes(agents);
     routes << Route("GET", "/api/v1/test/viewer", Access::Viewer, 0, echo)
            << Route("GET", "/api/v1/test/operator", Access::Operator, 0, echo)
            << Route("GET", "/api/v1/test/admin", Access::Admin, 0, echo)
@@ -135,11 +140,16 @@ QList<Route> testRoutes()
                         ++bigAnswers;
                         return ApiReply{200,
                                         {{"data", QString(64 * 1024, 'a')}}};
+                    })
+           << Route("GET", "/api/v1/test/sized/{id}", Access::Public, 0,
+                    [](const ApiRequest &request) {
+                        return ApiReply{200, {{"data", QString(
+                            request.ids.at(0).toInt(), 'a')}}};
                     });
     return routes;
 }
 
-struct Reply
+struct HttpReply
 {
     int status = 0;     // 0: no answer
     QByteArray head;    // the status line and the headers
@@ -209,9 +219,9 @@ public:
     }
 
     // The next answer; status 0 if none comes
-    Reply read(int ms = 5000)
+    HttpReply read(int ms = 5000)
     {
-        Reply reply;
+        HttpReply reply;
         (void)waitBusy([this, &reply] {
             received += socket.readAll();
             const qsizetype end = received.indexOf("\r\n\r\n");
@@ -257,7 +267,7 @@ QByteArray request(const QByteArray &method, const QByteArray &path,
     return text + "\r\n" + body;
 }
 
-Reply get(quint16 port, const QByteArray &path, const QByteArray &key = {})
+HttpReply get(quint16 port, const QByteArray &path, const QByteArray &key = {})
 {
     Client client(port);
     client.send(request("GET", path, key));
@@ -275,6 +285,16 @@ Limits remoteLimits()
     return limitsFor(QHostAddress("192.0.2.1"));
 }
 
+// Beats soon after one another, and time enough for a slow computer
+AgentTimes quickTimes()
+{
+    AgentTimes times;
+    times.beatMs = 100;
+    times.connectMs = 10000;
+    times.callMs = 10000;
+    return times;
+}
+
 // A Controller in this process, on 127.0.0.1
 struct Controller
 {
@@ -282,14 +302,16 @@ struct Controller
     Store store;
     std::unique_ptr<AuditLog> log;
     AuditLog keysLog;
+    std::unique_ptr<AgentRegistry> agents;
     std::unique_ptr<HttpApi> api;
     qint64 now = 0;     // of the log, in milliseconds
+    AgentTimes times = quickTimes();
+    bool realRoutes = false;    // without those of the test
 
     QString folder() const { return dir.path() + "/data"; }
 
     bool start(const Limits &limits = localLimits(),
-               const std::optional<QSslConfiguration> &tls = std::nullopt,
-               const QList<Route> &routes = testRoutes())
+               const std::optional<QSslConfiguration> &tls = std::nullopt)
     {
         QString error;
         if (!store.open(folder(), &error))
@@ -299,10 +321,27 @@ struct Controller
         if (!log->open(folder() + "/audit", &error)
                 || !keysLog.open(folder() + "/audit-keys", &error))
             return fail(error);
-        api = std::make_unique<HttpApi>(routes, store, *log, limits);
+        return serve(limits, tls);
+    }
+    // The agents and the API, on the store and the log that are there
+    bool serve(const Limits &limits = localLimits(),
+               const std::optional<QSslConfiguration> &tls = std::nullopt)
+    {
+        QString error;
+        agents = std::make_unique<AgentRegistry>(store, *log, times);
+        if (!agents->load(&error))
+            return fail(error);
+        api = std::make_unique<HttpApi>(
+            realRoutes ? apiRoutes(*agents) : testRoutes(*agents), store,
+            *log, limits);
         if (!api->listen(QHostAddress::LocalHost, 0, tls, &error))
             return fail(error);
         return true;
+    }
+    void stop()
+    {
+        api.reset();
+        agents.reset();
     }
     static bool fail(const QString &error)
     {
@@ -359,6 +398,106 @@ struct Controller
         return query.exec(statement) || fail(statement);
     }
 };
+
+// --- Agents ---------------------------------------------------------------
+
+const char kAgents[] = "/api/v1/agents";
+const char kToken[] = "drone-token-0123456789-abcdef";
+const char kOtherToken[] = "other-token-0123456789-abcdef";
+// Of no drone: any pin of the right form
+const QString kPin = QStringLiteral("AB:").repeated(32).chopped(1);
+
+QByteArray json(const QJsonObject &object)
+{
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+QJsonObject objectOf(const HttpReply &reply)
+{
+    return QJsonDocument::fromJson(reply.body).object();
+}
+
+HttpReply send(const Controller &controller, const QByteArray &method,
+               const QByteArray &path, const QByteArray &key,
+               const QByteArray &body = {})
+{
+    Client client(controller.port());
+    client.send(request(method, path, key, body));
+    return client.read();
+}
+
+QByteArray addBody(const QString &address, const QByteArray &token = {},
+                   const QString &pin = {})
+{
+    QJsonObject body{{"address", address}};
+    if (!token.isEmpty())
+        body["token"] = QString::fromUtf8(token);
+    if (!pin.isEmpty())
+        body["tls_pin"] = pin;
+    return json(body);
+}
+
+// Adds an agent without the API; its id
+QString add(Controller &controller, const QString &address,
+            const QByteArray &token = {}, const QString &pin = {})
+{
+    const ApiReply reply =
+        controller.agents->add(addBody(address, token, pin), "test");
+    if (reply.status != 201)
+        qWarning("not added: %s", json(reply.body).constData());
+    return reply.body.value("id").toString();
+}
+
+QJsonArray agentList(const Controller &controller)
+{
+    return controller.agents->list().body.value("agents").toArray();
+}
+
+QJsonObject agentAt(const Controller &controller, int at = 0)
+{
+    return agentList(controller).at(at).toObject();
+}
+
+QString stateOf(const Controller &controller, int at = 0)
+{
+    return agentAt(controller, at).value("state").toString();
+}
+
+QString errorOf(const Controller &controller, int at = 0)
+{
+    return agentAt(controller, at).value("error").toObject().value("code")
+        .toString();
+}
+
+QJsonObject portsOf(const Controller &controller, const QString &id)
+{
+    return controller.agents->ports(id).body;
+}
+
+qsizetype portCount(const Controller &controller, const QString &id)
+{
+    return portsOf(controller, id).value("ports").toArray().size();
+}
+
+QString warningsOf(const QJsonObject &answer)
+{
+    QStringList list;
+    const QJsonArray warnings = answer.value("warnings").toArray();
+    for (const QJsonValue &warning : warnings)
+        list << warning.toString();
+    return list.join('\n');
+}
+
+// Some file of the folder has the text
+bool keptIn(const QString &folder, const QByteArray &text)
+{
+    QDirIterator files(folder, QDir::Files | QDir::Hidden,
+                       QDirIterator::Subdirectories);
+    while (files.hasNext())
+        if (readFile(files.next()).contains(text))
+            return true;
+    return false;
+}
 
 // --- The program ----------------------------------------------------------
 
@@ -465,6 +604,27 @@ QStringList accessNames(const QString &path)
     return names;
 }
 
+// The types of the entries of its access list
+QList<int> accessTypes(const QString &path)
+{
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    QList<int> types;
+    if (GetNamedSecurityInfoW(
+            reinterpret_cast<const wchar_t *>(
+                QDir::toNativeSeparators(path).utf16()),
+            SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+            &dacl, nullptr, &descriptor) != ERROR_SUCCESS)
+        return types;
+    for (DWORD i = 0; dacl && i < dacl->AceCount; ++i) {
+        void *ace = nullptr;
+        if (GetAce(dacl, i, &ace))
+            types += static_cast<ACE_HEADER *>(ace)->AceType;
+    }
+    LocalFree(descriptor);
+    return types;
+}
+
 // Everyone, Users, Authenticated Users
 bool openToOthers(const QStringList &names)
 {
@@ -472,6 +632,47 @@ bool openToOthers(const QStringList &names)
         if (names.contains(QLatin1String(sid)))
             return true;
     return false;
+}
+
+// Gives a file or folder of the test a list of its own: its owner, who has to
+// be able to delete it, and 'entry' (SDDL). "D:NO_ACCESS_CONTROL": no list
+bool setAccess(const QString &path, const QString &entry)
+{
+    QString native = QDir::toNativeSeparators(path);
+    auto *name = reinterpret_cast<wchar_t *>(native.data());
+    QString sddl = entry;
+    if (!entry.startsWith("D:")) {
+        PSID owner = nullptr;
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        if (GetNamedSecurityInfoW(name, SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr,
+                &descriptor) != ERROR_SUCCESS)
+            return false;
+        LPWSTR sid = nullptr;
+        const bool told = ConvertSidToStringSidW(owner, &sid);
+        if (told) {
+            sddl = "D:P(A;OICI;FA;;;" + QString::fromWCharArray(sid) + ")"
+                + entry;
+            LocalFree(sid);
+        }
+        LocalFree(descriptor);
+        if (!told)
+            return false;
+    }
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            reinterpret_cast<const wchar_t *>(sddl.utf16()), SDDL_REVISION_1,
+            &descriptor, nullptr))
+        return false;
+    BOOL present = FALSE, defaulted = FALSE;
+    PACL dacl = nullptr;
+    const bool set =
+        GetSecurityDescriptorDacl(descriptor, &present, &dacl, &defaulted)
+        && SetNamedSecurityInfoW(name, SE_FILE_OBJECT,
+               DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+               nullptr, nullptr, dacl, nullptr) == ERROR_SUCCESS;
+    LocalFree(descriptor);
+    return set;
 }
 #endif
 
@@ -546,7 +747,7 @@ private slots:
 
         Client client(controller.port());
         client.send(request("GET", path, sent, {}, headers));
-        const Reply reply = client.read();
+        const HttpReply reply = client.read();
         QVERIFY2(reply.status == status, (reply.head + reply.body).constData());
         QCOMPARE(reply.header("Cache-Control"), "no-store");
         QCOMPARE(reply.header("X-Content-Type-Options"), "nosniff");
@@ -577,7 +778,7 @@ private slots:
             {}, "nonsense", "ostk_" + QByteArray(43, 'B'), expired, revoked};
         QByteArray first;
         for (const QByteArray &key : keys) {
-            const Reply reply = get(controller.port(), kOpenApi, key);
+            const HttpReply reply = get(controller.port(), kOpenApi, key);
             QCOMPARE(reply.status, 401);
             QByteArray head = reply.head;
             const qsizetype date = head.indexOf("Date:");
@@ -624,17 +825,20 @@ private slots:
     {
         Controller controller;
         QVERIFY(controller.start());
-        const QList<Route> routes = apiRoutes();
+        const QList<Route> routes = apiRoutes(*controller.agents);
         QVERIFY(routes.size() >= 2);
         for (const Route &route : routes) {
             const bool health = route.pattern == kHealth;
             QVERIFY2((route.access == Access::Public) == health,
                      qPrintable(route.pattern));
+            static const QRegularExpression id("\\{[^}]*\\}");
             Client client(controller.port());
-            client.send(request(route.method, route.pattern.toUtf8()));
+            client.send(request(route.method,
+                                QString(route.pattern).replace(id, "x")
+                                    .toUtf8()));
             QCOMPARE(client.read().status, health ? 200 : 401);
         }
-        const Reply reply = get(controller.port(), kHealth);
+        const HttpReply reply = get(controller.port(), kHealth);
         QCOMPARE(reply.body, R"({"ok":true})");
     }
 
@@ -642,7 +846,7 @@ private slots:
     {
         Controller controller;
         QVERIFY(controller.start());
-        const Reply reply = get(controller.port(), kOpenApi,
+        const HttpReply reply = get(controller.port(), kOpenApi,
                                 controller.key(Role::Viewer));
         QCOMPARE(reply.status, 200);
         QCOMPARE(reply.header("Content-Type"), "application/json");
@@ -654,8 +858,8 @@ private slots:
         for (auto path = paths.begin(); path != paths.end(); ++path)
             for (const QString &method : path.value().toObject().keys())
                 documented += method.toUpper() + ' ' + path.key();
-        for (const Route &route : apiRoutes())
-            served += QString::fromLatin1(route.method) + ' ' + route.pattern;
+        for (const Route &route : apiRoutes(*controller.agents))
+            served +=QString::fromLatin1(route.method) + ' ' + route.pattern;
         documented.sort();
         served.sort();
         QCOMPARE(documented, served);
@@ -696,7 +900,7 @@ private slots:
         QVERIFY(controller.start());
         Client client(controller.port());
         client.send(request(method, path));
-        Reply reply;
+        HttpReply reply;
         if (method == "HEAD") {     // no body, whatever Content-Length says
             QVERIFY(QTest::qWaitFor([&client] {
                 client.received += client.socket.readAll();
@@ -752,7 +956,8 @@ private slots:
         Controller controller;
         QVERIFY(controller.start());
         AuditLog closed;    // never opened: nothing can be written in it
-        HttpApi api(apiRoutes(), controller.store, closed, localLimits());
+        HttpApi api(apiRoutes(*controller.agents), controller.store, closed,
+                    localLimits());
         QString error;
         QVERIFY(!api.listen(QHostAddress::LocalHost, 0, std::nullopt, &error));
         QVERIFY(!error.isEmpty());
@@ -763,10 +968,28 @@ private slots:
     {
         Controller controller;
         QVERIFY(controller.start());
-        const Reply reply = get(controller.port(), "/api/v1/test/throw");
+        const HttpReply reply = get(controller.port(), "/api/v1/test/throw");
         QCOMPARE(reply.status, 500);
         QCOMPARE(reply.code(), "internal");
         QVERIFY(!reply.body.contains("secret detail"));
+    }
+
+    // One the connection could not take is told as an error instead
+    void answerTooLargeIs500()
+    {
+        const int most = 768 * 1024 - 11;   // {"data":""} takes 11 bytes
+        Controller controller;
+        QVERIFY(controller.start());
+        const QByteArray path = "/api/v1/test/sized/";
+        const HttpReply whole =
+            get(controller.port(), path + QByteArray::number(most));
+        QCOMPARE(whole.status, 200);
+        QCOMPARE(whole.body.size(), 768 * 1024);
+        const HttpReply over =
+            get(controller.port(), path + QByteArray::number(most + 1));
+        QCOMPARE(over.status, 500);
+        QCOMPARE(over.code(), "answer_too_large");
+        QVERIFY(over.body.size() < 200);
     }
 
     void oddPathIs404_data()
@@ -803,7 +1026,7 @@ private slots:
 
         Controller controller;
         QVERIFY(controller.start());
-        const Reply reply = get(controller.port(), path);
+        const HttpReply reply = get(controller.port(), path);
         if (id.isNull()) {
             QVERIFY2(reply.status == 404 || reply.status == 400,
                      (reply.head + reply.body).constData());
@@ -1152,7 +1375,7 @@ private slots:
         for (const int status : std::as_const(answers))
             QCOMPARE(client.read().status, status);
 
-        const Reply reply = client.read();
+        const HttpReply reply = client.read();
         QVERIFY2(reply.status == 411, reply.head.constData());
         QCOMPARE(reply.header("Connection"), "close");
         QCOMPARE(reply.header("Cache-Control"), "no-store");
@@ -1199,7 +1422,7 @@ private slots:
         const int ran = echoes;
 
         client.send(sent);
-        const Reply reply = client.read();
+        const HttpReply reply = client.read();
         QVERIFY2(reply.status == 400, reply.head.constData());
         QCOMPARE(reply.header("Connection"), "close");
         QVERIFY(client.closedWithin(2000));
@@ -1245,7 +1468,7 @@ private slots:
             } else {
                 client.send(post);
             }
-            const Reply reply = client.read();
+            const HttpReply reply = client.read();
             QVERIFY2(reply.status == 200, reply.head.constData());
             QCOMPARE(QJsonDocument::fromJson(reply.body).object()
                          .value("bytes").toInt(), body.size());
@@ -1261,15 +1484,16 @@ private slots:
         QCOMPARE(client.read().status, 200);
     }
 
-    // With the routes of the Controller, which take none: a body is not waited
-    // for, so nothing is held for it
+    // With the routes of the Controller, which take little: a larger body is
+    // not waited for, so nothing is held for it
     void realRoutesWaitForNoBody()
     {
         Controller controller;
-        QVERIFY(controller.start(localLimits(), std::nullopt, apiRoutes()));
+        controller.realRoutes = true;
+        QVERIFY(controller.start());
         Client client(controller.port());
         client.send("POST /api/v1/health HTTP/1.1\r\nHost: test\r\n"
-                    "Content-Length: 4096\r\n\r\n");
+                    "Content-Length: 16384\r\n\r\n");
         QCOMPARE(client.read().status, 413);
         Client other(controller.port());
         other.send(request("GET", kHealth, {}, {},
@@ -1295,7 +1519,7 @@ private slots:
         Client client(controller.port());
         client.send(request("POST", "/api/v1/test/upload", {},
                             QByteArray(1024 * 1024, 'a')));  // its route's most
-        const Reply reply = client.read();
+        const HttpReply reply = client.read();
         QCOMPARE(reply.status, 200);
         QCOMPARE(QJsonDocument::fromJson(reply.body).object()
                      .value("bytes").toInt(), 1024 * 1024);
@@ -1318,7 +1542,7 @@ private slots:
                 QTest::qWait(100);
                 client.send("a");
             }
-            const Reply reply = client.read();
+            const HttpReply reply = client.read();
             QCOMPARE(reply.status, 200);
             QCOMPARE(QJsonDocument::fromJson(reply.body).object()
                          .value("bytes").toInt(), 5);
@@ -1398,7 +1622,7 @@ private slots:
             return client.read();
         };
         QCOMPARE(post(QByteArray(10, 'a'), key).status, 200);
-        const Reply reply = post(QByteArray(11, 'a'), key);
+        const HttpReply reply = post(QByteArray(11, 'a'), key);
         QCOMPARE(reply.status, 413);
         QCOMPARE(reply.code(), "too_large");
         // The key comes first
@@ -1604,6 +1828,1061 @@ private slots:
         QCOMPARE(clear.read(2000).status, 0);
     }
 
+    // --- Agents: who may, and what is added -------------------------------
+
+    void agentRoles_data()
+    {
+        QTest::addColumn<QByteArray>("method");
+        QTest::addColumn<QString>("path");      // %1: the id of the agent
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<QString>("role");
+        QTest::addColumn<int>("status");
+
+        const struct {
+            const char *name;
+            const char *method;
+            const char *path;
+            QByteArray body;
+            Role least;
+            int done;
+        } routes[] = {
+            {"list", "GET", "/api/v1/agents", {}, Role::Viewer, 200},
+            {"add", "POST", "/api/v1/agents",
+             R"({"address":"127.0.0.1:2"})", Role::Admin, 201},
+            {"change", "PATCH", "/api/v1/agents/%1", R"({"token":null})",
+             Role::Admin, 200},
+            {"remove", "DELETE", "/api/v1/agents/%1", {}, Role::Admin, 204},
+            {"capabilities", "GET", "/api/v1/agents/%1/capabilities", {},
+             Role::Viewer, 200},
+            {"ports", "GET", "/api/v1/ports?agent_id=%1", {}, Role::Viewer,
+             200}};
+        for (const auto &route : routes)
+            for (const Role role : {Role::Viewer, Role::Operator, Role::Admin})
+                QTest::addRow("%s-%s", route.name, qPrintable(roleName(role)))
+                    << QByteArray(route.method) << QString(route.path)
+                    << route.body << roleName(role)
+                    << (role < route.least ? 403 : route.done);
+    }
+
+    void agentRoles()
+    {
+        QFETCH(QByteArray, method);
+        QFETCH(QString, path);
+        QFETCH(QByteArray, body);
+        QFETCH(QString, role);
+        QFETCH(int, status);
+
+        Controller controller;
+        controller.times.beats = false;
+        QVERIFY(controller.start());
+        const QString id = add(controller, "127.0.0.1:1");
+        const QByteArray key = controller.key(*roleFromName(role));
+
+        const HttpReply reply =
+            send(controller, method,
+                 (path.contains('%') ? path.arg(id) : path).toUtf8(), key,
+                 body);
+        QVERIFY2(reply.status == status, (reply.head + reply.body).constData());
+        if (status == 204)
+            QCOMPARE(reply.body, "");
+        if (status == 403) {
+            QCOMPARE(agentList(controller).size(), 1);
+            QCOMPARE(agentAt(controller).value("id").toString(), id);
+        }
+    }
+
+    void viewerCannotRegister()
+    {
+        Controller controller;
+        controller.times.beats = false;
+        QVERIFY(controller.start());
+        const HttpReply reply =
+            send(controller, "POST", kAgents, controller.key(Role::Viewer),
+                 addBody("127.0.0.1"));
+        QCOMPARE(reply.status, 403);
+        QCOMPARE(agentList(controller).size(), 0);
+        QCOMPARE(auditEvents(controller.folder() + "/audit", "agent_add")
+                     .size(), 0);
+    }
+
+    void noSuchAgent_data()
+    {
+        QTest::addColumn<QByteArray>("method");
+        QTest::addColumn<QByteArray>("path");
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<int>("status");
+
+        QTest::newRow("change") << QByteArray("PATCH")
+            << QByteArray("/api/v1/agents/none")
+            << QByteArray(R"({"token":null})") << 404;
+        QTest::newRow("remove") << QByteArray("DELETE")
+            << QByteArray("/api/v1/agents/none") << QByteArray() << 404;
+        QTest::newRow("capabilities") << QByteArray("GET")
+            << QByteArray("/api/v1/agents/none/capabilities") << QByteArray()
+            << 404;
+        QTest::newRow("ports") << QByteArray("GET")
+            << QByteArray("/api/v1/ports?agent_id=none") << QByteArray()
+            << 404;
+        QTest::newRow("portsOfNoId") << QByteArray("GET")
+            << QByteArray("/api/v1/ports?agent_id=") << QByteArray() << 404;
+        QTest::newRow("portsOfNobody") << QByteArray("GET")
+            << QByteArray("/api/v1/ports") << QByteArray() << 400;
+    }
+
+    void noSuchAgent()
+    {
+        QFETCH(QByteArray, method);
+        QFETCH(QByteArray, path);
+        QFETCH(QByteArray, body);
+        QFETCH(int, status);
+
+        Controller controller;
+        controller.times.beats = false;
+        QVERIFY(controller.start());
+        const HttpReply reply = send(controller, method, path,
+                                     controller.key(Role::Admin), body);
+        QCOMPARE(reply.status, status);
+        QCOMPARE(reply.code(), status == 404 ? "not_found" : "bad_request");
+    }
+
+    void registerAgent_data()
+    {
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<int>("status");
+        QTest::addColumn<QString>("expected");  // the address, or error.code
+        QTest::addColumn<QByteArray>("secret"); // not said back
+
+        const auto good = [](const char *name, const QByteArray &body,
+                             const QString &address) {
+            QTest::newRow(name) << body << 201 << address << QByteArray();
+        };
+        const auto bad = [](const char *name, const QByteArray &body,
+                            int status, const char *code,
+                            const QByteArray &secret = {}) {
+            QTest::newRow(name) << body << status << QString(code) << secret;
+        };
+        good("host", addBody("127.0.0.1"), "127.0.0.1:7878");
+        good("hostAndPort", addBody("localhost:9000"), "localhost:9000");
+        good("upperCase", addBody("LocalHost"), "localhost:7878");
+        good("ipv6", addBody("[::1]:80"), "[::1]:80");
+        good("name", addBody("drone-1.example_x"), "drone-1.example_x:7878");
+        good("remoteWithoutToken", addBody("192.0.2.1"), "192.0.2.1:7878");
+        good("remoteWithPin", addBody("192.0.2.1", kToken, kPin),
+             "192.0.2.1:7878");
+        good("longestName", addBody(QString(253, 'a')),
+             QString(253, 'a') + ":7878");
+        good("localWithToken", addBody("127.0.0.1", kToken),
+             "127.0.0.1:7878");
+        good("pinWithoutColons",
+             addBody("127.0.0.1", {}, QString(64, 'a')), "127.0.0.1:7878");
+
+        const auto address = [&bad](const char *name, const QString &text) {
+            bad(name, json({{"address", text}}), 422, "bad_address",
+                text.toUtf8());
+        };
+        address("empty", "");
+        address("space", "a b");
+        address("portZero", "host:0");
+        address("portBig", "host:70000");
+        address("url", "http://host");
+        address("path", "host/x");
+        address("tooLong", QString(254, 'a'));
+        address("accent", QString::fromUtf8("dron\xc3\xa9"));
+        address("bareIpv6", "::1");
+        address("badIpv6", "[zz::1]");
+        address("badScope", "[fe80::1%a b]");
+        address("nameInBrackets", "[host name]");
+
+        bad("shortToken", addBody("127.0.0.1", "short-secret"), 422,
+            "bad_token", "short-secret");
+        bad("emptyToken", R"({"address":"127.0.0.1","token":""})", 422,
+            "bad_token");
+        bad("badPin", addBody("127.0.0.1", {}, "0123456789"), 422, "bad_pin",
+            "0123456789");
+        bad("emptyPin", R"({"address":"127.0.0.1","tls_pin":""})", 422,
+            "bad_pin");
+        bad("notJson", "{\"address\":\"secret-thing", 400, "bad_request",
+            "secret-thing");
+        bad("array", "[1]", 400, "bad_request");
+        bad("noBody", "", 400, "bad_request");
+        bad("noAddress", "{}", 400, "bad_request");
+        bad("unknownMember",
+            R"({"address":"127.0.0.1","name":"secret-thing"})", 400,
+            "bad_request", "secret-thing");
+        bad("addressNumber", R"({"address":1})", 400, "bad_request");
+        bad("tokenNumber", R"({"address":"127.0.0.1","token":1})", 400,
+            "bad_request");
+        bad("tokenNull", R"({"address":"127.0.0.1","token":null})", 400,
+            "bad_request");
+        bad("tooLarge", addBody(QString(9000, 'a')), 413, "too_large",
+            "aaaaaaaaaa");
+    }
+
+    void registerAgent()
+    {
+        QFETCH(QByteArray, body);
+        QFETCH(int, status);
+        QFETCH(QString, expected);
+        QFETCH(QByteArray, secret);
+
+        Controller controller;
+        controller.times.beats = false;
+        QVERIFY(controller.start());
+        const HttpReply reply = send(controller, "POST", kAgents,
+                                     controller.key(Role::Admin), body);
+        QVERIFY2(reply.status == status, (reply.head + reply.body).constData());
+        QCOMPARE(agentList(controller).size(), status == 201 ? 1 : 0);
+        if (status != 201) {
+            QCOMPARE(reply.code(), expected);
+            QVERIFY2(secret.isEmpty() || !reply.body.contains(secret),
+                     reply.body.constData());
+            return;
+        }
+        const QJsonObject agent = objectOf(reply);
+        QCOMPARE(agent.value("address").toString(), expected);
+        QCOMPARE(agent.value("tls").toBool(), body.contains("tls_pin"));
+        QCOMPARE(agent.value("has_token").toBool(), body.contains("token"));
+        QCOMPARE(agent.value("state").toString(), "connecting");
+        QVERIFY(agent.value("checked_at").isNull());
+        QVERIFY(agent.value("error").isNull());
+        QCOMPARE(agent.value("id").toString().size(), 36);
+        QCOMPARE(agent.keys(), QStringList({"address", "checked_at", "error",
+                                            "has_token", "id", "state",
+                                            "tls"}));
+        QCOMPARE(agent, agentAt(controller));
+    }
+
+    void sameAddressOnce()
+    {
+        Controller controller;
+        controller.times.beats = false;
+        QVERIFY(controller.start());
+        add(controller, "LocalHost");
+        const ApiReply again =
+            controller.agents->add(addBody("localhost:7878"), "test");
+        QCOMPARE(again.status, 409);
+        QCOMPARE(again.body.value("error").toObject().value("code").toString(),
+                 "agent_exists");
+        QCOMPARE(agentList(controller).size(), 1);
+    }
+
+    void sixtyFourAgentsAtMost()
+    {
+        Controller controller;
+        controller.times.beats = false;
+        QVERIFY(controller.start());
+        for (int port = 1; port <= 64; ++port)
+            QVERIFY(!add(controller, QString("127.0.0.1:%1").arg(port))
+                         .isEmpty());
+        const ApiReply more =
+            controller.agents->add(addBody("127.0.0.1:65"), "test");
+        QCOMPARE(more.status, 422);
+        QCOMPARE(more.body.value("error").toObject().value("code").toString(),
+                 "too_many_agents");
+        QCOMPARE(agentList(controller).size(), 64);
+        // As they were added, also after a restart
+        const QJsonArray before = agentList(controller);
+        controller.stop();
+        QVERIFY(controller.serve());
+        QCOMPARE(agentList(controller).size(), 64);
+        QCOMPARE(agentList(controller).size(), before.size());
+    }
+
+    void clearTextTokenToRemoteRefused_data()
+    {
+        QTest::addColumn<QString>("address");
+        QTest::newRow("address") << "192.0.2.1";
+        QTest::newRow("name") << "drone.example";
+        QTest::newRow("any") << "0.0.0.0";
+    }
+
+    void clearTextTokenToRemoteRefused()
+    {
+        QFETCH(QString, address);
+
+        Controller controller;
+        controller.times.beats = false;     // nothing is connected to
+        QVERIFY(controller.start());
+        const auto refused = [](const ApiReply &reply) {
+            return reply.status == 422
+                && reply.body.value("error").toObject().value("code")
+                       .toString() == "token_needs_tls";
+        };
+        AgentRegistry &agents = *controller.agents;
+        QVERIFY(refused(agents.add(addBody(address, kToken), "test")));
+        QCOMPARE(agentList(controller).size(), 0);
+
+        // Added without one: a change does not give it one
+        const QString id = add(controller, address);
+        QVERIFY(!id.isEmpty());
+        QVERIFY(refused(agents.change(
+            id, json({{"token", QString(kToken)}}), "test")));
+        QCOMPARE(agentAt(controller).value("has_token").toBool(), false);
+
+        // With a pin it may have one, and then the pin stays
+        QCOMPARE(agents.change(id, json({{"token", QString(kToken)},
+                                         {"tls_pin", kPin}}), "test").status,
+                 200);
+        QVERIFY(refused(agents.change(id, R"({"tls_pin":null})", "test")));
+        QCOMPARE(agentAt(controller).value("tls").toBool(), true);
+    }
+
+    void patchKeepsTheRest()
+    {
+        Controller controller;
+        controller.times.beats = false;
+        QVERIFY(controller.start());
+        const QString id = add(controller, "127.0.0.1", kToken, kPin);
+        const QByteArray key = controller.key(Role::Admin);
+        const QByteArray path = "/api/v1/agents/" + id.toUtf8();
+        const auto row = [&controller] {
+            QSqlQuery query(controller.store.database());
+            return query.exec("SELECT token, pin FROM agents") && query.next()
+                ? query.value(0).toString() + ' ' + query.value(1).toString()
+                : QString("?");
+        };
+        QCOMPARE(row(), QString(kToken) + ' ' + kPin);
+
+        HttpReply reply = send(controller, "PATCH", path, key,
+                               json({{"token", QString(kOtherToken)}}));
+        QCOMPARE(reply.status, 200);
+        QCOMPARE(row(), QString(kOtherToken) + ' ' + kPin);
+        const QString pin = QStringLiteral("CD:").repeated(32).chopped(1);
+        QCOMPARE(send(controller, "PATCH", path, key,
+                      json({{"tls_pin", pin}})).status, 200);
+        QCOMPARE(row(), QString(kOtherToken) + ' ' + pin);
+        reply = send(controller, "PATCH", path, key, R"({"token":null})");
+        QCOMPARE(reply.status, 200);
+        QCOMPARE(row(), ' ' + pin);
+        QCOMPARE(objectOf(reply).value("has_token").toBool(), false);
+        QCOMPARE(objectOf(reply).value("tls").toBool(), true);
+
+        for (const QByteArray &body :
+             {QByteArray("{}"), QByteArray(R"({"address":"127.0.0.2"})"),
+              QByteArray(R"({"tls_pin":1})"), QByteArray("nonsense"),
+              QByteArray()}) {
+            reply = send(controller, "PATCH", path, key, body);
+            QCOMPARE(reply.status, 400);
+            QCOMPARE(reply.code(), "bad_request");
+        }
+        QCOMPARE(row(), ' ' + pin);
+        QCOMPARE(agentAt(controller).value("address").toString(),
+                 "127.0.0.1:7878");
+    }
+
+    // --- Agents: secrets and the log --------------------------------------
+
+    // Every answer of the program, its log and what it prints
+    void agentTokenNeverReturned()
+    {
+        FakeDrone drone, other;
+        drone.token = kToken;
+        QVERIFY(drone.start());
+        QVERIFY(other.start());
+        const QString pin = QStringLiteral("5E:").repeated(32).chopped(1);
+
+        QTemporaryDir dir;
+        const QString config = writeIni(dir, ini(freePort()));
+        const Run made = runController({"key", "create", "--role", "admin",
+                                        "--label", "a", "--config", config});
+        QVERIFY2(made.exitCode == 0, made.dump().constData());
+        const QByteArray key = made.doc().value("key").toString().toLatin1();
+
+        QByteArray seen;
+        {
+            Serve serve;
+            QVERIFY2(serve.start(config), serve.err.constData());
+            const quint16 port = readSettingsPort(config);
+            const auto call = [&seen, port, &key](const QByteArray &method,
+                                                  const QByteArray &path,
+                                                  const QByteArray &body = {}) {
+                Client client(port);
+                client.send(request(method, path, key, body));
+                const HttpReply reply = client.read();
+                seen += reply.head + reply.body;
+                return reply;
+            };
+            const HttpReply first =
+                call("POST", kAgents, addBody(drone.address(), kToken));
+            QCOMPARE(first.status, 201);
+            const HttpReply second = call(
+                "POST", kAgents, addBody(other.address(), kOtherToken, pin));
+            QCOMPARE(second.status, 201);
+            const QByteArray id =
+                objectOf(first).value("id").toString().toUtf8();
+            const QByteArray id2 =
+                objectOf(second).value("id").toString().toUtf8();
+
+            QTRY_VERIFY_WITH_TIMEOUT(
+                call("GET", "/api/v1/ports?agent_id=" + id).body
+                    .contains("eth-fake0"), 30000);
+            call("GET", kAgents);
+            call("GET", "/api/v1/agents/" + id + "/capabilities");
+            call("GET", "/api/v1/agents/" + id2 + "/capabilities");
+            // What is refused
+            const QByteArray token = kToken;
+            call("POST", kAgents, addBody(drone.address(), kToken));    // 409
+            call("POST", kAgents, addBody("192.0.2.1", kToken));
+            call("POST", kAgents, addBody("a b", kToken, pin));
+            call("POST", kAgents, addBody("127.0.0.1:1", "short-secret"));
+            call("POST", kAgents, "{\"token\":\"" + token);
+            call("POST", kAgents,
+                 "{\"address\":\"a\",\"" + token + "\":1}");
+            call("PATCH", "/api/v1/agents/none",
+                 json({{"token", QString(kToken)}}));
+            call("PATCH", "/api/v1/agents/" + id,
+                 "{\"token\":\"" + token + "\",\"x\":1}");
+            call("PATCH", "/api/v1/agents/" + id,
+                 json({{"token", QString(kToken)}}));
+            call("PATCH", "/api/v1/agents/" + id2, R"({"tls_pin":null})");
+            QCOMPARE(call("DELETE", "/api/v1/agents/" + id2).status, 204);
+            seen += serve.err + serve.process.readAllStandardError()
+                + serve.process.readAllStandardOutput();
+        }
+        QVERIFY(drone.tokensSent().contains(QByteArray(kToken)));
+        const QByteArray bare = pin.toLatin1().replace(':', QByteArray());
+        for (const QByteArray &secret :
+             {QByteArray(kToken), QByteArray(kOtherToken),
+              QByteArray("short-secret"), pin.toLatin1(), bare,
+              bare.toLower()}) {
+            QVERIFY2(!seen.contains(secret), secret.constData());
+            QVERIFY2(!keptIn(dir.path() + "/data/audit", secret),
+                     secret.constData());
+        }
+        QVERIFY(keptIn(dir.path() + "/data/audit", "agent_remove"));
+    }
+
+    void oldTokenLeavesTheFile()
+    {
+        Controller controller;
+        controller.times.beats = false;
+        QVERIFY(controller.start());
+        const QString id = add(controller, "127.0.0.1", kToken);
+        QVERIFY(keptIn(controller.folder(), kToken));   // not blind
+        QCOMPARE(controller.agents->change(
+                     id, json({{"token", QString(kOtherToken)}}), "test")
+                     .status, 200);
+        QVERIFY(!keptIn(controller.folder(), kToken));
+        QVERIFY(keptIn(controller.folder(), kOtherToken));
+        QCOMPARE(controller.agents->remove(id, "test").status, 204);
+        QVERIFY(!keptIn(controller.folder(), kOtherToken));
+    }
+
+    void agentChangesAreLoggedFirst()
+    {
+        Controller controller;
+        controller.times.beats = false;
+        QVERIFY(controller.start());
+        const QString audit = controller.folder() + "/audit";
+        const QString id = add(controller, "127.0.0.1", kToken);
+        QCOMPARE(controller.agents->change(
+                     id, json({{"token", QJsonValue::Null},
+                               {"tls_pin", kPin}}), "ab12").status, 200);
+        QCOMPARE(controller.agents->remove(id, "cd34").status, 204);
+
+        QCOMPARE(auditEvents(audit, "agent_add").size(), 1);
+        QJsonObject entry = auditEvents(audit, "agent_add").first();
+        QCOMPARE(entry.value("by").toString(), "test");
+        QCOMPARE(entry.value("agent").toString(), id);
+        QCOMPARE(entry.value("address").toString(), "127.0.0.1:7878");
+        QCOMPARE(entry.value("token"), QJsonValue(true));
+        QCOMPARE(entry.value("tls_pin"), QJsonValue(false));
+        QCOMPARE(auditEvents(audit, "agent_change").size(), 1);
+        entry = auditEvents(audit, "agent_change").first();
+        QCOMPARE(entry.value("by").toString(), "ab12");
+        QCOMPARE(entry.value("agent").toString(), id);
+        QCOMPARE(entry.value("token"), QJsonValue(false));
+        QCOMPARE(entry.value("tls_pin"), QJsonValue(true));
+        QCOMPARE(auditEvents(audit, "agent_remove").size(), 1);
+        entry = auditEvents(audit, "agent_remove").first();
+        QCOMPARE(entry.value("by").toString(), "cd34");
+        QCOMPARE(entry.value("agent").toString(), id);
+        QCOMPARE(entry.value("address").toString(), "127.0.0.1:7878");
+
+        // Before the database: an entry also for what it then does not take
+        QVERIFY(controller.sql("DROP TABLE agents"));
+        const ApiReply lost =
+            controller.agents->add(addBody("127.0.0.1"), "test");
+        QCOMPARE(lost.status, 500);
+        QCOMPARE(agentList(controller).size(), 0);
+        QCOMPARE(auditEvents(audit, "agent_add").size(), 2);
+        // And a table that cannot be read stops the start
+        AgentRegistry again(controller.store, *controller.log,
+                            controller.times);
+        QString error;
+        QVERIFY(!again.load(&error));
+        QVERIFY2(error.startsWith("controller.db: "), qPrintable(error));
+    }
+
+    void whatCannotBeLoggedIsNotDone()
+    {
+        Controller controller;
+        controller.times.beats = false;
+        QVERIFY(controller.start());
+        const QString id = add(controller, "127.0.0.1", kToken);
+        AuditLog closed;    // never opened: nothing can be written in it
+        AgentRegistry agents(controller.store, closed, controller.times);
+        QString error;
+        QVERIFY2(agents.load(&error), qPrintable(error));
+        const QJsonObject before = agents.list().body;
+
+        const ApiReply replies[] = {
+            agents.add(addBody("127.0.0.2"), "test"),
+            agents.change(id, R"({"token":null})", "test"),
+            agents.remove(id, "test")};
+        for (const ApiReply &reply : replies) {
+            QCOMPARE(reply.status, 503);
+            QCOMPARE(reply.body.value("error").toObject().value("code")
+                         .toString(), "audit_unavailable");
+        }
+        QCOMPARE(agents.list().body, before);
+        QSqlQuery query(controller.store.database());
+        QVERIFY(query.exec("SELECT count(*), token FROM agents")
+                && query.next());
+        QCOMPARE(query.value(0).toInt(), 1);
+        QCOMPARE(query.value(1).toString(), kToken);
+    }
+
+    // --- Agents: the beats ------------------------------------------------
+
+    void agentGoesOnline()
+    {
+        FakeDrone drone;
+        drone.token = kToken;
+        drone.agent = R"({"name":"fake"})";
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        const QByteArray key = controller.key(Role::Viewer);
+        const QString id = add(controller, drone.address(), kToken);
+        QTRY_COMPARE_WITH_TIMEOUT(portCount(controller, id), 2, 30000);
+        QCOMPARE(stateOf(controller), "online");
+        QVERIFY(agentAt(controller).value("error").isNull());
+
+        const HttpReply ports = send(
+            controller, "GET", "/api/v1/ports?agent_id=" + id.toUtf8(), key);
+        QCOMPARE(ports.status, 200);
+        QJsonObject answer = objectOf(ports);
+        QCOMPARE(answer.keys(), QStringList({"agent_id", "checked_at",
+                                             "ports", "warnings"}));
+        QCOMPARE(answer.value("agent_id").toString(), id);
+        QVERIFY(answer.value("checked_at").toString().endsWith('Z'));
+        QCOMPARE(answer.value("warnings").toArray(), QJsonArray());
+        const QJsonObject port = answer.value("ports").toArray().at(0)
+                                     .toObject();
+        QCOMPARE(port.keys(), QStringList({"description", "id", "lease",
+                                           "link", "mtu", "name",
+                                           "speed_mbps", "transmit_mode"}));
+        QCOMPARE(port.value("id").toString(), id + ":1");
+        QCOMPARE(port.value("name").toString(), "eth-fake0");
+        QCOMPARE(port.value("link").toString(), "up");
+
+        answer = objectOf(send(
+            controller, "GET",
+            "/api/v1/agents/" + id.toUtf8() + "/capabilities", key));
+        QCOMPARE(answer.keys(), QStringList({"agent", "agent_id",
+                                             "checked_at", "ports",
+                                             "warnings"}));
+        QCOMPARE(answer.value("agent").toObject().value("name").toString(),
+                 "fake");
+        const QJsonObject capabilities =
+            answer.value("ports").toArray().at(1).toObject();
+        QCOMPARE(capabilities.value("id").toString(), id + ":2");
+        QCOMPARE(capabilities.value("capabilities").toObject(),
+                 FakeDrone::capabilities().toJson());
+    }
+
+    void heartbeatMarksOffline()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        add(controller, drone.address());
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(controller), "online", 30000);
+        drone.close();
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(controller), "offline", 60000);
+        QCOMPARE(errorOf(controller), "unreachable");
+        QVERIFY(agentAt(controller).value("checked_at").isString());
+    }
+
+    void agentComesBack()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        const QString address = drone.address();
+        add(controller, address);
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(controller), "online", 30000);
+        drone.close();
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(controller), "offline", 60000);
+        QVERIFY(drone.reopen());
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(controller), "online", 30000);
+        QVERIFY(agentAt(controller).value("error").isNull());
+    }
+
+    void lastKnownWhileOffline()
+    {
+        FakeDrone drone;
+        drone.agent = R"({"name":"fake"})";
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        const QString id = add(controller, drone.address());
+        QTRY_COMPARE_WITH_TIMEOUT(portCount(controller, id), 2, 30000);
+        drone.close();
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(controller), "offline", 60000);
+        QCOMPARE(portCount(controller, id), 2);
+        QVERIFY(portsOf(controller, id).value("checked_at").isString());
+        QVERIFY(controller.agents->capabilities(id).body.value("agent")
+                    .isObject());
+    }
+
+    // It takes the connection and answers nothing: the third time in a row
+    void silentAgentGoesOffline()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.times.callMs = 2000;
+        QVERIFY(controller.start());
+        add(controller, drone.address());
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(controller), "online", 30000);
+        const int before = drone.calls("checkVersion");
+        drone.change([&drone] { drone.silent["checkVersion"] = -1; });
+        // The third one is waiting for its answer
+        QTRY_VERIFY_WITH_TIMEOUT(drone.calls("checkVersion") >= before + 3,
+                                 60000);
+        QCOMPARE(stateOf(controller), "online");
+        QCOMPARE(errorOf(controller), "connection_lost");
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(controller), "offline", 30000);
+    }
+
+    void slowAgentDoesNotBlockOthers()
+    {
+        FakeDrone mute, drone;
+        mute.silent["checkVersion"] = -1;
+        QVERIFY(mute.start());
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.times.callMs = 60000;
+        QVERIFY(controller.start());
+        const QByteArray key = controller.key(Role::Viewer);
+        const QString stuck = add(controller, mute.address());
+        QTRY_VERIFY_WITH_TIMEOUT(mute.calls("checkVersion") == 1, 30000);
+        const QString id = add(controller, drone.address());
+        QTRY_COMPARE_WITH_TIMEOUT(portCount(controller, id), 2, 30000);
+        QCOMPARE(stateOf(controller, 1), "online");
+        QCOMPARE(stateOf(controller, 0), "connecting");
+        const HttpReply reply = send(
+            controller, "GET",
+            "/api/v1/ports?agent_id=" + stuck.toUtf8(), key);
+        QCOMPARE(reply.status, 200);
+        QCOMPARE(reply.body, json({{"agent_id", stuck},
+                                   {"checked_at", QJsonValue::Null},
+                                   {"ports", QJsonArray()},
+                                   {"warnings", QJsonArray()}}));
+    }
+
+    void wrongTokenIsTriedOnce()
+    {
+        FakeDrone drone, other;
+        drone.token = kToken;
+        QVERIFY(drone.start());
+        QVERIFY(other.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        add(controller, drone.address(), kOtherToken);
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(controller), "offline", 30000);
+        QCOMPARE(errorOf(controller), "auth_failed");
+        // Many beats of another agent later
+        add(controller, other.address());
+        QTRY_VERIFY_WITH_TIMEOUT(other.calls("checkVersion") >= 6, 30000);
+        QCOMPARE(drone.calls("checkVersion"), 1);
+        QCOMPARE(stateOf(controller), "offline");
+    }
+
+    // drone paused the address after somebody else's wrong tokens
+    void pauseIsRespected()
+    {
+        FakeDrone drone;
+        drone.token = kToken;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        add(controller, drone.address(), kToken);
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(controller), "online", 30000);
+        drone.change([&drone] { drone.pauses = {1, 1, 1}; });
+        QTRY_COMPARE_WITH_TIMEOUT(errorOf(controller), "auth_paused", 30000);
+        const int paused = int(drone.tokensSent().size()) - 1;
+        // Three refusals and the next attempt: online all the time
+        bool other = false;
+        QVERIFY(QTest::qWaitFor([&] {
+            other = other || stateOf(controller) != "online";
+            return drone.calls("checkVersion") >= paused + 4;
+        }, 30000));
+        QVERIFY(!other);
+        QVERIFY2(drone.askedAt(paused + 1) - drone.askedAt(paused) >= 900,
+                 QByteArray::number(drone.askedAt(paused + 1)
+                                    - drone.askedAt(paused)).constData());
+        QTRY_COMPARE_WITH_TIMEOUT(errorOf(controller), QString(), 30000);
+    }
+
+    // It answers the version and not about its ports: busy, not down
+    void busyDroneStaysOnline()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.times.callMs = 2000;
+        controller.times.portRetryMs = 600000;
+        QVERIFY(controller.start());
+        const QString id = add(controller, drone.address());
+        QTRY_COMPARE_WITH_TIMEOUT(portCount(controller, id), 2, 30000);
+        drone.change([&drone] { drone.silent["getPortConfig"] = -1; });
+        QTRY_VERIFY_WITH_TIMEOUT(
+            warningsOf(portsOf(controller, id)).contains("did not answer"),
+            30000);
+        const int asked = drone.calls("getPortConfig");
+        const int beats = drone.calls("checkVersion");
+        QTRY_VERIFY_WITH_TIMEOUT(drone.calls("checkVersion") >= beats + 4,
+                                 30000);
+        QCOMPARE(drone.calls("getPortConfig"), asked);
+        QCOMPARE(stateOf(controller), "online");
+        QCOMPARE(errorOf(controller), QString());
+        QCOMPARE(portCount(controller, id), 2);
+        QVERIFY(warningsOf(controller.agents->capabilities(id).body)
+                    .contains("did not answer"));
+    }
+
+    void busyPortsAreAskedAgain()
+    {
+        FakeDrone drone;
+        drone.agent = "{}";     // or a warning says it is too old to have one
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.times.callMs = 2000;
+        controller.times.portRetryMs = 1500;
+        QVERIFY(controller.start());
+        const QString id = add(controller, drone.address());
+        QTRY_COMPARE_WITH_TIMEOUT(portCount(controller, id), 2, 30000);
+        drone.change([&drone] { drone.silent["getPortConfig"] = 1; });
+        QTRY_VERIFY_WITH_TIMEOUT(
+            warningsOf(portsOf(controller, id)).contains("did not answer"),
+            30000);
+        QTRY_COMPARE_WITH_TIMEOUT(warningsOf(portsOf(controller, id)),
+                                  QString(), 30000);
+        QCOMPARE(stateOf(controller), "online");
+    }
+
+    // What the old configuration would still bring is not heard
+    void patchDuringAHeartbeat()
+    {
+        FakeDrone drone;
+        drone.token = kToken;
+        drone.slowMs["checkVersion"] = 2000;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        const QString id = add(controller, drone.address(), kOtherToken);
+        QTRY_VERIFY_WITH_TIMEOUT(drone.calls("checkVersion") == 1, 30000);
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(controller.agents->change(
+                     id, json({{"token", QString(kToken)}}), "test").status,
+                 200);
+        // It does not wait for the answer on the way
+        QVERIFY2(timer.elapsed() < 1500,
+                 QByteArray::number(timer.elapsed()).constData());
+        bool refused = false;
+        QVERIFY(QTest::qWaitFor([&] {
+            refused = refused || errorOf(controller) == "auth_failed";
+            return drone.calls("checkVersion") >= 4;
+        }, 60000));
+        QVERIFY(!refused);
+        QCOMPARE(stateOf(controller), "online");
+        QCOMPARE(drone.tokensSent().first(), kOtherToken);
+        QCOMPARE(drone.tokensSent().last(), kToken);
+    }
+
+    void patchKeepsWhatWasKnown()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        const QString id = add(controller, drone.address());
+        QTRY_COMPARE_WITH_TIMEOUT(portCount(controller, id), 2, 30000);
+        drone.change([&drone] { drone.silent["checkVersion"] = -1; });
+        const ApiReply reply =
+            controller.agents->change(id, R"({"token":null})", "test");
+        QCOMPARE(reply.status, 200);
+        QCOMPARE(reply.body.value("state").toString(), "connecting");
+        QVERIFY(reply.body.value("error").isNull());
+        QVERIFY(reply.body.value("checked_at").isString());
+        QCOMPARE(portCount(controller, id), 2);
+    }
+
+    void pinMismatchGoesOffline_data()
+    {
+        QTest::addColumn<bool>("tls");
+        QTest::addColumn<bool>("pinned");       // the certificate it shows
+        QTest::addColumn<bool>("otherVersion");
+        QTest::addColumn<QString>("state");
+        QTest::addColumn<QString>("code");
+
+        QTest::newRow("mismatch") << true << false << false << "offline"
+                                  << "tls_pin_mismatch";
+        QTest::newRow("incompatible") << false << false << true << "offline"
+                                      << "incompatible";
+        QTest::newRow("pinned") << true << true << false << "online"
+                                << QString();
+    }
+
+    void pinMismatchGoesOffline()
+    {
+        QFETCH(bool, tls);
+        QFETCH(bool, pinned);
+        QFETCH(bool, otherVersion);
+        QFETCH(QString, state);
+        QFETCH(QString, code);
+
+        FakeDrone drone;
+        drone.otherVersion = otherVersion;
+        QVERIFY(drone.start(tls ? RpcTlsMode::Required : RpcTlsMode::Off));
+        Controller controller;
+        QVERIFY(controller.start());
+        const QString pin = !tls ? QString() : !pinned ? kPin
+            : QString::fromLatin1(rpcCertificateFingerprint(
+                  certificate().localCertificate()));
+        add(controller, drone.address(), {}, pin);
+        QTRY_VERIFY_WITH_TIMEOUT(stateOf(controller) != "connecting"
+                                     || !errorOf(controller).isEmpty(), 30000);
+        // At the first attempt
+        QCOMPARE(stateOf(controller), state);
+        QCOMPARE(errorOf(controller), code);
+    }
+
+    void noConnectionBetweenBeats()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.times.beatMs = 600000;
+        QVERIFY(controller.start());
+        const QString id = add(controller, drone.address());
+        QTRY_COMPARE_WITH_TIMEOUT(portCount(controller, id), 2, 30000);
+        QTRY_COMPARE_WITH_TIMEOUT(drone.connections(), 0, 30000);
+        QCOMPARE(drone.calls("checkVersion"), 1);
+    }
+
+    void removeAndCloseDoNotWait()
+    {
+        FakeDrone mute, mute2, mute3;
+        for (FakeDrone *drone : {&mute, &mute2, &mute3}) {
+            drone->silent["checkVersion"] = -1;
+            QVERIFY(drone->start());
+        }
+        Controller controller;
+        controller.times.connectMs = 60000;
+        controller.times.callMs = 60000;
+        QVERIFY(controller.start());
+        const QString first = add(controller, mute.address());
+        add(controller, mute2.address());
+        QTRY_VERIFY_WITH_TIMEOUT(mute.calls("checkVersion") == 1
+                                     && mute2.calls("checkVersion") == 1,
+                                 30000);
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(controller.agents->remove(first, "test").status, 204);
+        // And one whose thread has hardly started
+        const QString third = add(controller, mute3.address());
+        QCOMPARE(controller.agents->remove(third, "test").status, 204);
+        QVERIFY2(timer.elapsed() < 1000,
+                 QByteArray::number(timer.elapsed()).constData());
+        add(controller, mute3.address());
+        timer.restart();
+        controller.stop();
+        QVERIFY2(timer.elapsed() < 1000,
+                 QByteArray::number(timer.elapsed()).constData());
+    }
+
+    // What stopping an agent rests on: after quit(), an event loop that the
+    // thread starts later returns at once
+    void loopAfterQuitReturnsAtOnce()
+    {
+        QSemaphore go;
+        qint64 took = -1;
+        std::unique_ptr<QThread> thread(QThread::create([&go, &took] {
+            go.acquire();
+            QElapsedTimer timer;
+            timer.start();
+            for (int i = 0; i < 2; ++i) {
+                QEventLoop loop;
+                QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+                loop.exec();
+            }
+            took = timer.elapsed();
+        }));
+        thread->start();
+        thread->quit();
+        go.release();
+        QVERIFY(thread->wait(90000));
+        QVERIFY2(took >= 0 && took < 5000,
+                 QByteArray::number(took).constData());
+    }
+
+    void agentsSurviveARestart()
+    {
+        FakeDrone drone;
+        drone.token = kToken;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        const QString id = add(controller, drone.address(), kToken);
+        QTRY_COMPARE_WITH_TIMEOUT(stateOf(controller), "online", 30000);
+        controller.stop();
+        QVERIFY(controller.serve());
+        QCOMPARE(agentAt(controller).value("id").toString(), id);
+        QCOMPARE(portCount(controller, id), 0);     // it was in memory
+        QTRY_COMPARE_WITH_TIMEOUT(portCount(controller, id), 2, 30000);
+        QCOMPARE(stateOf(controller), "online");
+    }
+
+    // --- Agents: what a drone says ----------------------------------------
+
+    void hostileAgentIsBounded_data()
+    {
+        QTest::addColumn<int>("ports");
+        QTest::addColumn<bool>("agentKept");
+        QTest::addColumn<QString>("warning");
+
+        QTest::newRow("manyPorts") << 256 << true << "more than 256 ports";
+        QTest::newRow("repeatedIds") << 2 << true << QString();
+        QTest::newRow("hugeNames") << 2 << true << "over 256 characters";
+        // Cut to 256 characters they would still not fit in one answer
+        QTest::newRow("controlNames") << 256 << false << "names of";
+        QTest::newRow("hugeManifests") << 256 << true << "manifests of";
+        QTest::newRow("manyWarnings") << 256 << true
+                                      << "more warnings are left out";
+        QTest::newRow("agentNotObject") << 2 << false << "not a JSON object";
+        QTest::newRow("agentOver256KiB") << 2 << false << "over 256 KiB";
+    }
+
+    void hostileAgentIsBounded()
+    {
+        QFETCH(int, ports);
+        QFETCH(bool, agentKept);
+        QFETCH(QString, warning);
+        const QByteArray kind = QTest::currentDataTag();
+
+        FakeDrone drone;
+        drone.agent = R"({"name":"fake"})";
+        const auto many = [&drone](int count) {
+            for (int id = 1; id <= count; ++id)
+                drone.portIds << quint32(id);
+        };
+        // 255 characters, a pair that the cut would split, and a NUL
+        const QString huge = QString(QChar(0)) + QString(254, 'a')
+            + QString::fromUtf8("\xf0\x9f\x98\x80") + QString(100000, 'b');
+        if (kind == "manyPorts") {
+            many(300);
+        } else if (kind == "repeatedIds") {
+            drone.portIds = {1, 1, 2, 2, 1};
+        } else if (kind == "hugeNames") {
+            drone.portText = huge.toStdString();
+            drone.holders = {{1, huge}, {2, huge}};
+        } else if (kind == "controlNames") {
+            many(256);
+            const QString control(300, QChar(1));
+            drone.portText = control.toStdString();
+            for (int id = 1; id <= 256; ++id)
+                drone.holders[quint32(id)] = control;
+            // No raw strings with an odd number of quotes: moc loses its way
+            drone.agent = "{\"name\":\"" + QByteArray(100000, 'a') + "\"}";
+        } else if (kind == "hugeManifests") {
+            many(256);
+            EngineCapabilities caps = FakeDrone::capabilities();
+            caps.engineId = QString(10000, QChar(1));
+            const QByteArray manifest = json(caps.toJson());
+            QVERIFY(manifest.size() > 60000
+                    && manifest.size() <= kMaxManifestBytes);
+            for (int id = 1; id <= 256; ++id)
+                drone.manifests[quint32(id)] = manifest;
+        } else if (kind == "manyWarnings") {
+            many(256);
+            for (int id = 1; id <= 256; ++id)
+                drone.manifests[quint32(id)] = "{";
+        } else if (kind == "agentNotObject") {
+            drone.agent = "[1]";
+        } else if (kind == "agentOver256KiB") {
+            drone.agent = "{\"name\":\"" + QByteArray(1024 * 1024, 'a')
+                + "\"}";
+        }
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.times.callMs = 60000;
+        QVERIFY(controller.start());
+        const QByteArray key = controller.key(Role::Viewer);
+        const QString id = add(controller, drone.address());
+        QTRY_COMPARE_WITH_TIMEOUT(portCount(controller, id), ports, 120000);
+
+        QCOMPARE(send(controller, "GET", kAgents, key).status, 200);
+        const HttpReply list = send(
+            controller, "GET", "/api/v1/ports?agent_id=" + id.toUtf8(), key);
+        const HttpReply capabilities = send(
+            controller, "GET",
+            "/api/v1/agents/" + id.toUtf8() + "/capabilities", key);
+        QCOMPARE(list.status, 200);
+        QCOMPARE(capabilities.status, 200);
+        const qsizetype bytes = list.body.size() + capabilities.body.size();
+        qInfo("%lld bytes", qint64(bytes));
+        // All of one agent, and what is around it in the two answers
+        QVERIFY(bytes <= 512 * 1024 + 1024);
+
+        const QJsonObject answer = objectOf(list);
+        const QJsonObject about = objectOf(capabilities);
+        const QString warnings = warningsOf(answer);
+        QVERIFY2(warnings.contains(warning), qPrintable(warnings));
+        QVERIFY(answer.value("warnings").toArray().size() <= 32);
+        QCOMPARE(about.value("warnings"), answer.value("warnings"));
+        QCOMPARE(about.value("agent").isObject(), agentKept);
+        QCOMPARE(about.value("agent").isNull(), !agentKept);
+        QCOMPARE(about.value("ports").toArray().size(), ports);
+
+        int noName = 0, noManifest = 0;
+        const QJsonArray entries = answer.value("ports").toArray();
+        for (const QJsonValue &value : entries) {
+            const QJsonObject port = value.toObject();
+            QVERIFY(port.value("speed_mbps").isDouble());
+            QVERIFY(port.value("mtu").isDouble());
+            QVERIFY(port.value("id").toString().startsWith(id + ':'));
+            noName += port.value("name").isNull();
+            QVERIFY(port.value("name").toString().size() <= 256);
+        }
+        const QJsonArray manifests = about.value("ports").toArray();
+        for (const QJsonValue &value : manifests)
+            noManifest += value.toObject().value("capabilities").isNull();
+        if (kind == "controlNames")
+            QVERIFY(noName > 0 && noName < 256);
+        else
+            QCOMPARE(noName, 0);
+        if (kind == "hugeManifests")
+            QVERIFY(noManifest > 0 && noManifest < 256);
+        else if (kind != "controlNames")
+            QCOMPARE(noManifest, 0);
+        if (kind == "hugeNames") {
+            const QJsonObject port = entries.at(0).toObject();
+            for (const QString &text :
+                 {port.value("name").toString(),
+                  port.value("description").toString(),
+                  port.value("lease").toObject().value("owner").toString()}) {
+                QCOMPARE(text, huge.left(255));
+            }
+        }
+    }
+
     // --- Data -------------------------------------------------------------
 
     void keyNeverStoredOrLogged()
@@ -1623,9 +2902,9 @@ private slots:
             Serve serve;
             QVERIFY2(serve.start(config), serve.err.constData());
             const quint16 port = readSettingsPort(config);
-            const Reply good = get(port, kOpenApi, key);
+            const HttpReply good = get(port, kOpenApi, key);
             QCOMPARE(good.status, 200);
-            const Reply bad = get(port, kOpenApi, key + "x");
+            const HttpReply bad = get(port, kOpenApi, key + "x");
             QCOMPARE(bad.status, 401);
             get(port, QByteArray(kOpenApi) + "?access_token=" + key);
             seen = good.head + good.body + bad.head + bad.body + serve.err
@@ -1724,27 +3003,157 @@ private slots:
         const QString folder = dir.path() + "/data";
         QVERIFY(QDir().mkdir(folder));
         Store store;
-        QString error, warning;
+        QString error;
 #ifdef Q_OS_WIN
-        // What it may let others do cannot be told: it goes on and says so
-        QVERIFY2(store.open(folder, &error, &warning), qPrintable(error));
-        QVERIFY2(warning.contains("did not make"), qPrintable(warning));
-        Store again;
-        QString second;
-        QVERIFY2(again.open(folder, &error, &second), qPrintable(error));
-        QCOMPARE(second, QString());
-        Store made;
-        QVERIFY2(made.open(dir.path() + "/new", &error, &second),
-                 qPrintable(error));
-        QCOMPARE(second, QString());
+        QVERIFY(setAccess(folder, "(A;;FR;;;WD)"));     // Everyone reads it
 #else
         QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner
             | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup
             | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther));
-        QVERIFY(!store.open(folder, &error, &warning));
+#endif
+        QVERIFY(!store.open(folder, &error));
         QVERIFY2(error.contains("others"), qPrintable(error));
         QVERIFY(!QFile::exists(folder + "/controller.db"));
+    }
+
+    // Windows: the owner and the access list of what was there already
+    void sharedFolderRefused_data()
+    {
+        QTest::addColumn<QString>("entry");
+        QTest::addColumn<bool>("onDatabase");
+        QTest::addColumn<int>("type");  // of an entry that must be stored
+
+        const QString users = "(A;OICI;FA;;;BU)";
+        QTest::newRow("usersOnFolder") << users << false << 0;
+        QTest::newRow("usersOnDatabaseOnly") << users << true << 0;
+        QTest::newRow("noList") << "D:NO_ACCESS_CONTROL" << false << -1;
+        QTest::newRow("onlyInherited") << "(A;OICIIO;FA;;;AU)" << false << 0;
+        // ACCESS_ALLOWED_CALLBACK_ACE_TYPE and ACCESS_ALLOWED_OBJECT_ACE_TYPE
+        QTest::newRow("conditional")
+            << "(XA;;FA;;;BU;(Member_of {SID(BA)}))" << false << 9;
+        QTest::newRow("objectEntry")
+            << "(OA;;FA;bf967aba-0de6-11d0-a285-00aa003049e2;;BU)" << false
+            << 5;
+    }
+
+    void sharedFolderRefused()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("Linux goes by the mode of the folder: openFolderRefused");
+#else
+        QFETCH(QString, entry);
+        QFETCH(bool, onDatabase);
+
+        QTemporaryDir dir;
+        const QString config = writeIni(dir, ini(freePort()));
+        const QString folder = dir.path() + "/data";
+        QString error;
+        if (onDatabase) {
+            Store made;
+            QVERIFY2(made.open(folder, &error), qPrintable(error));
+        } else {
+            QVERIFY(QDir().mkdir(folder));
+        }
+        QFETCH(int, type);
+        const QString target =
+            onDatabase ? folder + "/controller.db" : folder;
+        QVERIFY(setAccess(target, entry));
+        // The row tests what it says: the file system kept that type
+        const QList<int> types = accessTypes(target);
+        QStringList stored;
+        for (const int one : types)
+            stored << QString::number(one);
+        QVERIFY2(type < 0 || types.contains(type),
+                 qPrintable(stored.join(' ')));
+        {
+            Store store;
+            QVERIFY(!store.open(folder, &error));
+        }
+        QVERIFY2(error.contains("others have access"), qPrintable(error));
+        QVERIFY2(!error.contains("S-1-"), qPrintable(error));
+        if (!onDatabase)    // refused before anything is made in it
+            QVERIFY(!QFile::exists(folder + "/controller.db"));
+        const Run run = runController({"key", "list", "--config", config});
+        QVERIFY2(run.exitCode == 2, run.dump().constData());
+        QVERIFY(dir.remove());
 #endif
+    }
+
+    void ownFolderAccepted_data()
+    {
+        QTest::addColumn<QString>("entry");     // empty: the list stays
+        QTest::addColumn<bool>("byController");
+
+        QTest::newRow("madeByController") << QString() << true;
+        QTest::newRow("inheritedInProfile") << QString() << false;
+        QTest::newRow("systemAndAdministrators")
+            << "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" << false;
+        QTest::newRow("creatorOwner") << "(A;OICIIO;FA;;;CO)" << false;
+        QTest::newRow("ownerRights") << "(A;OICI;FA;;;OW)" << false;
+        QTest::newRow("usersDenied") << "(D;;FA;;;BG)" << false;
+    }
+
+    void ownFolderAccepted()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("Linux goes by the mode of the folder: openFolderRefused");
+#else
+        QFETCH(QString, entry);
+        QFETCH(bool, byController);
+
+        QTemporaryDir dir;
+        // A parent with the list of the profile: the one QTemporaryDir makes
+        // lets Everyone read the attributes of what is in it
+        const QString parent = dir.path() + "/profile";
+        QVERIFY(QDir().mkdir(parent));
+        QVERIFY(setAccess(parent, "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
+        const QString folder = parent + "/data";
+        if (!byController)
+            QVERIFY(QDir().mkdir(folder));
+        if (!entry.isEmpty())
+            QVERIFY(setAccess(folder, entry));
+        // Twice: the second one finds the database there
+        for (int i = 0; i < 2; ++i) {
+            Store store;
+            QString error;
+            QVERIFY2(store.open(folder, &error), qPrintable(error));
+        }
+        QVERIFY(dir.remove());
+#endif
+    }
+
+    // A token that was changed or removed is not left in any file
+    void deletedTextLeavesTheFile()
+    {
+        QTemporaryDir dir;
+        const QString folder = dir.path() + "/data";
+        const QByteArray first = "first-token-0123456789-0123456789";
+        const QByteArray second = "second-token-0123456789";
+        const auto kept = [&folder](const QByteArray &text) {
+            QDirIterator files(folder, QDir::Files | QDir::Hidden,
+                               QDirIterator::Subdirectories);
+            while (files.hasNext())
+                if (readFile(files.next()).contains(text))
+                    return true;
+            return false;
+        };
+        int secureDelete = 0;
+        {
+            Store store;
+            QString error;
+            QVERIFY2(store.open(folder, &error), qPrintable(error));
+            QSqlQuery query(store.database());
+            QVERIFY(query.exec("INSERT INTO agents VALUES ('a', 'h:7878', '"
+                               + first + "', '', 0)"));
+            QVERIFY(kept(first));   // the search is not blind
+            QVERIFY(query.exec("UPDATE agents SET token = '" + second + "'"));
+            QVERIFY(query.exec("DELETE FROM agents"));
+            QVERIFY(query.exec("PRAGMA secure_delete") && query.next());
+            secureDelete = query.value(0).toInt();
+        }
+        QVERIFY(!kept(first));
+        QVERIFY(!kept(second));
+        QCOMPARE(secureDelete, 1);
     }
 
     // What cannot be written in the log is not done

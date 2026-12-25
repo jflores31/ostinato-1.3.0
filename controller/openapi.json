@@ -37,13 +37,255 @@
           "401": { "$ref": "#/components/responses/Error" }
         }
       }
+    },
+    "/api/v1/agents": {
+      "get": {
+        "summary": "The drones the Controller knows (role viewer)",
+        "responses": {
+          "200": {
+            "description": "Every agent, with its state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "agents": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/Agent" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "post": {
+        "summary": "Adds a drone, without waiting for it (role admin)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [ "address" ],
+                "properties": {
+                  "address": {
+                    "type": "string",
+                    "description": "host or host:port, port 7878 by default"
+                  },
+                  "token": {
+                    "type": "string",
+                    "description": "Only for this computer, or with tls_pin"
+                  },
+                  "tls_pin": {
+                    "type": "string",
+                    "description": "SHA-256 of its certificate: turns TLS on"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The agent",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Agent" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/agents/{id}": {
+      "patch": {
+        "summary": "Changes its token or pin and tries it again (role admin)",
+        "parameters": [ { "$ref": "#/components/parameters/AgentId" } ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "description": "What is left out stays; null removes it",
+                "properties": {
+                  "token": { "type": [ "string", "null" ] },
+                  "tls_pin": { "type": [ "string", "null" ] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The agent",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Agent" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "summary": "Removes it (role admin)",
+        "parameters": [ { "$ref": "#/components/parameters/AgentId" } ],
+        "responses": {
+          "204": { "description": "Removed" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/capabilities": {
+      "get": {
+        "summary": "What drone says of itself and of each port (role viewer)",
+        "parameters": [ { "$ref": "#/components/parameters/AgentId" } ],
+        "responses": {
+          "200": {
+            "description": "The last it told",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "agent_id": { "type": "string" },
+                    "checked_at": { "type": [ "string", "null" ] },
+                    "agent": { "type": [ "object", "null" ] },
+                    "ports": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "string" },
+                          "capabilities": { "type": [ "object", "null" ] }
+                        }
+                      }
+                    },
+                    "warnings": { "$ref": "#/components/schemas/Warnings" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/ports": {
+      "get": {
+        "summary": "The ports of one agent (role viewer)",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The last it told",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "agent_id": { "type": "string" },
+                    "checked_at": { "type": [ "string", "null" ] },
+                    "ports": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/Port" }
+                    },
+                    "warnings": { "$ref": "#/components/schemas/Warnings" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
     }
   },
   "components": {
     "securitySchemes": {
       "key": { "type": "http", "scheme": "bearer" }
     },
+    "parameters": {
+      "AgentId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      }
+    },
     "schemas": {
+      "Agent": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "address": { "type": "string" },
+          "tls": { "type": "boolean" },
+          "has_token": { "type": "boolean" },
+          "state": { "enum": [ "connecting", "online", "offline" ] },
+          "checked_at": {
+            "type": [ "string", "null" ],
+            "description": "The last time it answered, UTC"
+          },
+          "error": {
+            "type": [ "object", "null" ],
+            "properties": { "code": { "type": "string" } }
+          }
+        }
+      },
+      "Port": {
+        "type": "object",
+        "description": "name, description and lease.owner: null if too large",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": [ "string", "null" ] },
+          "description": { "type": [ "string", "null" ] },
+          "speed_mbps": { "type": "number" },
+          "mtu": { "type": "integer" },
+          "transmit_mode": { "enum": [ "sequential", "interleaved" ] },
+          "link": { "enum": [ "up", "down", "unknown" ] },
+          "lease": {
+            "type": [ "object", "null" ],
+            "properties": {
+              "owner": { "type": [ "string", "null" ] },
+              "ttl_ms": { "type": "integer" }
+            }
+          },
+          "exact_interleaved_rates": { "type": "boolean" }
+        }
+      },
+      "Warnings": { "type": "array", "items": { "type": "string" } },
       "Error": {
         "type": "object",
         "properties": {

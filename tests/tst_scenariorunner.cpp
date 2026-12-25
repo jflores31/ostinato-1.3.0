@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // sent: everything stays on 127.0.0.1.
 
 #include "fakedrone.h"
+#include "droneinfo.h"
 #include "scenariorunner.h"
 
 #include "protocolmanager.h"
@@ -28,6 +29,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTcpServer>
 #include <QTest>
 #include <QThread>
 
@@ -268,6 +270,171 @@ private slots:
         }
         QVERIFY(known.tokensSent().isEmpty());
         QVERIFY(unknown.tokensSent().isEmpty());
+    }
+
+    // What ostinato-cli and the Controller share (runner/droneinfo.h)
+
+    void tokenRule_data()
+    {
+        QTest::addColumn<QString>("host");
+        QTest::addColumn<bool>("local");
+
+        for (const char *host : {"localhost", "127.0.0.1", "127.0.0.2", "::1"})
+            QTest::newRow(host) << QString(host) << true;
+        for (const char *host : {"drone.example", "192.0.2.1", "0.0.0.0"})
+            QTest::newRow(host) << QString(host) << false;
+    }
+
+    void tokenRule()
+    {
+        QFETCH(QString, host);
+        QFETCH(bool, local);
+
+        DroneAuth auth;
+        auth.token = "secret";
+        QCOMPARE(tokenMayGoTo(host, auth), local);
+        auth.tls = true;    // and no pin: any certificate would do
+        QCOMPARE(tokenMayGoTo(host, auth), local);
+        auth.pinnedSha256 = "00:11";
+        QCOMPARE(tokenMayGoTo(host, auth), true);
+    }
+
+    void pinText_data()
+    {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QByteArray>("pin");    // null: it is not one
+
+        const QString digits = QStringLiteral("0a1B").repeated(16);
+        const QByteArray pin = QByteArray("0A:1B:").repeated(16).chopped(1);
+        QTest::newRow("plain") << digits << pin;
+        QTest::newRow("colons") << QString::fromLatin1(pin) << pin;
+        QTest::newRow("short") << digits.chopped(1) << QByteArray();
+        QTest::newRow("long") << digits + '0' << QByteArray();
+        QTest::newRow("notHex") << digits.chopped(1) + 'g' << QByteArray();
+        QTest::newRow("spaces") << ' ' + digits << QByteArray();
+        QTest::newRow("empty") << QString() << QByteArray();
+    }
+
+    void pinText()
+    {
+        QFETCH(QString, text);
+        QFETCH(QByteArray, pin);
+
+        const std::optional<QByteArray> read = pinFromText(text);
+        QCOMPARE(read.has_value(), !pin.isNull());
+        if (read)
+            QCOMPARE(*read, pin);
+    }
+
+    // No more than the cap is asked about, each port once, and nothing that
+    // was not asked for is listed
+    void portsAreCapped()
+    {
+        FakeDrone drone;
+        for (quint32 id = 1; id <= 300; ++id)
+            drone.portIds << id << id;
+        drone.extraPortIds = {9999};
+        QVERIFY(drone.start());
+        DroneClient client;
+        QString error;
+        QVERIFY2(connectTo(client, drone, {}, &error), qPrintable(error));
+
+        QJsonObject doc;
+        QVERIFY2(describePorts(client, doc, &error, kCallMs, 256),
+                 qPrintable(error));
+
+        const QJsonArray ports = doc.value("ports").toArray();
+        QCOMPARE(ports.size(), 256);
+        for (int i = 0; i < ports.size(); ++i)
+            QCOMPARE(ports.at(i).toObject().value("id").toInt(), i + 1);
+        QCOMPARE(ports.at(0).toObject().value("link").toString(), "up");
+        QCOMPARE(ports.at(1).toObject().value("link").toString(), "down");
+        QCOMPARE(drone.portsAsked, QList<int>({256, 256, 256}));
+        QCOMPARE(doc.value("warnings").toString(),
+                 "drone has more than 256 ports: the rest are left out");
+    }
+
+    // Without a cap (ostinato-cli) the list is what drone says, as before
+    void portsWithoutCapAreAsDroneSays()
+    {
+        FakeDrone drone;
+        drone.portIds = {1, 2, 2};
+        drone.extraPortIds = {9};
+        QVERIFY(drone.start());
+        DroneClient client;
+        QString error;
+        QVERIFY2(connectTo(client, drone, {}, &error), qPrintable(error));
+
+        QJsonObject doc;
+        QVERIFY2(describePorts(client, doc, &error), qPrintable(error));
+
+        QList<int> ids;
+        const QJsonArray ports = doc.value("ports").toArray();
+        for (const QJsonValue &port : ports)
+            ids << port.toObject().value("id").toInt();
+        QCOMPARE(ids, QList<int>({9, 1, 2, 2}));
+        QVERIFY(!doc.contains("warnings"));
+    }
+
+    // With a pause drone did not compare the token, and only then it says for
+    // how long
+    void retryAfterIsOfTheLastAttempt()
+    {
+        FakeDrone drone;
+        drone.token = "right";
+        drone.pauses = {7};
+        QVERIFY(drone.start());
+        DroneClient client;
+        QString error;
+
+        QVERIFY(!connectTo(client, drone, "wrong", &error));
+        QCOMPARE(client.errorCode(), "auth_failed");
+        QVERIFY(client.retryAfterSec().has_value());
+        QCOMPARE(*client.retryAfterSec(), 7u);
+
+        QVERIFY(!connectTo(client, drone, "wrong", &error));
+        QCOMPARE(client.errorCode(), "auth_failed");
+        QVERIFY(!client.retryAfterSec().has_value());
+
+        QVERIFY2(connectTo(client, drone, "right", &error), qPrintable(error));
+        QCOMPARE(client.errorCode(), QString());
+        QVERIFY(!client.retryAfterSec().has_value());
+    }
+
+    void anAttemptForgetsTheOneBefore()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start(RpcTlsMode::Required));
+        DroneClient client;
+        DroneAddress address;
+        parseAgentAddress(drone.address(), &address.host, &address.port);
+        DroneAuth auth;
+        auth.tls = true;
+        auth.pinnedSha256 = QByteArray("00:").repeated(32).chopped(1);
+        QString error;
+        QVERIFY(!client.connectTo(address, auth, kCallMs, &error));
+        QCOMPARE(client.errorCode(), "tls_pin_mismatch");
+
+        QTcpServer closed;  // nobody listens on its port once it is closed
+        QVERIFY(closed.listen(QHostAddress::LocalHost, 0));
+        address.port = closed.serverPort();
+        closed.close();
+        QVERIFY(!client.connectTo(address, DroneAuth(), 2000, &error));
+        QCOMPARE(client.errorCode(), "unreachable");
+        QVERIFY(client.presentedSha256().isEmpty());
+    }
+
+private:
+    static constexpr int kCallMs = 5000;
+
+    static bool connectTo(DroneClient &client, const FakeDrone &drone,
+                          const QByteArray &token, QString *error)
+    {
+        DroneAddress address;
+        parseAgentAddress(drone.address(), &address.host, &address.port);
+        DroneAuth auth;
+        auth.token = token;
+        return client.connectTo(address, auth, kCallMs, error);
     }
 };
 

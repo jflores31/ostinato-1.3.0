@@ -3,6 +3,8 @@
 add_library(ostrunner STATIC
     droneclient.h
     droneclient.cpp
+    droneinfo.h
+    droneinfo.cpp
     scenariorunner.h
     scenariorunner.cpp
 )

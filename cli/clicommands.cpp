@@ -18,13 +18,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "clicommands.h"
 
 #include "auditlog.h"
+#include "droneinfo.h"
 #include "enginecapabilities.h"
 #include "framecutwarning.h"
 #include "ostmfileformat.h"
 #include "ostprotolib.h"
 #include "packet.h"
 #include "pcapfileformat.h"
-#include "rpcframe.h"
 #include "rpctoken.h"
 #include "scenario.h"
 #include "scenariorunner.h"
@@ -34,7 +34,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QCommandLineParser>
 #include <QFile>
 #include <QFileInfo>
-#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -46,8 +45,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <filesystem>
 
 namespace {
-
-const size_t kMaxAgentBytes = 256 * 1024;   // of agent_json
 
 const char kUsage[] =
     "Usage:\n"
@@ -227,13 +224,10 @@ CliExit tlsOptions(const QCommandLineParser &parser, QJsonObject &doc,
     if (auth->tls != parser.isSet("pin"))
         return usage(doc, "--tls and --pin go together");
     if (auth->tls) {
-        static const QRegularExpression hex(
-            QRegularExpression::anchoredPattern("[0-9a-fA-F]{64}"));
-        const QString pin = parser.value("pin").remove(':');
-        if (!hex.match(pin).hasMatch())
+        const auto pin = pinFromText(parser.value("pin"));
+        if (!pin)
             return usage(doc, "--pin is the SHA-256 of a certificate");
-        auth->pinnedSha256 =
-            QByteArray::fromHex(pin.toLatin1()).toHex(':').toUpper();
+        auth->pinnedSha256 = *pin;
     }
     return CliExit::Ok;
 }
@@ -307,64 +301,9 @@ CliExit portsCommand(const QCommandLineParser &parser, QJsonObject &doc)
     const CliExit exit = openDrone(parser, doc, client);
     if (exit != CliExit::Ok)
         return exit;
-
     QString error;
-    OstProto::PortConfigList ports;
-    if (!readPorts(client, &ports, &error))
+    if (!describePorts(client, doc, &error))
         return failedCall(client, doc, error);
-    OstProto::PortIdList ids;
-    for (const OstProto::Port &port : ports.port())
-        *ids.add_port_id() = port.port_id();
-    OstProto::PortStatsList stats; // for the link state
-    if (!client.call(&OstProto::OstService::Stub::getStats, ids, &stats,
-                     &error))
-        return failedCall(client, doc, error);
-    const bool manifests = client.grantedFeature(kRpcFeatureCapabilities);
-    OstProto::PortCapabilitiesList capabilities;
-    if (manifests
-            && !client.call(&OstProto::OstService::Stub::getCapabilities, ids,
-                            &capabilities, &error))
-        return failedCall(client, doc, error);
-
-    QJsonArray list;
-    for (const OstProto::Port &port : ports.port()) {
-        QString link = "unknown";
-        QJsonValue lease(QJsonValue::Null);
-        for (const OstProto::PortStats &s : stats.port_stats()) {
-            if (s.port_id().id() != port.port_id().id())
-                continue;
-            if (s.state().has_lease_owner())
-                lease = QJsonObject{
-                    {"owner",
-                     QString::fromStdString(s.state().lease_owner())},
-                    {"ttl_ms", qint64(s.state().lease_ttl_ms())}};
-            if (s.state().link_state() == OstProto::LinkStateUp)
-                link = "up";
-            else if (s.state().link_state() == OstProto::LinkStateDown)
-                link = "down";
-        }
-        QString warning;
-        const EngineCapabilities engine = manifests
-            ? portCapabilities(capabilities, port.port_id().id(), &warning)
-            : legacyCapabilities();
-        if (!warning.isEmpty())
-            addWarning(doc, QStringLiteral("port %1: %2")
-                                .arg(port.port_id().id()).arg(warning));
-        QJsonObject entry{
-            {"id", qint64(port.port_id().id())},
-            {"name", QString::fromStdString(port.name())},
-            {"description", QString::fromStdString(port.description())},
-            {"speed_mbps", port.speed()},
-            {"mtu", qint64(port.mtu())},
-            {"transmit_mode", transmitMode(port)},
-            {"link", link},
-            {"lease", lease},
-            {"capabilities", engine.toJson()}};
-        if (engine.features.contains(kExactRatesFeature))
-            entry["exact_interleaved_rates"] = port.exact_interleaved_rates();
-        list.append(entry);
-    }
-    doc["ports"] = list;
     return CliExit::Ok;
 }
 
@@ -375,31 +314,9 @@ CliExit agentsCommand(const QCommandLineParser &parser, QJsonObject &doc)
     const CliExit exit = openDrone(parser, doc, client);
     if (exit != CliExit::Ok)
         return exit;
-
-    OstProto::PortCapabilitiesList reply;
     QString error;
-    if (client.grantedFeature(kRpcFeatureCapabilities)
-            && !client.call(&OstProto::OstService::Stub::getCapabilities,
-                            OstProto::PortIdList(), &reply, &error))
+    if (!describeAgent(client, doc, &error))
         return failedCall(client, doc, error);
-
-    doc["agent"] = QJsonValue::Null;
-    if (!reply.has_agent_json()) {
-        addWarning(doc, "drone is too old to say what it is");
-        return CliExit::Ok;
-    }
-    // from the network: nothing of it is trusted
-    const std::string &text = reply.agent_json();
-    if (text.size() > kMaxAgentBytes) {
-        addWarning(doc, "what drone says of itself is over 256 KiB");
-        return CliExit::Ok;
-    }
-    const QJsonDocument agent =
-        QJsonDocument::fromJson(QByteArray::fromStdString(text));
-    if (agent.isObject())
-        doc["agent"] = agent.object();
-    else
-        addWarning(doc, "what drone says of itself is not a JSON object");
     return CliExit::Ok;
 }
 
@@ -476,15 +393,14 @@ CliExit checkTokenAgents(const QCommandLineParser &parser,
         if (allowed.last().isEmpty())
             return usage(doc, "--allow-agent is host[:port]");
     }
-    if (auth.token.isEmpty() || auth.tls) // --tls always has its --pin
+    if (auth.token.isEmpty())
         return CliExit::Ok;
 
     QStringList refused;
     for (const ScenarioPort &port : scenario.ports) {
         DroneAddress address;
         parseAgentAddress(port.agent, &address.host, &address.port);
-        if (address.host != "localhost"
-                && !QHostAddress(address.host).isLoopback()
+        if (!tokenMayGoTo(address.host, auth)
                 && !allowed.contains(port.agent)
                 && !refused.contains(port.agent))
             refused << port.agent;

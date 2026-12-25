@@ -30,10 +30,9 @@ public:
     ~Store();
     Q_DISABLE_COPY_MOVE(Store)
 
-    // Makes the folder and the database for their user only. false: why in
-    // *error. *warning: what the user has to know, on Windows
-    bool open(const QString &folder, QString *error,
-              QString *warning = nullptr);
+    // Makes the folder and the database for their user only, and takes none
+    // that others have access to. false: why in *error
+    bool open(const QString &folder, QString *error);
     QSqlDatabase database() const;
 
 private:

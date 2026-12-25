@@ -2,6 +2,8 @@
 
 # The library is what tests/tst_controller.cpp links
 add_library(ostcontroller STATIC
+    agentregistry.h
+    agentregistry.cpp
     apikeys.h
     apikeys.cpp
     controller.qrc
@@ -14,9 +16,11 @@ add_library(ostcontroller STATIC
 )
 set_target_properties(ostcontroller PROPERTIES AUTORCC ON)
 target_include_directories(ostcontroller PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-# ostproto for the audit log, pbrpc for the certificate; no Widgets
+# ostproto for the audit log, pbrpc for the certificate, ostrunner to talk to
+# drones; no Widgets
 target_link_libraries(ostcontroller PUBLIC
     ostproto
+    ostrunner
     pbrpc
     Qt6::HttpServer
     Qt6::Network

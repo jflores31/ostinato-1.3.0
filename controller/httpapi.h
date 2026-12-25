@@ -72,8 +72,13 @@ struct Route
     std::function<ApiReply(const ApiRequest &)> handler;
 };
 
-// The routes of the Controller
-QList<Route> apiRoutes();
+// The answer to a request that is refused or fails
+ApiReply apiError(int status, const char *code, const char *message);
+
+class AgentRegistry;
+
+// The routes of the Controller. 'agents' has to outlive them
+QList<Route> apiRoutes(AgentRegistry &agents);
 
 // An address as the log has it: an IPv4 one inside IPv6 is written as IPv4
 QString logAddress(const QHostAddress &address);

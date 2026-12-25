@@ -49,6 +49,38 @@ public:
         // The connection threads use this service until they close
         (void)QTest::qWaitFor([this]() { return server_.connectionCount() == 0; },
                               5000);
+        for (const auto &[controller, done] : std::as_const(unanswered_)) {
+            delete done;        // never run
+            delete controller;
+        }
+    }
+
+    // A drone that goes down, and comes back on the same port
+    void close()
+    {
+        port_ = server_.serverPort();
+        server_.close();
+    }
+    bool reopen() { return server_.listen(QHostAddress::LocalHost, port_); }
+    int connections() const { return server_.connectionCount(); }
+
+    // What a test changes while the drone is being asked goes through this
+    template <class Change> void change(Change change)
+    {
+        QMutexLocker lock(&mutex_);
+        change();
+    }
+    // How many calls of one of the methods with answers() came
+    int calls(const QByteArray &method)
+    {
+        QMutexLocker lock(&mutex_);
+        return calls_.value(method);
+    }
+    // When the k-th checkVersion came, in ms since the drone was made
+    qint64 askedAt(int k)
+    {
+        QMutexLocker lock(&mutex_);
+        return askedAt_.value(k);
     }
 
     bool start(RpcTlsMode mode = RpcTlsMode::Off)
@@ -101,6 +133,12 @@ public:
         {
             QMutexLocker lock(&mutex_);
             tokensSent_ << QByteArray::fromStdString(request->auth_token());
+            askedAt_ << clock_.elapsed();
+        }
+        if (!answers("checkVersion", controller, done))
+            return;
+        {
+            QMutexLocker lock(&mutex_);
             if (!pauses.isEmpty()) {
                 pause = pauses.takeFirst();
                 paused = true;
@@ -200,13 +238,16 @@ public:
         ack(response, done);
     }
 
-    void getCapabilities(::google::protobuf::RpcController *,
+    void getCapabilities(::google::protobuf::RpcController *controller,
                          const ::OstProto::PortIdList *request,
                          ::OstProto::PortCapabilitiesList *response,
                          ::google::protobuf::Closure *done) override
     {
+        if (!answers("getCapabilities", controller, done))
+            return;
         QMutexLocker lock(&mutex_);
         capabilityCalls++;
+        portsAsked << request->port_id_size();
         if (request->port_id().empty() && agent)
             response->set_agent_json(agent->toStdString());
         const QByteArray usual = QJsonDocument(capabilities().toJson())
@@ -225,17 +266,21 @@ public:
                        ::OstProto::PortIdList *response,
                        ::google::protobuf::Closure *done) override
     {
-        response->add_port_id()->set_id(firstPortId);
-        response->add_port_id()->set_id(firstPortId + 1);
+        const QList<quint32> usual{firstPortId, firstPortId + 1};
+        for (quint32 id : portIds.isEmpty() ? usual : std::as_const(portIds))
+            response->add_port_id()->set_id(id);
         done->Run();
     }
 
-    void getPortConfig(::google::protobuf::RpcController *,
+    void getPortConfig(::google::protobuf::RpcController *controller,
                        const ::OstProto::PortIdList *request,
                        ::OstProto::PortConfigList *response,
                        ::google::protobuf::Closure *done) override
     {
+        if (!answers("getPortConfig", controller, done))
+            return;
         QMutexLocker lock(&mutex_);
+        portsAsked << request->port_id_size();
         for (quint32 id : std::as_const(extraPortIds)) {
             OstProto::Port *port = response->add_port();
             port->mutable_port_id()->set_id(id);
@@ -248,6 +293,10 @@ public:
             port->set_name(first ? "eth-fake0" : "eth-fake1");
             port->set_description(first ? "first fake port"
                                         : "second fake port");
+            if (!portText.empty()) {
+                port->set_name(portText);
+                port->set_description(portText);
+            }
             port->set_speed(noSpeed ? 0 : first ? 1000 : 10000);
             port->set_mtu(first ? 1500 : 9000);
             port->set_transmit_mode(first ? OstProto::kSequentialTransmit
@@ -267,6 +316,7 @@ public:
                   ::google::protobuf::Closure *done) override
     {
         QMutexLocker lock(&mutex_);
+        portsAsked << request->port_id_size();
         if (buildMs && changes.contains("build") && renewalsAfterBuild < 0)
             renewalsAfterBuild = int(leaseCalls.count("renew"));
         if (!startedPorts.isEmpty())
@@ -512,6 +562,11 @@ public:
     }
 
     // What a test sets
+    // By method: how many of the next calls get no answer (-1: all), and how
+    // late the others are answered
+    QMap<QByteArray, int> silent;
+    QMap<QByteArray, int> slowMs;
+    std::string portText;       // the name and description of every port
     QList<quint32> pauses;      // retry_after_sec of the next checkVersion
     bool otherVersion{false};   // checkVersion refuses the client's version
     quint32 firstPortId{1};     // 0: ids are positions, as a real drone's
@@ -519,6 +574,8 @@ public:
     QList<quint32> takenAwayPorts; // read: of every releaseLease with take_away
     QList<quint32> streamIds;   // the streams the port already has
     QList<quint32> extraPortIds; // ports that are not there, in config and stats
+    QList<quint32> portIds;     // of getPortIdList; empty: the two ports
+    QList<int> portsAsked;      // read: ids of each call about ports
     bool transmitting{false};
     int txPolls{2};             // getStats calls that see the TX on; -1: all
     quint64 txPkts{1000};       // counted before the run
@@ -626,6 +683,33 @@ private:
             transmitting = false;
     }
 
+    // false: this call gets no answer
+    bool answers(const QByteArray &method,
+                 ::google::protobuf::RpcController *controller,
+                 ::google::protobuf::Closure *done)
+    {
+        int ms = 0;
+        {
+            QMutexLocker lock(&mutex_);
+            ++calls_[method];
+            if (const int left = silent.value(method)) {
+                if (left > 0)
+                    silent[method] = left - 1;
+                unanswered_.append({controller, done});
+                return false;
+            }
+            ms = slowMs.value(method);
+        }
+        QThread::msleep(ms);    // not under the lock: the others go on
+        return true;
+    }
+
+    QList<std::pair<::google::protobuf::RpcController *,
+                    ::google::protobuf::Closure *>> unanswered_;
+    QMap<QByteArray, int> calls_;
+    QList<qint64> askedAt_;
+    QElapsedTimer clock_ = [] { QElapsedTimer t; t.start(); return t; }();
+    quint16 port_{0};
     QList<QByteArray> tokensSent_;
     bool leased_{false};
     bool taken_{false};

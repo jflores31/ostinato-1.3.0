@@ -168,12 +168,15 @@ bool DroneClient::releaseLease(QString *error)
 }
 
 bool DroneClient::connectTo(const DroneAddress &address, const DroneAuth &auth,
-                            int timeoutMs, QString *error)
+                            int timeoutMs, QString *error, int versionTimeoutMs)
 {
     channel_ = std::make_unique<PbRpcChannel>(
         address.host, address.port, OstProto::Notification::default_instance());
     stub_ = std::make_unique<OstProto::OstService::Stub>(channel_.get());
     channel_->setTls(auth.tls, auth.pinnedSha256);
+    errorCode_.clear(); // of the attempt before
+    presented_.clear();
+    retryAfter_.reset();
 
     QEventLoop loop;
     bool connected = false;
@@ -226,7 +229,7 @@ bool DroneClient::connectTo(const DroneAddress &address, const DroneAuth &auth,
         info.set_auth_token(auth.token.toStdString());
     OstProto::VersionCompatibility compat;
     if (!call(&OstProto::OstService::Stub::checkVersion, info, &compat,
-              error)) {
+              error, versionTimeoutMs)) {
         if (*error == QLatin1String(kRpcTlsRequiredError))
             errorCode_ = QStringLiteral("tls_required");
         return false;
@@ -234,6 +237,8 @@ bool DroneClient::connectTo(const DroneAddress &address, const DroneAuth &auth,
     if (compat.result() != OstProto::VersionCompatibility::kCompatible) {
         errorCode_ = compat.auth_failed() ? QStringLiteral("auth_failed")
                                           : QStringLiteral("incompatible");
+        if (compat.auth_failed() && compat.has_retry_after_sec())
+            retryAfter_ = compat.retry_after_sec();
         *error = QString::fromStdString(compat.notes());
         return false;
     }

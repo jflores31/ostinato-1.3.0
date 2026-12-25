@@ -555,11 +555,15 @@ target_compile_definitions(tst_scenariorunner PRIVATE
 
 # ostinato-controller (controller/): its API in this process and the program run as one
 ost_add_test(tst_controller
-    LIBS ostcontroller ostproto Qt6::Network Qt6::Sql)
+    SOURCES fakedrone.h linkstubs.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
+    LIBS ostcontroller ostrunner ostproto pbrpc ostversion Qt6::Network Qt6::Sql)
 target_compile_definitions(tst_controller PRIVATE
     OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls"
     OSTINATO_CONTROLLER="$<TARGET_FILE:ostinato-controller>")
 add_dependencies(tst_controller ostinato-controller)
+# Beats that wait for drones to be gone: more than the limit of the presets
+set_tests_properties(tst_controller PROPERTIES TIMEOUT 600)
 
 # Not a test: a tshark that sleeps or fails, for tst_pdmlimport (FAKE_TSHARK_MODE)
 add_executable(faketshark faketshark.cpp)

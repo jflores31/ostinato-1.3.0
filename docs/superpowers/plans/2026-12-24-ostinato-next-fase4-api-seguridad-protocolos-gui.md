@@ -536,6 +536,8 @@ std::optional<ApiKey> ApiKeys::authenticate(QByteArrayView bearer) const;   // c
 
 **Tests rojos:** `heartbeatMarksOffline`, `offlineAgentReleasesJobs`, `agentTokenNeverReturned`, `clearTextTokenToRemoteRefused`, `viewerCannotRegister`, `slowAgentDoesNotBlockOthers`, `rotateToken`.
 
+**Al implementarla cambió** (detalle en el brief, aprobado): se conecta en cada latido y se va, sin conexión fija; un token rechazado no se reintenta; `GET /ports` exige `agent_id`; en Windows, una carpeta de datos a la que llegan otros impide arrancar; `offlineAgentReleasesJobs` y el 409 de `DELETE` pasan a OST-504a.
+
 **Commit:** `feat: agent registry with heartbeat in the controller`
 
 ### OST-504a: escenarios, reservas y trabajos (AUT-001, AUT-005)

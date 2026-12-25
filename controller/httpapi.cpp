@@ -17,6 +17,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "httpapi.h"
 
+#include "agentregistry.h"
 #include "auditlog.h"
 #include "version.h"
 
@@ -41,6 +42,8 @@ constexpr int kEverySecondMs = 1000;
 // answer of a route may be larger: Qt HTTP Server wakes the socket after each
 // one, and who was still reading it would be cut
 constexpr qint64 kMaxUnsentBytes = 1024 * 1024;
+// A larger answer is a 500 that says so, instead of a connection cut by that
+constexpr qsizetype kMaxAnswerBytes = 768 * 1024;
 
 // The properties of the deadline of a connection: it counts the time of a
 // request, bytes of another one came with the last one, the head of the one
@@ -177,13 +180,6 @@ private:
     std::function<void(QSslSocket *)> admit_;
 };
 
-ApiReply error(int status, const char *code, const char *message)
-{
-    return {status, {{"error", QJsonObject{{"code", code},
-                                           {"message", message},
-                                           {"issues", QJsonArray()}}}}};
-}
-
 // The segments of the path, each decoded once; nothing if one is not plain
 std::optional<QStringList> segmentsOf(const QUrl &url)
 {
@@ -235,10 +231,45 @@ QByteArray nameOf(QHttpServerRequest::Method method)
 
 } // namespace
 
-QList<Route> apiRoutes()
+ApiReply apiError(int status, const char *code, const char *message)
 {
+    return {status, {{"error", QJsonObject{{"code", code},
+                                           {"message", message},
+                                           {"issues", QJsonArray()}}}}};
+}
+
+QList<Route> apiRoutes(AgentRegistry &agents)
+{
+    constexpr qint64 kAgentBody = 8 * 1024;
     Q_INIT_RESOURCE(controller);
     return {
+        Route("GET", "/api/v1/agents", Access::Viewer, 0,
+              [&agents](const ApiRequest &) { return agents.list(); }),
+        Route("POST", "/api/v1/agents", Access::Admin, kAgentBody,
+              [&agents](const ApiRequest &request) {
+                  return agents.add(request.body, request.key.id);
+              }),
+        Route("PATCH", "/api/v1/agents/{id}", Access::Admin, kAgentBody,
+              [&agents](const ApiRequest &request) {
+                  return agents.change(request.ids.at(0), request.body,
+                                       request.key.id);
+              }),
+        Route("DELETE", "/api/v1/agents/{id}", Access::Admin, 0,
+              [&agents](const ApiRequest &request) {
+                  return agents.remove(request.ids.at(0), request.key.id);
+              }),
+        Route("GET", "/api/v1/agents/{id}/capabilities", Access::Viewer, 0,
+              [&agents](const ApiRequest &request) {
+                  return agents.capabilities(request.ids.at(0));
+              }),
+        Route("GET", "/api/v1/ports", Access::Viewer, 0,
+              [&agents](const ApiRequest &request) {
+                  if (!request.query.hasQueryItem("agent_id"))
+                      return apiError(400, "bad_request",
+                                      "agent_id is missing");
+                  return agents.ports(request.query.queryItemValue(
+                      "agent_id", QUrl::FullyDecoded));
+              }),
         Route("GET", "/api/v1/health", Access::Public, 0,
               [](const ApiRequest &) {
                   return ApiReply{200, {{"ok", true}}};
@@ -348,16 +379,23 @@ bool HttpApi::handleRequest(const QHttpServerRequest &request,
     headers.append(QHttpHeaders::WellKnownHeader::XContentTypeOptions,
                    "nosniff");
     const ApiReply reply = answer(request, headers);
-    const auto status =
-        static_cast<QHttpServerResponder::StatusCode>(reply.status);
-    if (request.method() == QHttpServerRequest::Method::Head) {
+    auto status = static_cast<QHttpServerResponder::StatusCode>(reply.status);
+    if (request.method() == QHttpServerRequest::Method::Head
+            || reply.status == 204) {    // neither has a body
         responder.write(headers, status);
     } else {
         headers.append(QHttpHeaders::WellKnownHeader::ContentType,
                        "application/json");
-        responder.write(
-            QJsonDocument(reply.body).toJson(QJsonDocument::Compact), headers,
-            status);
+        QByteArray body =
+            QJsonDocument(reply.body).toJson(QJsonDocument::Compact);
+        if (body.size() > kMaxAnswerBytes) {
+            const ApiReply over = apiError(500, "answer_too_large",
+                                           "the answer is too large to be sent");
+            status =
+                static_cast<QHttpServerResponder::StatusCode>(over.status);
+            body = QJsonDocument(over.body).toJson(QJsonDocument::Compact);
+        }
+        responder.write(body, headers, status);
     }
     // From now, for what waits or for the next one: no readyRead() may tell of
     // it, nor bytesWritten() if the client does not read
@@ -394,12 +432,12 @@ ApiReply HttpApi::answer(const QHttpServerRequest &request,
         }
     }
     if (allowed.isEmpty())
-        return error(404, "not_found", "there is no such route");
+        return apiError(404, "not_found", "there is no such route");
     if (!route) {
         headers.append(QHttpHeaders::WellKnownHeader::Allow,
                        allowed.join(", "));
-        return error(405, "method_not_allowed",
-                     "the route does not take that method");
+        return apiError(405, "method_not_allowed",
+                        "the route does not take that method");
     }
 
     ApiRequest apiRequest{ids, request.body(), request.query(), {}};
@@ -410,7 +448,7 @@ ApiReply HttpApi::answer(const QHttpServerRequest &request,
                 QHttpHeaders::WellKnownHeader::Authorization),
             QDateTime::currentSecsSinceEpoch());
         if (!check)
-            return error(500, "internal", "the request could not be served");
+            return apiError(500, "internal", "the request could not be served");
         if (!check->key) {
             QJsonObject fields{
                 {"reason", check->reason},
@@ -421,15 +459,15 @@ ApiReply HttpApi::answer(const QHttpServerRequest &request,
             log_.appendLimited("auth_failed", fields);
             headers.append(QHttpHeaders::WellKnownHeader::WWWAuthenticate,
                            "Bearer");
-            return error(401, "unauthorized", "a valid key is needed");
+            return apiError(401, "unauthorized", "a valid key is needed");
         }
         // Viewer is 0 in Role and 1 in Access
         if (int(check->key->role) + 1 < int(route->access))
-            return error(403, "forbidden", "the key may not do that");
+            return apiError(403, "forbidden", "the key may not do that");
         apiRequest.key = *check->key;
     }
     if (apiRequest.body.size() > route->maxBody)
-        return error(413, "too_large", "the body is too large");
+        return apiError(413, "too_large", "the body is too large");
 
     try {
         return route->handler(apiRequest);
@@ -441,7 +479,7 @@ ApiReply HttpApi::answer(const QHttpServerRequest &request,
                 method.constData(), qPrintable(route->pattern));
     }
     fflush(stderr);
-    return error(500, "internal", "the request could not be served");
+    return apiError(500, "internal", "the request could not be served");
 }
 
 // Qt HTTP Server has no time limit for a request that arrives drop by drop, and

@@ -90,9 +90,11 @@ RunCode droneFailure(const DroneClient &client, RunResult &result,
                      const QString &message);
 RunCode connectDrone(DroneClient &client, const DroneAddress &address,
                      const DroneAuth &auth, RunResult &result);
-// The ports of drone, with their configuration
+// The ports of drone, with their configuration. With maxPorts, no more than
+// that many are asked about and returned, each once; *cut: drone named more
 bool readPorts(DroneClient &client, OstProto::PortConfigList *ports,
-               QString *error);
+               QString *error, int timeoutMs = DroneClient::kCallTimeoutMs,
+               int maxPorts = 0, bool *cut = nullptr);
 QString transmitMode(const OstProto::Port &port);
 RunCode invalidScenario(RunResult &result,
                         const QList<ValidationIssue> &issues);

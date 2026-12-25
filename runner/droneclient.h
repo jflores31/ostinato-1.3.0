@@ -29,6 +29,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QTimer>
 
 #include <memory>
+#include <optional>
 
 struct DroneAddress
 {
@@ -51,7 +52,8 @@ public:
 
     // TCP, TLS and checkVersion; timeoutMs is for the connection
     bool connectTo(const DroneAddress &address, const DroneAuth &auth,
-                   int timeoutMs, QString *error);
+                   int timeoutMs, QString *error,
+                   int versionTimeoutMs = kCallTimeoutMs);
     OstProto::OstService::Stub *stub() { return stub_.get(); }
     bool grantedFeature(quint32 rpcFeatureBit) const // from checkVersion
     {
@@ -98,6 +100,9 @@ public:
     QString errorCode() const { return errorCode_; }
     // The certificate drone showed, when it was not the pinned one
     QByteArray presentedSha256() const { return presented_; }
+    // Of the last connectTo() that drone refused for the token: its pause after
+    // wrong tokens, the only case in which it did not compare this one
+    std::optional<quint32> retryAfterSec() const { return retryAfter_; }
 
 private:
     // Shared with the done of a renewal, which may run while the channel is
@@ -122,6 +127,7 @@ private:
     quint32 features_{0};
     QString errorCode_;
     QByteArray presented_;
+    std::optional<quint32> retryAfter_;
     std::shared_ptr<Lease> lease_;
     QTimer renewTimer_;
 };
