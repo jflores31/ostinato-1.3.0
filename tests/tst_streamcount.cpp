@@ -61,6 +61,8 @@ private slots:
     void payloadVariableCountOfUdp();
     void payloadVariableCountFixed();
     void streamCountUnchanged();
+
+    void frameIsBuiltWithoutLogging();
 };
 
 // Makes the payload of the stream (the default one) use the Random pattern
@@ -405,6 +407,28 @@ void TestStreamCount::streamCountUnchanged()
     makeUdpStream(stream, PayloadPattern::Random, UdpFields::Computed);
 
     QCOMPARE(stream.frameVariableCount(), 7);
+}
+
+static int messages = 0;
+
+// A log that nobody reads is formatted all the same: it took nine tenths of
+// the time of a frame
+void TestStreamCount::frameIsBuiltWithoutLogging()
+{
+    StreamBase stream;
+    makeUdpStream(stream, PayloadPattern::Random, UdpFields::Computed);
+    uchar buf[2048];
+
+    messages = 0;
+    const auto previous = qInstallMessageHandler(
+        [](QtMsgType, const QMessageLogContext &, const QString &) {
+            messages++;
+        });
+    const int len = stream.frameValue(buf, sizeof(buf), 0);
+    qInstallMessageHandler(previous);
+
+    QCOMPARE(len, 60);
+    QCOMPARE(messages, 0);
 }
 
 QTEST_GUILESS_MAIN(TestStreamCount)

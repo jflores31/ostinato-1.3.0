@@ -258,7 +258,6 @@ QVariant UdpProtocol::fieldData(int index, FieldAttrib attrib,
                         if (cksum == 0)
                             cksum = 0xFFFF;
                     }
-                    qDebug("UDP cksum = %hu", cksum);
                     break;
                 }
                 default:

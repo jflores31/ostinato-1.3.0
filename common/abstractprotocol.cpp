@@ -29,11 +29,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <limits>
 
-#if 0
+// Nothing is logged here: these functions run many times for each frame, and
+// what they log is formatted even when drone drops it
 #ifdef qDebug
 #undef qDebug
 #define qDebug(...)
-#endif
 #endif
 
 // The frames after which a variable field repeats, at most INT_MAX

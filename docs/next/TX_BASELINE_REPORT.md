@@ -1,6 +1,6 @@
 # TX baseline (OST-400)
 
-Status: done. Benchmarks of `tst_txbench` (2026-12-18, base commit `9481889`) and the live measurement of two drones on the loopback adapter (2026-12-22): `7132b35`, the `main` before Phase 1, and this build. Both were run again at the end of Phase 3 (2026-12-24, `8710677`): see the last section.
+Status: done. Benchmarks of `tst_txbench` (2026-12-18, base commit `9481889`) and the live measurement of two drones on the loopback adapter (2026-12-22): `7132b35`, the `main` before Phase 1, and this build. Both were run again at the end of Phase 3 (2026-12-24, `8710677`), and `tst_txbench` at the end of delivery 4A of Phase 4: see the last two sections.
 
 These are data of one PC, not a general result: a desktop with other programs running, so the benchmarks are the median of 7 runs of Qt Test and the live numbers the median of 3, and they still move from one session to the next: a few percent the benchmarks, up to 30 % the top speed on the loopback. What matters is the ratio between two builds measured in the same session.
 
@@ -191,3 +191,19 @@ How the "now" of `msvc-release` was taken: the first full run gave the rows of a
 - **Top speed: not slower, and no more than that.** 321 to 423 kpps for `9481889`, whose first run was the slowest of all, and 432 to 442 kpps for `8710677`: the spread between runs is as large as the difference.
 - **`build` of 10 000 streams takes 5 % more** (2379 to 2439 ms against 2270 to 2332 ms: the ranges do not overlap). It is under the 10 % of the plan, and `updatePacketList` of the same list does not show it (2234 ms against 2246 ms). Not isolated: it may be the rest of the call or the order of the two drones.
 - `run` of `ostinato-cli` on the same adapter, 5000 packets at 1000 pps: 999.45 pps achieved (-0.05 %).
+
+## End of 4A (Phase 4): `tst_txbench`
+
+2026-12-24, same PC, `msvc-release`. The build of the end of Phase 3 (the TX code of `f963b9a`) and the one of `7116cf6` were run in turns, one at a time: the short tests three times each with `-median 7`, `updatePacketList` twice each with `-median 3`. The third column is the same code with F-41 fixed ([FINDINGS-1.3.0.md](FINDINGS-1.3.0.md)), one run with `-median 7`. Time of one call:
+
+| Test | Row | `f963b9a` | `7116cf6` | F-41 fixed |
+|---|---|---|---|---|
+| `updatePacketList` | sequential, 1 stream of 1000, fixed length | 0.22 ms | 0.21 ms | 0.022 ms |
+| `updatePacketList` | sequential, 1 stream of 1000, random length 64-1518 | 218 ms | 211 ms | 16 ms |
+| `updatePacketList` | sequential, 10 000 streams of 10 | 2160 ms | 2180 ms | 238 ms |
+| `updatePacketList` | interleaved, 1000 streams at 10 pps | 293 ms | 293 ms | 98 ms |
+
+- **The limits, the audit log and the leases cost nothing measurable:** every row, the ones of `sendTxPacket`, `sendQueueResult`, `interleavedSchedule` and `txWindowsMark` included, is between 5.2 % faster and 0.8 % slower than at the end of Phase 3.
+- **A list of destinations** (`Safety/AllowedTargets`) adds 26 ms to the 98 ms of the interleaved list of 100 000 packets, and 0.6 ms to the 16 ms of the 1000 frames of random length.
+- **Where the time of a frame went** (F-13 and F-41), 1000 frames of 64 bytes with MAC, IPv4, UDP and payload: 200 ms, of which 0.4 ms were the `QByteArray` of each protocol and their copies, and more than 180 ms the text of a log that drone drops. Without that text, 14 ms.
+- Not measured: a live drone. The time that `build` takes there has to go down with that of `updatePacketList`; the rate that is sent does not depend on it.
