@@ -446,7 +446,7 @@ public:
 
 ### Cierre de 4A (Opus)
 - [x] `tst_txbench -median 7` frente a `f963b9a`. De paso, perfilar F-13 (copias en `frameValue`), que `FINDINGS-1.3.0.md` deja para esta fase: si pesa, tarea propia; si no, se cierra con el dato. **Hecho:** sin pérdidas (de -5,2 % a +0,8 %); F-13 no pesa (0,4 µs de 200), y lo que pesaba era un registro que nadie lee (F-41), ya corregido: listas de 3 a 13 veces más rápidas.
-- [ ] En vivo, **con tu aprobación**: en el loopback, una reserva que caduca para el envío; un tope y un destino prohibido rechazan; el registro se verifica con la CLI.
+- [x] En vivo, **con tu aprobación**: en el loopback, una reserva que caduca para el envío; un tope y un destino prohibido rechazan; el registro se verifica con la CLI. **Hecho (2026-12-25):** las tres cosas funcionan, y también el segundo token, la espera tras un token erróneo, drone lleno y un envío de 3 000 000 000 de ráfagas. Destapó F-43: lo que rechaza un tope no llega al registro si el cliente es la GUI o la CLI.
 - [ ] `SECURITY_MODEL.md`, `FINDINGS-1.3.0.md` y este plan al día. Pedirte permiso para push y PR.
 
 ---
