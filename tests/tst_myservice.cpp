@@ -95,6 +95,13 @@ std::atomic<bool> engineRefusesStart{false}, engineBroke{false};
 std::atomic<bool> engineStaysPreparing{false};
 // Called with the port by the stop() of its engine, before it stops
 std::function<void(int)> engineStopping;
+// The engine of every port does not start, with nothing else to show for it
+std::atomic<bool> startFails{false};
+// The transmit of this port ends right after the next look at its state
+std::atomic<int> endsAfterALook{-1};
+// Called by the start() of an engine, and how often one was asked to stop
+std::function<void()> engineStartingUp;
+std::atomic<int> stopRequests{0};
 
 // PcapBackend, which is never "starting", as an external engine can be
 class SlowBackend : public TrafficBackend
@@ -102,10 +109,13 @@ class SlowBackend : public TrafficBackend
 public:
     explicit SlowBackend(AbstractPort *port)
         : port_(static_cast<BenchPort*>(port)), pcap_(port) {}
-    void requestStop() override
+    bool requestStop() override
     {
+        stopRequests++;
+        const bool on = port_->isTransmitOn();
         if (stopsWhenAsked == port_->id())
             port_->finishTransmit();
+        return on;
     }
     EngineCapabilities capabilities() const override
     {
@@ -115,7 +125,9 @@ public:
     BackendResult prepare() override { return pcap_.prepare(); }
     BackendResult start() override
     {
-        if (engineRefusesStart)
+        if (engineStartingUp)
+            engineStartingUp();
+        if (engineRefusesStart || startFails)
             return {false, "the engine said no", {}};
         return pcap_.start();
     }
@@ -130,8 +142,13 @@ public:
     {
         if (engineStaysPreparing)
             return JobState::Preparing;
-        return engineRefusesStart || engineBroke ? JobState::Failed
-                                                 : pcap_.state();
+        const JobState seen = engineRefusesStart || engineBroke
+            ? JobState::Failed : pcap_.state();
+        if (endsAfterALook == port_->id()) {
+            endsAfterALook = -1;
+            port_->finishTransmit();
+        }
+        return seen;
     }
     void cleanup() override { pcap_.cleanup(); }
     bool isStarting() const override { return engineStarting; }
@@ -661,21 +678,48 @@ void stopOne(MyService &service, uint port)
 // port outlives it: the hook goes with the gate
 struct Gate
 {
-    explicit Gate(BenchPort *gated) : port(gated)
+    explicit Gate(BenchPort *gated,
+                  std::function<void()> BenchPort::*which = &BenchPort::hook)
+        : port(gated), hook(which)
     {
-        port->hook = [this]() {
+        port->*hook = [this]() {
             if (!used.exchange(true)) {
                 entered.release();
                 go.acquire();
             }
         };
     }
-    ~Gate() { port->hook = nullptr; }
+    ~Gate() { port->*hook = nullptr; }
     Q_DISABLE_COPY_MOVE(Gate)
 
     BenchPort *port;
+    std::function<void()> BenchPort::*hook;
     QSemaphore entered, go;
     std::atomic<bool> used{false};
+};
+
+// Another client reads the port: its read lock is held until leave()
+struct Reader
+{
+    Reader(MyService &service, uint port)
+        : gate(benchPort(int(port)), &BenchPort::statsHook),
+          thread(QThread::create(
+              [&service, port]() { streamStats(service, port); }))
+    {
+        thread->start();
+    }
+    ~Reader() { leave(); }
+    Q_DISABLE_COPY_MOVE(Reader)
+
+    bool isIn() { return gate.entered.tryAcquire(1, 5000); }
+    void leave()
+    {
+        gate.go.release();
+        thread->wait();
+    }
+
+    Gate gate;
+    std::unique_ptr<QThread> thread;
 };
 
 OstProto::BuildConfig buildOf(uint port)
@@ -2818,6 +2862,387 @@ private slots:
         QCOMPARE(stops.at(0).value("port").toInt()
                      + stops.at(1).value("port").toInt(), 1);
         QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    // A port is cut while another client holds its lock: only what is written
+    // about it waits for the lock
+    void cutDoesNotNeedTheLock()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        service.setSafetyPolicy(lasting(5));
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        stopsWhenAsked = 0;
+        const auto restore = qScopeGuard([]() { stopsWhenAsked = -1; });
+
+        Reader reader(service, 0);
+        QVERIFY(reader.isIn());
+        testNow = 5000;
+        service.everySecond();
+
+        QVERIFY(!benchPort(0)->isTransmitOn());
+        QCOMPARE(portStats(service, 0).tx_error(), std::string(
+            "stopped after 5 s, the limit of Safety/MaxDuration"));
+        QVERIFY(entries(dir, "stop").isEmpty());
+
+        reader.leave();
+        service.everySecond();
+        service.everySecond();
+        QCOMPARE(entries(dir, "stop").size(), 1);
+        QCOMPARE(entries(dir, "stop").first().value("result").toString(),
+                 QString("limit"));
+        QCOMPARE(portStats(service, 0).tx_error(), std::string(
+            "stopped after 5 s, the limit of Safety/MaxDuration"));
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void expiryDoesNotNeedTheLock()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        Caller a(1);
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        QCOMPARE(ackOf(service, a, "startTransmit", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+        stopsWhenAsked = 0;
+        const auto restore = qScopeGuard([]() { stopsWhenAsked = -1; });
+
+        Reader reader(service, 0);
+        QVERIFY(reader.isIn());
+        testNow = 10000;
+        service.everySecond();
+
+        QVERIFY(!benchPort(0)->isTransmitOn());
+        QVERIFY(!portStats(service, 0).has_tx_error());
+        QVERIFY(entries(dir, "stop").isEmpty());
+
+        reader.leave();
+        service.everySecond();
+        QCOMPARE(entries(dir, "stop").size(), 1);
+        QCOMPARE(entries(dir, "stop").first().value("result").toString(),
+                 QString("lease_expired"));
+        QVERIFY(!portStats(service, 0).has_tx_error());
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void takenLeaseSaysWhoWithoutTheLock()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        Caller a(1), b(2);
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        QCOMPARE(ackOf(service, a, "startTransmit", ids({0})).status(),
+                 OstProto::Ack::kRpcSuccess);
+        stopsWhenAsked = 0;
+        const auto restore = qScopeGuard([]() { stopsWhenAsked = -1; });
+
+        Reader reader(service, 0);
+        QVERIFY(reader.isIn());
+        std::unique_ptr<QThread> taker(QThread::create(
+            [&]() { takeAway(service, b, {0}); }));
+        const auto join = qScopeGuard([&]() {
+            reader.leave();
+            taker->wait();
+        });
+        taker->start();     // it waits for the lock of the port
+        QTRY_VERIFY(!benchPort(0)->isTransmitOn());
+
+        reader.leave();
+        QVERIFY(taker->wait(5000));
+        const QList<QJsonObject> stops = entries(dir, "stop");
+        QCOMPARE(stops.size(), 1);
+        QCOMPARE(stops.first().value("result").toString(),
+                 QString("lease_taken"));
+        QCOMPARE(stops.first().value("client").toString(),
+                 QString("127.0.0.1:50002"));
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    // The term of the transmit before ends while the next one is being built
+    void lateRequestDoesNotStopANewTransmit()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(5));
+        BenchPort *bench = benchPort(0);
+        bench->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        bench->finishTransmit();
+        bench->setDirty();
+
+        Gate gate(bench);       // the build of the start stays in it
+        OstProto::Ack ack;
+        std::unique_ptr<QThread> starter(QThread::create(
+            [&]() { ack = startTransmit(service, 0); }));
+        const auto join = qScopeGuard([&]() {
+            gate.go.release();
+            starter->wait();
+        });
+        starter->start();
+        QVERIFY(gate.entered.tryAcquire(1, 5000));
+        testNow = 5000;
+        service.everySecond();
+        gate.go.release();
+        QVERIFY(starter->wait(5000));
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcSuccess);
+        QVERIFY(!bench->stopWanted());
+
+        service.everySecond();
+        QVERIFY(bench->isTransmitOn());
+        QVERIFY(!portStats(service, 0).has_tx_error());
+        testNow = 9999;
+        service.everySecond();
+        QVERIFY(bench->isTransmitOn());
+        testNow = 10000;
+        service.everySecond();
+        QVERIFY(!bench->isTransmitOn());
+    }
+
+    void startRightAfterTheCutKeepsItsTrace_data()
+    {
+        QTest::addColumn<bool>("fails");    // the engine, to start again
+        QTest::newRow("starts") << false;
+        QTest::newRow("the start fails") << true;
+    }
+
+    void startRightAfterTheCutKeepsItsTrace()
+    {
+        QFETCH(bool, fails);
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        service.setSafetyPolicy(lasting(5));
+        BenchPort *bench = benchPort(0);
+        bench->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        stopsWhenAsked = 0;
+        const auto restore = qScopeGuard([]() {
+            stopsWhenAsked = -1;
+            startFails = false;
+        });
+
+        Reader reader(service, 0);
+        QVERIFY(reader.isIn());
+        testNow = 5000;
+        service.everySecond();      // asked to stop, with nothing written
+        reader.leave();
+        startFails = fails;
+        QCOMPARE(startTransmit(service, 0).status(),
+                 fails ? OstProto::Ack::kRpcError
+                       : OstProto::Ack::kRpcSuccess);
+
+        QStringList expected{"start", "stop", "start"};
+        if (fails)
+            expected << "stop";
+        QCOMPARE(events(dir), expected);
+        QCOMPARE(entries(dir, "stop").first().value("result").toString(),
+                 QString("limit"));
+        QCOMPARE(portStats(service, 0).tx_error(), std::string(fails
+            ? "stopped after 5 s, the limit of Safety/MaxDuration" : ""));
+        testNow = 9999;
+        service.everySecond();
+        QCOMPARE(bench->isTransmitOn(), !fails);
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    // Asked to stop and not stopped yet: a start leaves its term and why
+    void startOfARunningPortKeepsItsDeadline()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        service.setSafetyPolicy(lasting(5));
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        Reader reader(service, 0);
+        QVERIFY(reader.isIn());
+        testNow = 5000;
+        service.everySecond();      // the engine takes its time to stop
+        reader.leave();
+        QVERIFY(benchPort(0)->isTransmitOn());
+        QVERIFY(!portStats(service, 0).has_tx_error());
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QCOMPARE(events(dir), QStringList{"start"});
+        service.everySecond();
+
+        QVERIFY(!benchPort(0)->isTransmitOn());
+        QCOMPARE(events(dir), (QStringList{"start", "stop"}));
+        QCOMPARE(entries(dir, "stop").first().value("result").toString(),
+                 QString("limit"));
+    }
+
+    // The transmit ends right after a start looks at the port: every start in
+    // the log has its stop
+    void endedBeforeTheStartIsLogged()
+    {
+        QTemporaryDir dir;
+        MyService service;
+        service.setAuditLog(logIn(dir));
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        endsAfterALook = 0;
+        const auto restore = qScopeGuard([]() { endsAfterALook = -1; });
+        QCOMPARE(startTransmit(service, 0).status(),
+                 OstProto::Ack::kRpcSuccess);
+        QCOMPARE(endsAfterALook.load(), -1);
+        service.everySecond();
+
+        const QStringList written = events(dir);
+        for (int i = 0; i < written.size(); i++)
+            QCOMPARE(written.at(i), QString(i % 2 ? "stop" : "start"));
+        QCOMPARE(written.size() % 2, benchPort(0)->isTransmitOn() ? 1 : 0);
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    void resolveGivesWayBeforeTheDevices()
+    {
+        MyService service;
+        const OstProto::PortIdList request = ids({0});
+        OstProto::Ack ack;
+        // The ARP request of emuldevice.cpp (upstream) stores misaligned words,
+        // where UBSan stops: with it, no device is added
+#ifndef __SANITIZE_ADDRESS__
+        OstProto::DeviceGroupIdList groupIds;
+        groupIds.mutable_port_id()->set_id(0);
+        groupIds.add_device_group_id()->set_id(1);
+        OstProto::Ack added;
+        service.addDeviceGroup(nullptr, &groupIds, &added,
+                               google::protobuf::NewCallback(&nothing));
+        OstProto::DeviceGroupConfigList groups;
+        groups.mutable_port_id()->set_id(0);
+        addConfig(groups, 1, 1);
+        OstEmul::Ip4Emulation *ip4 =
+            groups.mutable_device_group(0)->MutableExtension(OstEmul::ip4);
+        ip4->set_address(0x0a000002);
+        ip4->set_default_gateway(0x0a000001);
+        QCOMPARE(modifyGroups(service, groups).status(),
+                 OstProto::Ack::kRpcSuccess);
+        service.resolveDeviceNeighbors(nullptr, &request, &ack,
+            google::protobuf::NewCallback(&nothing));
+        QVERIFY(benchPort(0)->emulationPackets() > 0);  // the gateway is asked
+#endif
+        const int sent = benchPort(0)->emulationPackets();
+
+        benchPort(0)->setStopWanted(true);
+        service.resolveDeviceNeighbors(nullptr, &request, &ack,
+            google::protobuf::NewCallback(&nothing));
+
+        QCOMPARE(benchPort(0)->emulationPackets(), sent);
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(ack.notes(), std::string("Port 0: neighbors not resolved: "
+                                          "the port is being stopped\n"));
+    }
+
+    // An engine that did not start in time ends before drone is done with it,
+    // and another client has the port transmit again
+    void lateEngineDoesNotStopANewTransmit()
+    {
+        QTemporaryDir dir;
+        MyService service;
+        service.setAuditLog(logIn(dir));
+        service.setEngineStartTimeout(100);
+        Caller a(1), b(2);
+        for (int id = 0; id < 2; id++) {
+            benchPort(id)->keepTransmitting(true);
+            addStream(service, uint(id));
+        }
+        const auto restore = qScopeGuard([]() {
+            engineStarting = false;
+            engineStopping = nullptr;
+        });
+        engineStarting = true;
+        // In the stop of port 0: port 1 has been asked to stop, not yet stopped
+        bool restarted = false;
+        engineStopping = [&](int portId) {
+            if (portId != 0 || restarted)
+                return;
+            restarted = true;
+            engineStarting = false;
+            benchPort(1)->finishTransmit();
+            ackOf(service, b, "startTransmit", ids({1}));
+        };
+
+        const OstProto::Ack ack =
+            ackOf(service, a, "startTransmit", ids({0, 1}));
+
+        QVERIFY(restarted);
+        QVERIFY(benchPort(1)->isTransmitOn());
+        QCOMPARE(benchPort(1)->stopCalls(), 0);
+        QCOMPARE(ack.notes(), std::string(
+            "Port 0: the engine did not start in 0.1 s\n"
+            "Port 1: the engine did not start in 0.1 s\n"));
+        QList<QJsonObject> ofPort = entries(dir);
+        ofPort.removeIf([](const QJsonObject &entry) {
+            return entry.value("port").toInt() != 1;
+        });
+        QCOMPARE(ofPort.size(), 3);     // start, stop, start
+        QCOMPARE(ofPort.at(1).value("result").toString(), QString("failed"));
+        QCOMPARE(ofPort.at(2).value("event").toString(), QString("start"));
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    // A lease breaks while the engine of its port starts: no engine is asked to
+    // stop while it starts, and the port is stopped afterwards
+    void requestDuringAStartWaits()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        Caller a(1), b(2);
+        benchPort(0)->keepTransmitting(true);
+        addStream(service, 0);
+        const OstProto::LeaseReply lease = acquire(service, a, {0});
+        QVERIFY(lease.has_lease_id());
+        const auto restore = qScopeGuard(
+            []() { engineStartingUp = nullptr; });
+        int asked = -1;
+        engineStartingUp = [&]() {
+            // Moved to a connection with no call running, so it expires
+            renew(service, b, lease.lease_id());
+            testNow = 30000;
+            stopRequests = 0;
+            std::unique_ptr<QThread> tick(QThread::create(
+                [&]() { service.everySecond(); }));
+            tick->start();
+            tick->wait();
+            asked = stopRequests;
+        };
+
+        ackOf(service, a, "startTransmit", ids({0}));
+        QCOMPARE(asked, 0);
+        service.everySecond();
+
+        QVERIFY(!benchPort(0)->isTransmitOn());
+        QCOMPARE(entries(dir, "stop").size(), 1);
+        QCOMPARE(entries(dir, "stop").first().value("result").toString(),
+                 QString("lease_expired"));
     }
 
     void startAndStopAreLogged_data()

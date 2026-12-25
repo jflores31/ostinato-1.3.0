@@ -189,6 +189,13 @@ JobState PcapBackend::state() const
         ? JobState::Completed : state;
 }
 
+// Not job_, which is used under the lock of the port: state() sees the port off,
+// and stop() records it
+bool PcapBackend::requestStop()
+{
+    return port_->requestStop();
+}
+
 // The packet list stays: a start with no changes uses it again
 void PcapBackend::cleanup()
 {

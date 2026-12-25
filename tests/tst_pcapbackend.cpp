@@ -303,6 +303,52 @@ void expectRefused(const OstProto::StreamCore &core, const QString &reason)
     QVERIFY(backend.prepare().ok);
 }
 
+#ifdef Q_OS_LINUX
+// A BenchPort that transmits with the real TX thread, as PcapPort does, on a
+// dead pcap handle: every send fails, and counts as an attempt. The port is
+// never dirty: the test writes the list itself
+class ThreadPort : public BenchPort
+{
+public:
+    ThreadPort() : tx_("ost-no-such-device", &stats_)
+    {
+        tx_.setHandle(dead_.get());
+    }
+
+    // Two packets, 'gap' seconds apart
+    void fill(long gap)
+    {
+        static const uchar packet[64] = {};
+        tx_.clearPacketList();
+        tx_.loopNextPacketSet(2, 1, 0, 0);
+        tx_.appendToPacketList(0, 0, packet, sizeof(packet));
+        tx_.appendToPacketList(gap, 0, packet, sizeof(packet));
+        tx_.setPacketListLoopMode(false, 0, 0);
+        tx_.setPacketListTtagMarkers({}, 0);
+    }
+    // A set whose frames are all too short to send, over and over at top speed
+    void fillWithNothing(qint64 repeats)
+    {
+        tx_.clearPacketList();
+        tx_.loopNextPacketSet(16, repeats, 0, 0);
+        tx_.setPacketListLoopMode(true, 0, 0);
+        tx_.setPacketListTtagMarkers({}, 0);
+    }
+    quint64 attempts() const { return stats_.txAttempts; }
+
+    void startTransmit() override { tx_.start(); }
+    void stopTransmit() override { tx_.stop(); }
+    bool isTransmitOn() override { return tx_.isRunning(); }
+    bool requestStop() override { return tx_.requestStop(); }
+
+private:
+    // before tx_, which uses it until it is destroyed
+    std::unique_ptr<pcap_t, decltype(&pcap_close)> dead_{
+        pcap_open_dead(DLT_EN10MB, 65535), pcap_close};
+    PcapTransmitter tx_;
+};
+#endif
+
 } // namespace
 
 class TestPcapBackend : public QObject
@@ -1260,6 +1306,82 @@ private slots:
             QVERIFY(tx.lastTxDuration() < 2);
         }
         pcap_close(dead);
+    }
+
+    // With no lock and no wait: the TX thread leaves the gap it is in, and
+    // stop() finds it ended or still ending
+    void requestStopEndsTheTransmit_data()
+    {
+        QTest::addColumn<bool>("ended");    // before stop() is called
+        QTest::newRow("stop() after it ended") << true;
+        QTest::newRow("stop() at once") << false;
+    }
+
+    void requestStopEndsTheTransmit()
+    {
+        QFETCH(bool, ended);
+        ThreadPort port;
+        PcapBackend backend(&port);
+        port.fill(30);
+        QVERIFY(backend.prepare().ok);
+        QVERIFY(backend.start().ok);
+        QTest::qWait(300);      // in the gap
+        QVERIFY(backend.requestStop());
+        if (ended) {
+            QTRY_VERIFY_WITH_TIMEOUT(!port.isTransmitOn(), 2000);
+            QCOMPARE(backend.state(), JobState::Completed);
+        }
+        QVERIFY(backend.stop().ok);
+        QCOMPARE(backend.state(), JobState::Completed);
+        QVERIFY(!port.isTransmitOn());
+        QCOMPARE(port.attempts(), quint64(1));
+
+        // the next start sends all of it
+        port.fill(0);
+        QVERIFY(backend.prepare().ok);
+        QVERIFY(backend.start().ok);
+        QTRY_VERIFY(!port.isTransmitOn());
+        QCOMPARE(port.attempts(), quint64(3));
+    }
+
+    // With no packet and no gap there is nothing to wait for, and the stop was
+    // never looked at
+    void emptyLoopStops_data()
+    {
+        QTest::addColumn<qint64>("repeats");
+        QTest::newRow("many passes") << qint64(1);
+        QTest::newRow("one long pass") << qint64(INT_MAX);
+    }
+
+    void emptyLoopStops()
+    {
+        QFETCH(qint64, repeats);
+        ThreadPort port;
+        PcapBackend backend(&port);
+        port.fillWithNothing(repeats);
+        QVERIFY(backend.prepare().ok);
+        QVERIFY(backend.start().ok);
+        QVERIFY(backend.requestStop());
+        QTRY_VERIFY_WITH_TIMEOUT(!port.isTransmitOn(), 2000);
+        QVERIFY(backend.stop().ok);
+        QCOMPARE(port.attempts(), quint64(0));
+    }
+
+    void requestStopWithoutATransmitSaysSo()
+    {
+        ThreadPort port;
+        PcapBackend backend(&port);
+        port.fill(0);
+        QVERIFY(!backend.requestStop());    // never started
+
+        for (quint64 run = 1; run <= 2; run++) {
+            QVERIFY(backend.prepare().ok);
+            QVERIFY(backend.start().ok);
+            QTRY_VERIFY(!port.isTransmitOn());
+            QCOMPARE(port.attempts(), 2 * run);
+            QVERIFY(!backend.requestStop());    // ended by itself
+            QVERIFY(backend.stop().ok);
+        }
     }
 
     void udelayWaits()

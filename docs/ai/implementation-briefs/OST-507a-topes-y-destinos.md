@@ -182,3 +182,47 @@ La sesión principal revisó el commit y avisó de dos formas de saltarse los l�
 - Si drone sale con código 1, la ventana solo habla del puerto 7878. Ahora también puede ser `drone.ini`. `client/mainwindow.cpp`, `reportLocalServerError()`: el texto nombra las dos causas. Sin test: es un texto.
 
 **Alcance:** `server/{txpacket.h,safetypolicy.cpp,abstractport.h,abstractport.cpp,myservice.h,myservice.cpp}`, `client/mainwindow.cpp`, `tests/{tst_safetypolicy,tst_myservice}.cpp` y, si hace falta, `tests/{benchport.h,CMakeLists.txt}`. **Commit:** `fix: limits that a frame or a long call could get round`
+
+## Segunda corrección: parar sin el cerrojo del puerto (2026-12-24)
+
+La revisión automática y la de la sesión principal sobre `78576a2` avisan de lo mismo desde dos lados. Comprobado leyendo el código, sin reproducir.
+
+### Qué pasa
+- `everySecond()` solo corta un puerto si coge su cerrojo en 20 ms, una vez por segundo. En un puerto que envía se admiten llamadas que lo retienen más: `getStreamConfig()` con muchos ids, `clearStreamStats()`, `getStreamStats()`, `getDeviceList()`, `getDeviceNeighbors()`, y `resolveDeviceNeighbors()`, que repasa todos los dispositivos antes de mirar el aviso. Un cliente que las repita puede retrasar el corte de ese puerto mucho tiempo.
+- Antes de `78576a2` el cerrojo bloqueante hacía cola y entraba al acabar la llamada en curso. En ese punto se ha ido a peor.
+- **Alcance:** un cliente que drone ya ha aceptado y que lo busca. Puede volver a arrancar tras el corte, como dice `SAFETY.md`. Aun así, un límite tiene que cumplirse.
+
+### Arreglo: pedir la parada no necesita el cerrojo
+1. `TrafficBackend::requestStop()` se puede llamar desde cualquier hilo, sin el cerrojo del puerto, y dice si había un envío que parar (`bool`). `isStarting()`, también sin el cerrojo. Son las dos únicas; lo dice la cabecera.
+   - `PcapBackend`: por un `AbstractPort::requestStop()` virtual (por defecto, `false`) hasta `PcapTxThread`, que pone su `stop_` si está en `kRunning`. No espera.
+   - `ScriptBackend`: `start()` y `retire()` cambian `run_`, así que el puntero se copia bajo un mutex propio. La copia puede ser la última y destruirse en el hilo principal, y `~ExternalJob()` mata y espera: hay que comprobar que la ejecución ya ha acabado siempre que `run_` cambia.
+2. `everySecond()`, para cada puerto pasado de plazo y antes de esperar ningún cerrojo: si el motor está arrancando, vuelve a armar el plazo; si no, apunta en `stopAsked_` el motivo (límite o reserva caducada) y pide la parada; si no había nada que parar, lo quita. En ese orden, para que nadie vea el envío parado sin motivo. Lo mismo para las reservas caducadas. Coger el cerrojo solo hace falta después, para anotar el estado: 20 ms, y si no, al segundo siguiente.
+3. **La carrera con un arranque:** un mutex hoja en `MyService`, que se tiene microsegundos y nunca mientras se espera otro. Con él, el temporizador mira el plazo y pide la parada; `startTransmit()` borra el plazo, `stopAsked_` y el aviso **antes** de `backend->start()`, y pone el plazo nuevo después. Así un aviso viejo no para un envío nuevo. Solo en la rama que de verdad arranca, tras `prepare()`: un `startTransmit` sobre un puerto que ya envía no le quita el plazo.
+   - **Antes de borrarlo, anota el corte pendiente** si lo hay (la línea de stderr y el `stop` del registro). Si no, un cliente que arranca enseguida dejaría dos `start` seguidos y el corte sin contar.
+4. Un puerto que se paró por el aviso sale como cortado (`tx_error`, la línea de stderr y el `stop` del registro con `limit` o `lease_expired`), aunque al coger el cerrojo ya no envíe. El que acabó solo antes, no.
+   - `getStats()` da el motivo desde que el envío se para, aunque el corte no esté anotado: lee primero si envía y después `stopAsked_`. Si no, `ostinato-cli run` ve un puerto parado sin `tx_error`, lo toma por un final normal y sale con 0. Una reserva caducada sigue sin dar `tx_error`, como hoy.
+5. `resolveDeviceNeighbors()` mira el aviso también al entrar, antes de los dispositivos.
+6. `waitForEngines()` tiene un hueco parecido, solo con motores externos (lo vio el implementer de la corrección de OST-507b; leído, sin reproducir): pide la parada de un motor que no llegó a arrancar, suelta el puerto y la completa en otra vuelta. Si en medio otro cliente arranca un envío nuevo, lo para y lo apunta como `failed`. La segunda vuelta solo puede completar la parada del arranque que esperaba, y dejar en paz uno posterior; el mensaje «the engine did not start in N s» no cambia, tampoco si el motor acabó entre las dos vueltas. Test `lateEngineDoesNotStopANewTransmit`.
+
+### Detalles que fija el código (leído el 2026-12-24)
+- **Un mutex hoja en `MyService`, `stopLock_`**, protege `stopAsked_`, que pasa a guardar el motivo y el cliente (el de `lease_taken`). Con él cogido no se espera nunca un cerrojo de puerto, ni se escribe en stderr o en el registro.
+- **Pedir la parada es un solo paso bajo `stopLock_`, sin el cerrojo del puerto:** mirar si toca; con el límite, si el motor está arrancando, volver a armar el plazo y nada más; y si `requestStop()` da `true` y no había motivo, apuntarlo. Como quien lee el motivo mira antes si el puerto envía y coge después `stopLock_`, no hace falta apuntarlo y quitarlo: simplifica el punto 2. Un motivo ya apuntado no se cambia, y lo quitan solo quien anota el corte y `startTransmit()`.
+- El motivo de un `stop` del registro se decide en un solo sitio (`logStop()` y `logStopCause()`): el pendiente de `stopAsked_`, con su cliente, va antes que el que llega después.
+- **`startTransmit()`**, en la rama que arranca: `logStop()` pasa a ser lo primero de esa rama, antes de `prepare()`. Hoy va antes de mirar si el puerto envía, y si el envío acaba justo entre las dos cosas su `stop` se pierde: quedan dos `start` seguidos. Tras `prepare()` y `logStart()`, y antes de `backend->start()`, coge `stopLock_`, se lleva el motivo pendiente y borra plazo y aviso. Con eso basta para que una petición que ya miró el envío viejo acabe antes de que empiece el nuevo, también con una reserva caducada. Si el motivo era `limit`, `txCut_` pasa a `true` (por si el arranque falla) y la línea de stderr sale al soltar el puerto. Después de `start()` solo pone `txCut_` a `false` y el plazo nuevo; no borra nada más, porque una reserva que caduca puede haber pedido ya la parada del nuevo.
+- `stopPorts()`: primera vuelta sin cerrojos de puerto (la petición de arriba, para todos); segunda, como hoy, con 20 ms o sin límite. Se sabe que enviaba por el motivo apuntado o por `isTransmitOn()` antes de `stop()`.
+- `EngineScript::stopRequested_` se escribe ahora desde dos hilos: atómico y bajo su mutex.
+- `waitForEngines()` reconoce el arranque que esperaba por un número de arranque por puerto, que se escribe bajo su cerrojo y que `startTransmit()` le pasa. Si el número ya es otro, no toca el puerto; si era uno de los que no llegaron a arrancar, da el mismo mensaje que hoy.
+
+Se programa en dos partes, una detrás de otra, y va en un solo commit: **A**, los motores (`requestStop()` e `isStarting()` sin el cerrojo); **B**, `MyService`.
+
+**Lo que salió al programarlo:**
+- `starting_`, bajo `stopLock_`: borrar el plazo y el motivo antes de `start()` no basta para una reserva, que siempre toca. Mientras un puerto está dentro de `start()` no se le pide nada, y la segunda vuelta completa la parada (test `requestDuringAStartWaits`).
+- Una lista en bucle sin paquetes ni esperas no miraba nunca la parada (F-39, de la 1.3.0; lo sospechó el implementer de la parte A y lo reprodujo Opus). Se arregla aquí porque deja sin efecto el límite: `PcapTxThread::run()` mira la parada también sin espera (test `emptyLoopStops`).
+- `endedBeforeTheStartIsLogged` comprueba que cada `start` tiene su `stop`: con el orden nuevo, el segundo arranque ve el puerto enviando y no hay dos `start`.
+
+### Tests (primero, y en rojo)
+- `tst_myservice`: `cutDoesNotNeedTheLock` (otro hilo tiene el cerrojo de lectura de un puerto que envía y no lo suelta: tras `everySecond()` deja de enviar, y `getStats()` ya dice por qué sin que el cerrojo se haya soltado), `expiryDoesNotNeedTheLock`, `lateRequestDoesNotStopANewTransmit` (el plazo viejo vence mientras un arranque está dentro de `prepare()`), `startRightAfterTheCutKeepsItsTrace` (parada pedida con el cerrojo ocupado, y un arranque que entra antes que `everySecond()`: el registro tiene start, stop con `limit` y start), `startOfARunningPortKeepsItsDeadline`, `resolveGivesWayBeforeTheDevices`, `takenLeaseSaysWhoWithoutTheLock` (el puerto de una reserva quitada está ocupado: el `stop` dice `lease_taken` y el cliente), `endedBeforeTheStartIsLogged`, `lateEngineDoesNotStopANewTransmit`. Los que ya hay no cambian.
+- `tst_streamtiming` o donde se pruebe `PcapTxThread`: `requestStop()` desde otro hilo corta en mitad de un envío y de una espera, y no afecta al arranque siguiente.
+- `tst_trexstl` y `tst_moongen`: `requestStop()` a la vez que `start()`, en `linux-asan`.
+
+**Alcance:** `server/{trafficbackend.h,pcapbackend.*,abstractport.*,pcapport.h,pcaptransmitter.*,pcaptxthread.*,myservice.*}`, `server/engines/scriptbackend.*`, `tests/{benchport.h,tst_myservice,tst_streamtiming,tst_pcapbackend,tst_trexstl,tst_moongen}`. **Cuándo:** después de OST-507b y OST-507c, y antes de cerrar la entrega 4A. **Commit:** `fix: a transmit is cut without the lock of its port`

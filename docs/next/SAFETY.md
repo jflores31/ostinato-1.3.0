@@ -88,8 +88,8 @@ AllowNonIp=false
 
 ### The duration
 
-- drone looks once a second, so a port stops up to a second late, plus what its engine takes. The time an external engine takes to start does not count.
-- **Resolve Neighbors** on a port that has reached its limit is left half done, and the answer says so. drone does not wait for it to stop the port.
+- drone looks once a second, so a port stops up to a second late, plus what its engine takes: on Windows, up to another second for what Npcap has already been given. What other clients ask of the port meanwhile does not delay it. The time an external engine takes to start does not count.
+- **Resolve Neighbors** on a port that has reached its limit is left half done, and the answer says so. the port has stopped by then.
 - `getStats` says why (`stopped after 600 s, the limit of Safety/MaxDuration`), and `ostinato-cli run` ends with the error `transmit_stopped`.
 - A client can start again: it limits what was forgotten, not the total. With a lease, only its owner can.
 
@@ -119,14 +119,14 @@ One line of JSON for each entry, in `audit-000001.jsonl`, `audit-000002.jsonl` a
 | `start` | just before a port sends | `port`, `port_name`, `engine`, `client` (address and port), `owner` of the lease if there is one, `mode`, `streams`, `streams_sha256`, and the destinations |
 | `stop` | that transmit is over | `port`, `result`, `client` if somebody stopped it, `error` if it failed |
 | `refused` | a start that drone did not take | `port`, `client`, `reason` |
-| `lease`, `lease_released`, `lease_expired`, `lease_taken` | port leases | `ports`, `owner`, `client`; `ttl_ms` in `lease` |
+| `lease`, `lease_released`, `lease_expired`, `lease_taken` | port leases | `ports`, `owner`, `client` (not in `lease_expired`); `ttl_ms` in `lease` |
 | `auth_failed` | a client with a wrong token, or without the one it needs | `client`; `wait_s` if it was refused because it had to wait |
 | `capture_start`, `capture_read` | a client starts a capture, or downloads one | `port`, `client`; `owner` if another client holds the lease |
 
 - **`result`** of a `stop`: `completed` (it ended by itself), `stopped` (a client), `failed`, `limit` (`Safety/MaxDuration`), `lease_expired`, `lease_taken`, `last_client` (`StopTransmitOnLastDisconnect`) or `drone_exit`. What ends by itself is written up to a second later.
 - **The destinations** of a `start` are those of the frames that go out, read as `Safety/AllowedTargets` reads them: `first_target`, `targets` (how many different ones), `more_targets` (there were more than 10 000), `non_ip` (different frames that are not IP or ARP) and `unreadable` (different frames whose destination drone cannot tell). They are `null` for an external engine (TRex, MoonGen) and for a port that is not Ethernet.
 - **`streams_sha256`** is the same for the same streams on the same port with the same version of drone. It says that two transmits sent the same, not what they sent.
-- **`skipped`**: of the events that a client can repeat without sending (all but `opened`, `closed`, `start` and `stop`), 60 a minute of each are written for each address, and the rest are counted in one entry, whose `client` is that address without its port (of an IPv6 one, the first half). The captures of a port that another client has leased have a count for each port, so that a client cannot hide one behind its own. Past 32 counts of an event, the rest share one more, and so do all the `auth_failed`: that `skipped` has no `client`. In all, some 2000 entries a minute of each event at most.
+- **`skipped`**: of the events that a client can repeat without sending (all but `opened`, `closed`, `start` and `stop`), 60 a minute of each are written for each address, and the rest are counted in one entry, whose `client` is that address without its port (of an IPv6 one, the first half). The captures of a port that another client has leased have a count for each port, so that a client cannot hide one behind its own, unless 32 ports or more are leased: past 32 counts of an event, the rest share one more. So do all the `auth_failed` and all the `lease_expired`, and a `skipped` of that shared count has no `client`. The `stop` of a transmit that a lease cuts is always written. In all, some 2000 entries a minute of each event at most.
 - **`lost`**: how many entries before this one could not be written. **`cut_bytes`**: half a line that drone found at the end when it started, and removed.
 - **What is not in it:** tokens, the id of a lease, the content of a frame or of a capture, each renewal of a lease, the reads, the changes that are not a start, a capture that is stopped, and what emulated devices send by themselves.
 

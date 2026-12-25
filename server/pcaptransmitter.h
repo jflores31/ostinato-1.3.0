@@ -54,6 +54,7 @@ public:
 
     void start();
     void stop();
+    bool requestStop();     // see PcapTxThread
     bool isRunning();
     double lastTxDuration();
     TxWindowStats txWindows() const { return txThread_.txWindows(); }

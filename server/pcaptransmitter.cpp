@@ -149,6 +149,11 @@ void PcapTransmitter::stop()
     txThread_.stop();
 }
 
+bool PcapTransmitter::requestStop()
+{
+    return txThread_.requestStop();
+}
+
 bool PcapTransmitter::isRunning()
 {
     return txThread_.isRunning();

@@ -174,6 +174,9 @@ public:
     virtual void startTransmit() = 0;
     virtual void stopTransmit() = 0;
     virtual bool isTransmitOn() = 0;
+    // Asks the transmit to end and does not wait; false if there was none. Any
+    // thread, with no lock of the port, but not while startTransmit() runs
+    virtual bool requestStop() { return false; }
     virtual double lastTransmitDuration() = 0;
     // Rate of the last transmit, window by window
     virtual TxWindowStats txWindows() { return {}; }

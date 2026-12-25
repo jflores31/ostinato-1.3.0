@@ -70,8 +70,12 @@ public:
 
     StreamStats pendingRx;
     RxSequences rxSequences;
+    // Called by a read of the stream stats, under the read lock of the port
+    std::function<void()> statsHook;
     void updateStreamStats() override
     {
+        if (statsHook)
+            statsHook();
         QWriteLocker lock(&streamStatsLock_);
         for (auto it = pendingRx.cbegin(); it != pendingRx.cend(); ++it) {
             streamStats_[it.key()].rx_pkts += it->rx_pkts;
@@ -160,9 +164,15 @@ public:
 
     void startDeviceEmulation() override {}
     void stopDeviceEmulation() override {}
-    int sendEmulationPacket(PacketBuffer *) override { return 0; }
+    int sendEmulationPacket(PacketBuffer *) override
+    {
+        emulationPackets_++;
+        return 0;
+    }
+    int emulationPackets() const { return emulationPackets_; }
 
 private:
+    std::atomic<int> emulationPackets_{0};
     quint64 appendedPackets_ = 0;
     quint64 appendedBytes_ = 0;
     int packetSets_ = 0;

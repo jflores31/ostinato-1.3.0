@@ -44,6 +44,7 @@ public:
     BackendStats snapshot() const override;
     JobState state() const override;
     void cleanup() override;
+    bool requestStop() override;
 
 private:
     AbstractPort *port_;

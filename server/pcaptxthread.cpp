@@ -478,13 +478,15 @@ _restart:
                     qint64 usecs = seq->usecDelay_ + overHead;
                     if (usecs > 0) {
                         udelayChunked(udelayFn_, usecs, stop_);
-                        if (stop_) {    // in the gap: nothing else is sent
-                            stop_ = false;
-                            goto _exit;
-                        }
                         overHead = 0;
                     } else
                         overHead = usecs;
+                    // In the gap, nothing else is sent. Also with no gap: a set
+                    // may have no packet either, and be repeated for ever
+                    if (stop_) {
+                        stop_ = false;
+                        goto _exit;
+                    }
                 } else {
                     qDebug("error %d in sendQueueTransmit()", ret);
                     qDebug("overHead = %lld", overHead);
@@ -570,6 +572,14 @@ void PcapTxThread::stop()
         qWarning("Transmit stop requested but is not running!");
         return;
     }
+}
+
+bool PcapTxThread::requestStop()
+{
+    if (state_ != kRunning)
+        return false;
+    stop_ = true;
+    return true;
 }
 
 bool PcapTxThread::isRunning()

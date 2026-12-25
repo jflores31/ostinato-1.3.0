@@ -89,6 +89,7 @@ public:
     }
     virtual void stopTransmit()  { transmitter_->stop();  }
     virtual bool isTransmitOn() { return transmitter_->isRunning(); }
+    virtual bool requestStop() { return transmitter_->requestStop(); }
     virtual double lastTransmitDuration() {
         return transmitter_->lastTxDuration();
     }

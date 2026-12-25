@@ -204,14 +204,21 @@ BackendResult ScriptBackend::start()
         job_.moveTo(JobState::Failed, why);
         return {false, why, {}};
     }
+    QMutexLocker lock(&runMutex_);
     run_ = std::move(run);
     return {};
 }
 
-void ScriptBackend::requestStop()
+std::shared_ptr<EngineScript> ScriptBackend::sharedRun() const
 {
-    if (run_)
-        run_->requestStop();
+    QMutexLocker lock(&runMutex_);
+    return run_;
+}
+
+bool ScriptBackend::requestStop()
+{
+    const std::shared_ptr<EngineScript> run = sharedRun();
+    return run && run->requestStop();
 }
 
 // Waits for the final counters. What broke is told by the call that stops
@@ -239,7 +246,8 @@ JobState ScriptBackend::state() const
 
 bool ScriptBackend::isStarting() const
 {
-    return run_ && run_->isStarting();
+    const std::shared_ptr<EngineScript> run = sharedRun();
+    return run && run->isStarting();
 }
 
 bool ScriptBackend::isTransmitting() const
@@ -277,7 +285,11 @@ void ScriptBackend::retire()
         return;
     total_ = counters();
     lastSeconds_ = lastDuration();
-    run_.reset();
+    // The run has ended: stop() waited for it. So a copy that another thread
+    // still holds can be destroyed there without waiting for a process
+    std::shared_ptr<EngineScript> old;  // destroyed outside the mutex
+    QMutexLocker lock(&runMutex_);
+    old.swap(run_);
 }
 
 BackendStats ScriptBackend::snapshot() const

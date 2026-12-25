@@ -228,6 +228,17 @@ QString cutReason(int seconds)
         .arg(seconds);
 }
 
+// Whether a stop is for that limit; null: for nothing
+bool isLimit(const char *result)
+{
+    return qstrcmp(result, "limit") == 0;
+}
+
+void printCut(int portId, int seconds)
+{
+    fprintf(stderr, "Port %d: %s\n", portId, qPrintable(cutReason(seconds)));
+}
+
 } // namespace
 
 MyService::MyService(std::function<qint64()> nowMs)
@@ -249,7 +260,9 @@ MyService::MyService(std::function<qint64()> nowMs)
         ownerCapture_.append(false);
         txDeadline_.emplace_back(0);
         txCut_.append(false);
-        stopAsked_.append(false);
+        stopAsked_.append(Asked());
+        starting_.append(false);
+        startNo_.append(0);
         logged_.emplace_back();
     }
 }
@@ -391,12 +404,16 @@ void MyService::logStop(int portId, const QString &error)
 
     const QString why = error.isEmpty() ? backend->failure() : error;
     const bool failed = !why.isEmpty() || state == JobState::Failed;
+    // What drone asked it to stop for goes before who came after. Read after
+    // the state: a request is kept by the time its transmit is seen over
+    const Asked asked = askedToStop(portId);
+    const char *result = asked.result ? asked.result : logged.result;
+    const QString &client = asked.result ? asked.client : logged.client;
     QJsonObject fields{
         {"port", portId},
-        {"result", failed ? "failed"
-                          : logged.result ? logged.result : "completed"}};
-    if (!logged.client.isEmpty())
-        fields.insert("client", logged.client);
+        {"result", failed ? "failed" : result ? result : "completed"}};
+    if (!client.isEmpty())
+        fields.insert("client", client);
     if (!why.isEmpty())
         fields.insert("error", why);
     audit_->append("stop", fields);     // stopping does not depend on it
@@ -582,43 +599,19 @@ void MyService::everySecond()
     if (!safety_.maxTransmitSeconds)
         return;
 
-    PortManager *manager = PortManager::instance();
-    // Read without the lock of the port: a build may hold it for long
-    const auto late = [this](int portId) {
-        const qint64 deadline = txDeadline_[portId];
-        return deadline && nowMs_() >= deadline;
-    };
-    QList<int> due;
-    for (int portId = 0; portId < portInfo.size(); portId++) {
-        if (!txDeadline_[portId]
-                || !lockToStop(portId, late, late(portId) ? kPortWaitMs : 0))
-            continue;
-        // The start of an engine is not time of its transmit
-        if (manager->backend(portId)->isStarting())
-            txDeadline_[portId] = transmitDeadline();
-        else if (late(portId)) {
-            if (portInfo[portId]->isTransmitOn() || stopAsked_[portId])
-                due.append(portId);
-            else    // it ended on its own
-                txDeadline_[portId] = 0;
-        }
-        if (!due.contains(portId))
-            portInfo[portId]->setStopWanted(false);
-        portLock[portId]->unlock();
-    }
-
+    QList<int> timed;
+    for (int portId = 0; portId < portInfo.size(); portId++)
+        if (txDeadline_[portId])
+            timed.append(portId);
     QList<int> busy;    // their deadline stays: tried again in a second
-    const QList<int> cut = stopPorts(due,
+    stopPorts(timed,
         // A transmit started meanwhile has its own deadline
-        late,
-        [this](int portId) { logStopCause(portId, "limit"); },
-        [this](int portId, bool wasSending) {
-            txDeadline_[portId] = 0;
-            txCut_[portId] = wasSending;
-        }, kPortWaitMs, &busy);
-    for (int portId : cut)
-        fprintf(stderr, "Port %d: %s\n", portId,
-                qPrintable(cutReason(safety_.maxTransmitSeconds)));
+        [this](int portId) {
+            const qint64 deadline = txDeadline_[portId];
+            return deadline && nowMs_() >= deadline;
+        },
+        [](int) { return Asked{"limit", {}}; },
+        [](int) {}, kPortWaitMs, &busy);
     fflush(stderr);
 }
 
@@ -627,69 +620,88 @@ qint64 MyService::transmitDeadline() const
     return nowMs_() + safety_.maxTransmitSeconds * 1000LL;
 }
 
-bool MyService::lockToStop(int portId, const std::function<bool(int)> &due,
-    int waitMs)
+void MyService::askToStop(int portId, const std::function<bool(int)> &due,
+    const Asked &why, bool tell)
 {
-    if (waitMs >= 0 && due(portId)) {
-        portInfo[portId]->setStopWanted(true);
-        // A start in between: its deadline is set before it takes this back
-        if (!due(portId))
-            portInfo[portId]->setStopWanted(false);
+    QMutexLocker lock(&stopLock_);
+    if (starting_.at(portId))
+        return;
+    TrafficBackend *backend = PortManager::instance()->backend(portId);
+    // The start of an engine is not time of its transmit
+    if (isLimit(why.result) && txDeadline_[portId] && backend->isStarting()) {
+        txDeadline_[portId] = transmitDeadline();
+        return;
     }
-    return portLock[portId]->tryLockForWrite(waitMs);
+    if (!due(portId))
+        return;
+    if (tell)
+        portInfo[portId]->setStopWanted(true);
+    // The first reason stays until the cut is noted
+    if (backend->requestStop() && !stopAsked_.at(portId).result)
+        stopAsked_[portId] = why;
+}
+
+MyService::Asked MyService::askedToStop(int portId)
+{
+    QMutexLocker lock(&stopLock_);
+    return stopAsked_.at(portId);
 }
 
 QList<int> MyService::stopPorts(const QList<int> &ports,
     const std::function<bool(int)> &due,
-    const std::function<void(int)> &asking,
-    const std::function<void(int, bool)> &stopped,
+    const std::function<Asked(int)> &why,
+    const std::function<void(int)> &stopped,
     int waitMs, QList<int> *busy)
 {
+    // All asked to stop first, with no lock of any, so that they stop side by
+    // side whatever holds them
+    for (int portId : ports)
+        askToStop(portId, due, why(portId), waitMs >= 0);
+
     PortManager *manager = PortManager::instance();
-
-    // All asked to stop first, so that they stop side by side
-    QList<int> sending;
+    QList<int> wereSending, cut;
     for (int portId : ports) {
-        if (!lockToStop(portId, due, waitMs)) {
+        if (!due(portId))
+            continue;
+        if (!portLock[portId]->tryLockForWrite(waitMs)) {
             busy->append(portId);
             continue;
         }
-        if (due(portId)) {
-            asking(portId);
-            if (portInfo[portId]->isTransmitOn()) {
-                sending.append(portId);
-                stopAsked_[portId] = true;
+        BackendResult result;
+        if (due(portId)) {  // again: it may have started while waited for
+            const Asked wanted = why(portId);
+            const Asked asked = askedToStop(portId);
+            // What cuts it: what it was asked to stop for, even if it is over
+            // by now
+            const char *cause = asked.result ? asked.result
+                : portInfo[portId]->isTransmitOn() ? wanted.result : nullptr;
+            // One whose time is up and that ended on its own is left alone
+            if (cause || !isLimit(wanted.result)) {
+                logStopCause(portId, wanted.result, wanted.client);
+                result = manager->backend(portId)->stop();
+                stopped(portId);
             }
-            manager->backend(portId)->requestStop();
+            logStop(portId);
+            {
+                QMutexLocker lock(&stopLock_);
+                stopAsked_[portId] = {};
+            }
+            if (isLimit(cause)) {
+                txCut_[portId] = true;
+                cut.append(portId);
+            }
+            if (isLimit(cause) || isLimit(wanted.result))
+                txDeadline_[portId] = 0;
+            if (cause)
+                wereSending.append(portId);
         }
-        portLock[portId]->unlock();
-    }
-
-    QList<int> wereSending;
-    for (int portId : ports) {
-        if (busy->contains(portId))
-            continue;
-        if (!lockToStop(portId, due, waitMs)) {
-            busy->append(portId);
-            continue;
-        }
-        if (!due(portId)) {
-            portInfo[portId]->setStopWanted(false);
-            portLock[portId]->unlock();
-            continue;
-        }
-        const BackendResult result = manager->backend(portId)->stop();
-        const bool was = sending.contains(portId) || stopAsked_[portId];
-        stopAsked_[portId] = false;
         portInfo[portId]->setStopWanted(false);
-        logStop(portId);
-        stopped(portId, was);
-        if (was)
-            wereSending.append(portId);
         portLock[portId]->unlock();
         if (!result.ok)     // not qWarning: drone silences it without -d
             fprintf(stderr, "Port %d: %s\n", portId, qPrintable(result.error));
     }
+    for (int portId : std::as_const(cut))
+        printCut(portId, safety_.maxTransmitSeconds);
     return wereSending;
 }
 
@@ -723,12 +735,13 @@ void MyService::stopBroken(QList<Stopping> &leases, int waitMs)
     QList<int> busy;
     const QList<int> sending = stopPorts(ports,
         [](int) { return true; },
-        [this, &leases](int portId) {
+        [&leases](int portId) {
             for (const Stopping &stop : std::as_const(leases))
                 if (stop.left.contains(portId))
-                    logStopCause(portId, stop.result, stop.client);
+                    return Asked{stop.result, stop.client};
+            return Asked();
         },
-        [this](int portId, bool) {
+        [this](int portId) {
             if (ownerCapture_[portId]) {
                 portInfo[portId]->stopCapture();
                 ownerCapture_[portId] = false;
@@ -1203,7 +1216,8 @@ void MyService::startTransmit(::google::protobuf::RpcController* controller,
         StreamTiming::instance()->newJob(uint(portId));
     }
 
-    QList<int> starting;    // by this call, their engine not up yet
+    // By this call, their engine not up yet: port and which of its starts
+    QList<std::pair<int, int>> starting;
     for (int portId : portIds)
     {
         if ((portId < 0) || (portId >= portInfo.size())
@@ -1223,9 +1237,10 @@ void MyService::startTransmit(::google::protobuf::RpcController* controller,
             continue;
         }
         TrafficBackend *backend = PortManager::instance()->backend(portId);
-        logStop(portId);    // a transmit that is over goes before the next
+        bool cut = false;   // the transmit before this one
         // A port that transmits is left alone: its packet list is in use
         if (backend->state() != JobState::Running) {
+            logStop(portId);    // a transmit that is over goes before the next
             result = backend->prepare();
             if (!result.ok)
                 logRefused(portId, controller, result.error);
@@ -1234,7 +1249,24 @@ void MyService::startTransmit(::google::protobuf::RpcController* controller,
                 result = {false, QString("the audit log cannot be written "
                                          "(%1): nothing is sent").arg(why), {}};
             if (result.ok) {
+                // What was asked of the transmit before is not of this one:
+                // taken back before it starts, never after, as a lease that
+                // breaks may have asked this one by then
+                {
+                    QMutexLocker lock(&stopLock_);
+                    cut = isLimit(stopAsked_.at(portId).result);
+                    stopAsked_[portId] = {};
+                    txDeadline_[portId] = 0;
+                    portInfo[portId]->setStopWanted(false);
+                    starting_[portId] = true;
+                }
+                if (cut)    // still told if this one does not start
+                    txCut_[portId] = true;
                 const BackendResult started = backend->start();
+                {
+                    QMutexLocker lock(&stopLock_);
+                    starting_[portId] = false;
+                }
                 if (!started.ok) {
                     result = started;
                     logStop(portId, started.error);
@@ -1243,15 +1275,17 @@ void MyService::startTransmit(::google::protobuf::RpcController* controller,
                     txCut_[portId] = false;
                     if (safety_.maxTransmitSeconds)
                         txDeadline_[portId] = transmitDeadline();
-                    // After the deadline: see lockToStop()
-                    stopAsked_[portId] = false;
-                    portInfo[portId]->setStopWanted(false);
+                    startNo_[portId]++;
                     if (backend->isStarting())
-                        starting.append(portId);
+                        starting.append({portId, startNo_.at(portId)});
                 }
             }
         }
         portLock[portId]->unlock();
+        if (cut) {
+            printCut(portId, safety_.maxTransmitSeconds);
+            fflush(stderr);
+        }
 
         const QString text = result.ok ? result.warning : result.error;
         if (!text.isEmpty()) {
@@ -1276,7 +1310,7 @@ void MyService::startTransmit(::google::protobuf::RpcController* controller,
     done->Run();
 }
 
-QString MyService::waitForEngines(const QList<int> &ports,
+QString MyService::waitForEngines(const QList<std::pair<int, int>> &starts,
     ::google::protobuf::RpcController *controller, OstProto::Ack *ack)
 {
     PortManager *manager = PortManager::instance();
@@ -1287,20 +1321,29 @@ QString MyService::waitForEngines(const QList<int> &ports,
         return access == LeaseTable::Access::Lost
             || access == LeaseTable::Access::Leased;
     };
-    const auto isStarting = [this, manager, &taken](int portId) {
+    // Both under the lock of the port; current(): no start since that one
+    const auto current = [this](const std::pair<int, int> &start) {
+        return startNo_.at(start.first) == start.second;
+    };
+    const auto isStarting = [this, manager, &taken, &current](
+            const std::pair<int, int> &start) {
+        const int portId = start.first;
         QReadLocker lock(portLock[portId]);
-        return !taken(portId) && manager->backend(portId)->isStarting();
+        return !taken(portId) && current(start)
+            && manager->backend(portId)->isStarting();
     };
     const QDeadlineTimer deadline(engineStartTimeoutMs_);
-    while (std::any_of(ports.cbegin(), ports.cend(), isStarting)
+    while (std::any_of(starts.cbegin(), starts.cend(), isStarting)
            && !deadline.hasExpired())
         QThread::msleep(50);
 
     // Give up on all of them first: their stops then run side by side
     QList<int> late;
-    for (int portId : ports) {
+    for (const auto &start : starts) {
+        const int portId = start.first;
         QWriteLocker lock(portLock[portId]);
-        if (!taken(portId) && manager->backend(portId)->isStarting()) {
+        if (!taken(portId) && current(start)
+                && manager->backend(portId)->isStarting()) {
             logStopCause(portId, "failed");
             manager->backend(portId)->requestStop();
             late.append(portId);
@@ -1308,7 +1351,8 @@ QString MyService::waitForEngines(const QList<int> &ports,
     }
 
     QString notes;
-    for (int portId : ports) {
+    for (const auto &start : starts) {
+        const int portId = start.first;
         QString text;
         QWriteLocker lock(portLock[portId]);
         if (taken(portId)) {
@@ -1316,13 +1360,15 @@ QString MyService::waitForEngines(const QList<int> &ports,
             continue;
         }
         if (late.contains(portId)) {
-            const BackendResult stopped = manager->backend(portId)->stop();
             text = QString("the engine did not start in %1 s")
                        .arg(engineStartTimeoutMs_ / 1000.0);
-            if (!stopped.ok)    // it may still be transmitting
-                text += "; " + stopped.error;
-            logStop(portId, text);
-        } else {
+            if (current(start)) {
+                const BackendResult stopped = manager->backend(portId)->stop();
+                if (!stopped.ok)    // it may still be transmitting
+                    text += "; " + stopped.error;
+                logStop(portId, text);
+            }
+        } else if (current(start)) {
             text = manager->backend(portId)->failure();
             logStop(portId);
         }
@@ -1565,8 +1611,11 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
         const TxWindowStats windows = portInfo[portId]->txWindows();
         QString txError =
             PortManager::instance()->backend(portId)->failure();
-        // What broke an engine says more than the limit that stopped it
-        if (txError.isEmpty() && txCut_.at(portId))
+        // What broke an engine says more than the limit that stopped it. The
+        // limit is told as soon as the transmit stops, before its cut is noted
+        if (txError.isEmpty() && (txCut_.at(portId)
+                || (!st->is_transmit_on()
+                    && isLimit(askedToStop(portId).result))))
             txError = cutReason(safety_.maxTransmitSeconds);
         portLock[portId]->unlock();
 

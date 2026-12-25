@@ -65,6 +65,9 @@ public:
 
     void start();
     void stop();
+    // Asks run() to end and does not wait; false if it does not transmit. Any
+    // thread, but not while start() runs, which clears the request
+    bool requestStop();
     bool isRunning();
     double lastTxDuration();
     TxWindowStats txWindows() const { return windows_.stats(); }

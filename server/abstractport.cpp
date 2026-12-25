@@ -1138,6 +1138,11 @@ void AbstractPort::clearDeviceNeighbors()
 
 bool AbstractPort::resolveDeviceNeighbors()
 {
+    // A call that has just come in while drone waits for the port gives way
+    // before it goes through the devices
+    if (stopWanted_)
+        return false;
+
     // For a user triggered 'Resolve Neighbors', the behaviour we want is
     //   IP not in cache - send ARP/NDP request
     //   IP present in cache, but unresolved - re-send ARP/NDP request

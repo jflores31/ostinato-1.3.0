@@ -236,10 +236,11 @@ signals:
 
 private:
     QString frameValueErrorNotes(int portId, int error);
-    // Waits for the engines of these ports to start, with one deadline and no
-    // lock held in between; returns the notes of those that did not, or that are
-    // leased to another one meanwhile
-    QString waitForEngines(const QList<int> &ports,
+    // Waits for the engines of these starts (port, its startNo_) to start, with
+    // one deadline and no lock held in between; returns the notes of those that
+    // did not, or that are leased to another one meanwhile. A port that has
+    // been started again since is left alone
+    QString waitForEngines(const QList<std::pair<int, int>> &starts,
         ::google::protobuf::RpcController *controller, OstProto::Ack *ack);
     // Both under the write lock of the port: whether its lease forbids the
     // caller to change it. The first returns the line for the notes (empty: it
@@ -261,16 +262,26 @@ private:
     // Stops what is left of these leases, waiting waitMs for each port (-1:
     // for ever); those with no port left are logged and removed
     void stopBroken(QList<Stopping> &leases, int waitMs);
-    // Stops those of these ports for which due() holds, telling asking() before
-    // a port is asked to stop, and stopped() of each one and whether it was
-    // transmitting; both run under the write lock of the port, never held while
-    // another port is waited for. due() is also called without it. A port whose
-    // lock is not had in waitMs goes to *busy, for the caller to try again.
-    // Returns those that were transmitting
+    // Why drone asks a port to stop
+    struct Asked {
+        const char *result = nullptr;   // of the stop in the audit log; or none
+        QString client;                 // who took its lease away
+    };
+    // Asks a port for which due() holds to stop, with no lock of it, and keeps
+    // why; tell: a long call on the port is to give way
+    void askToStop(int portId, const std::function<bool(int)> &due,
+        const Asked &why, bool tell);
+    // What a port was asked to stop for, and not noted yet
+    Asked askedToStop(int portId);
+    // Stops those of these ports for which due() holds: all are asked to first,
+    // with no lock, so that they stop side by side, and then each one is
+    // completed, and its cut noted, under its write lock, where stopped() is
+    // called. A port whose lock is not had in waitMs goes to *busy, for the
+    // caller to try again. Returns those that were transmitting
     QList<int> stopPorts(const QList<int> &ports,
         const std::function<bool(int)> &due,
-        const std::function<void(int)> &asking,
-        const std::function<void(int, bool)> &stopped,
+        const std::function<Asked(int)> &why,
+        const std::function<void(int)> &stopped,
         int waitMs, QList<int> *busy);
     // Stops the transmit of every port, side by side; returns how many were
     // transmitting
@@ -298,10 +309,6 @@ private:
     // Writes the stop of the port's start once its transmit is over; error:
     // why it broke, if the engine does not tell
     void logStop(int portId, const QString &error = {});
-    // The write lock of a port drone may want to stop: with a wait, the port is
-    // told first, so that a long call on it gives way
-    bool lockToStop(int portId, const std::function<bool(int)> &due,
-        int waitMs);
     // When a transmit that starts now is to be cut, on the clock of nowMs_
     qint64 transmitDeadline() const;
 
@@ -326,12 +333,20 @@ private:
     std::function<qint64()> nowMs_;     // of the leases and of the time limit
     // Safety/MaxDuration, written under the write lock of the port: when its
     // transmit is to be cut (0: never), read without it, and whether the last
-    // one was
+    // one was. The deadline of an engine that starts moves under stopLock_
     std::deque<std::atomic<qint64>> txDeadline_;
     QList<bool> txCut_;
-    // Asked to stop while it transmitted, and not stopped yet: still to be told
-    // as cut when tried again. Under the write lock of the port
-    QList<bool> stopAsked_;
+    // Asked to stop while it transmitted, and the cut not noted yet: it is
+    // told as cut even if it is over when its lock is had. Under stopLock_, a
+    // leaf: held for microseconds, never while the lock of a port is waited
+    // for, and nothing is written under it
+    QMutex stopLock_;
+    QList<Asked> stopAsked_;
+    // Its engine is in start(): nobody asks it to stop then, and whoever had
+    // to completes the stop once it has the lock of the port. Under stopLock_
+    QList<bool> starting_;
+    // How many starts each port has had, under its write lock
+    QList<int> startNo_;
     // Of the timer's thread only
     QList<Stopping> expiring_;
     // The longest the timer's thread waits for the lock of a port
