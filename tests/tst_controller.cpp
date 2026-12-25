@@ -100,6 +100,7 @@ quint16 freePort()
 }
 
 int echoes = 0;     // how many times a route of the test ran
+int bigAnswers = 0;
 
 // The routes of the Controller and some of the test, one for each access
 QList<Route> testRoutes()
@@ -131,6 +132,7 @@ QList<Route> testRoutes()
                     })
            << Route("GET", "/api/v1/test/big", Access::Public, 0,
                     [](const ApiRequest &) {
+                        ++bigAnswers;
                         return ApiReply{200,
                                         {{"data", QString(64 * 1024, 'a')}}};
                     });
@@ -982,6 +984,69 @@ private slots:
         }, 5000), ("still open, unsent bytes: "
                    + QByteArray::number(controller.unsentBytes()))
                       .constData());
+    }
+
+    // Below the most that may wait, and with nothing going out or coming in to
+    // tell of it
+    void clientThatStopsReadingIsClosed_data()
+    {
+        QTest::addColumn<bool>("tls");
+        QTest::addColumn<QByteArray>("last");   // the request before it stops
+
+        const QByteArray big = "/api/v1/test/big";
+        QTest::newRow("keepAlive") << false << request("GET", big);
+        QTest::newRow("tls") << true << request("GET", big);
+        // These end with a close that waits for what is not sent yet
+        QTest::newRow("close") << false
+            << request("GET", big, {}, {}, "Connection: close\r\n");
+        QTest::newRow("upgrade") << false
+            << request("GET", big, {}, {},
+                       "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+                       "Sec-WebSocket-Version: 13\r\n"
+                       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n");
+        QTest::newRow("refused") << false
+            << request("POST", big, {}, {}, "Transfer-Encoding: chunked\r\n");
+    }
+    void clientThatStopsReadingIsClosed()
+    {
+        QFETCH(bool, tls);
+        QFETCH(QByteArray, last);
+
+        std::optional<QSslConfiguration> configuration;
+        if (tls)
+            configuration = certificate();
+        Limits limits = localLimits();
+        limits.idle = 1s;
+        Controller controller;
+        QVERIFY(controller.start(limits, configuration));
+
+        Client client(controller.port(), tls);
+        QTRY_COMPARE(controller.openSockets(), 1);
+        client.socket.setReadBufferSize(1024);
+        const QByteArray big = request("GET", "/api/v1/test/big");
+        // Until the system takes no more of the answers
+        qint64 stuck = 0;
+        for (int i = 0; i < 1000 && !stuck; ++i) {
+            // One at a time: many at once would go over the most that may wait
+            const int before = bigAnswers;
+            client.send(big);
+            QTRY_VERIFY(bigAnswers > before);
+            if (!waitBusy([&controller] { return !controller.unsentBytes(); },
+                          200))
+                stuck = controller.unsentBytes();
+        }
+        // The answer to this one waits whole behind the others
+        QVERIFY(stuck > 0);
+        QCOMPARE(controller.openSockets(), 1);
+        client.send(last);
+        // Qt HTTP Server drops an upgrade at once
+        QTRY_VERIFY(controller.unsentBytes() > stuck
+                    || controller.openSockets() == 0);
+        QVERIFY(controller.unsentBytes() < 1024 * 1024);
+        // It looks at its own limit every 5 s
+        QVERIFY(waitBusy([&controller] {
+            return controller.openSockets() == 0;
+        }, 3000));
     }
 
     // Requests come faster than they are answered: they wait in the system,

@@ -106,6 +106,7 @@ Después de la aprobación, tras medir Qt y revisar lo escrito. Ninguno quita un
 - **Ningún test arranca el programa con una dirección que pueda escuchar fuera del PC.** `0.0.0.0` y `::` se prueban leyendo los ajustes. Al romper a propósito la comprobación, el programa escuchó unos segundos en ellas, sin TLS y sin claves.
 - **No se aceptan cuerpos a trozos** (`Transfer-Encoding`): 411. Qt no limita cuántos trozos (4 MiB en trozos de un byte ocupaban hasta 90 MB por conexión), y lo que viene tras el último lo toma por otra petición, lo que detrás de un proxy descoloca las respuestas.
 - En Windows la carpeta se crea con una lista de permisos propia, solo con el usuario: con `QDir::mkdir()`, Todos conserva la lectura de atributos.
+- **Un cliente que deja de leer con menos de 1 MiB pendiente** no hacía correr nuestro plazo: lo cortaba Qt, en su repaso de cada 5 s. Lo halló la sesión principal al revisar el commit. Ahora el plazo se arma siempre después de contestar.
 - Lo que se lee por adelantado de una conexión tiene tope: peticiones encadenadas se acumulaban en memoria.
 - El registro usa los sucesos `opened` y `closed` de drone en vez de `controller_start` y `controller_stop`: con `closed`, `AuditLog` escribe antes las cuentas pendientes.
 

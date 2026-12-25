@@ -359,9 +359,10 @@ bool HttpApi::handleRequest(const QHttpServerRequest &request,
             QJsonDocument(reply.body).toJson(QJsonDocument::Compact), headers,
             status);
     }
-    // What waits gets its time now: no readyRead() may tell of it
-    if (more)
-        arm(deadline, true, limits_.request);
+    // From now, for what waits or for the next one: no readyRead() may tell of
+    // it, nor bytesWritten() if the client does not read
+    if (deadline)
+        arm(deadline, more, more ? limits_.request : limits_.idle);
     return true;
 }
 

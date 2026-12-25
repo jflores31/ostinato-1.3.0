@@ -78,6 +78,7 @@ Every error has the same shape:
 | Headers | 16 KiB |
 | URL | 8 KiB |
 | Time to send a whole request | 30 s |
+| Time without a request, or without reading an answer | 15 s |
 | Time to finish the TLS handshake | 5 s, and as many at once as connections |
 | Answers a client has not read | 1 MiB, then its connection is closed |
 | From one address, **only when it listens beyond the local computer** | 16 connections and 50 requests a second |
