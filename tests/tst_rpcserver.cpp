@@ -32,6 +32,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QElapsedTimer>
 #include <QHostAddress>
+#include <QScopeGuard>
+#include <QSemaphore>
 #include <QSignalSpy>
 #include <QTcpSocket>
 #include <QThread>
@@ -51,10 +53,27 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 namespace {
 
-// Every method keeps its default implementation (error "Method not
-// implemented"); the tests never get to call one
-class EmptyService : public OstProto::OstService
+// PortIdsService that can hold one checkVersion() until the test lets it go,
+// in the thread of its connection
+class HoldingService : public PortIdsService
 {
+public:
+    void checkVersion(::google::protobuf::RpcController *controller,
+                      const ::OstProto::VersionInfo *request,
+                      ::OstProto::VersionCompatibility *response,
+                      ::google::protobuf::Closure *done) override
+    {
+        if (hold.exchange(false)) {
+            entered.release();
+            // With a limit: a test that fails must not leave the thread here
+            released.tryAcquire(1, 20000);
+        }
+        PortIdsService::checkVersion(controller, request, response, done);
+    }
+
+    std::atomic<bool> hold{false};
+    QSemaphore entered;
+    QSemaphore released;
 };
 
 // Records who calls checkVersion (read by the test after the reply)
@@ -73,12 +92,20 @@ public:
     RpcPeer peer;
 };
 
-// incomingConnection() made public to feed it an invalid descriptor
+// incomingConnection() made public to feed it an invalid descriptor. Keeps the
+// most connections it has had open
 class TestRpcServer : public RpcServer
 {
 public:
     TestRpcServer() : RpcServer(false) {}
-    using RpcServer::incomingConnection;
+
+    void incomingConnection(qintptr d) override
+    {
+        RpcServer::incomingConnection(d);
+        most = qMax(most, connectionCount());
+    }
+
+    int most{0};
 };
 
 // Keeps the descriptor of the last connection accepted
@@ -583,8 +610,8 @@ private slots:
         QCOMPARE(client.bytesAvailable(), qint64(0));
     }
 
-    // 64 connections at once, 32 from one address: the next one is closed
-    // without a reply
+    // 64 connections at once, 32 from one address: with all of them past
+    // checkVersion, the next one is closed without a reply
     void connectionOverTheLimitIsClosed_data()
     {
         QTest::addColumn<int>("addresses");     // 127.0.0.1, .2 ...
@@ -600,11 +627,7 @@ private slots:
         QFETCH(int, perAddress);
         const int total = addresses * perAddress;
         server_->setVersionCheckTimeout(60000);
-
-        for (int i = 0; i < total; i++) {
-            connectFrom(1 + i % addresses);
-            QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), i + 1, 5000);
-        }
+        fill(total, addresses, true);
 
         // From 127.0.0.1 in the first row, from a new address in the second
         QTcpSocket *extra =
@@ -653,6 +676,7 @@ private slots:
         for (int i = 0; i < 32; i++) {
             open.push_back(connectFrom(1, &server));
             QTRY_COMPARE_WITH_TIMEOUT(server.connectionCount(), i + 1, 5000);
+            negotiate(open.back(), false);
         }
         QTcpSocket *extra = connectFrom(1, &server);
         QTRY_COMPARE_WITH_TIMEOUT(extra->state(),
@@ -671,6 +695,138 @@ private slots:
         for (QTcpSocket *s : clients_)
             s->abort();
         QTRY_COMPARE_WITH_TIMEOUT(server.connectionCount(), 0, 5000);
+    }
+
+    // With no room, the oldest connection that has not passed checkVersion
+    // leaves its place to the new one
+    void oldestSilentLeavesItsPlace_data()
+    {
+        QTest::addColumn<int>("addresses");     // of the silent ones
+        QTest::addColumn<int>("total");
+        QTest::addColumn<int>("from");          // the address of the new one
+
+        QTest::newRow("from one address") << 1 << 32 << 1;
+        QTest::newRow("in all") << 4 << 64 << 5;
+    }
+
+    void oldestSilentLeavesItsPlace()
+    {
+        QFETCH(int, addresses);
+        QFETCH(int, total);
+        QFETCH(int, from);
+        server_->setVersionCheckTimeout(60000);
+        fill(total, addresses);
+
+        negotiate(connectFrom(from), false);
+        if (QTest::currentTestFailed())
+            return;
+        QTRY_COMPARE_WITH_TIMEOUT(clients_.front()->state(),
+                                  QAbstractSocket::UnconnectedState, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), total, 5000);
+        QTest::qWait(200);
+        QCOMPARE(server_->connectionCount(), total);
+        QCOMPARE(connectedFrom(1), total);  // all but the first
+    }
+
+    // The oldest of all is from another address: it is not the one to leave
+    void addressAtItsLimitDropsItsOwn()
+    {
+        server_->setVersionCheckTimeout(60000);
+        connectFrom(2);
+        QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), 1, 5000);
+        fill(32);
+
+        negotiate(connectFrom(1), false);
+        if (QTest::currentTestFailed())
+            return;
+        QTRY_COMPARE_WITH_TIMEOUT(clients_[1]->state(),
+                                  QAbstractSocket::UnconnectedState, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), 33, 5000);
+        QTest::qWait(200);
+        QCOMPARE(clients_[0]->state(), QAbstractSocket::ConnectedState);
+        QCOMPARE(connectedFrom(2), 32);
+    }
+
+    void identifiedIsNeverDropped()
+    {
+        server_->setVersionCheckTimeout(60000);
+        fill(1, 1, true);
+        fill(31);
+
+        negotiate(connectFrom(1), false);
+        if (QTest::currentTestFailed())
+            return;
+        QTRY_COMPARE_WITH_TIMEOUT(clients_[1]->state(),
+                                  QAbstractSocket::UnconnectedState, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), 32, 5000);
+        QCOMPARE(clients_[0]->state(), QAbstractSocket::ConnectedState);
+        QCOMPARE(portIds(clients_[0]), PB_MSG_TYPE_RESPONSE);
+    }
+
+    // Those told to leave still hold their place until they end: 8 more than
+    // the limit at most, in all and from one address
+    void manyAtOnceStayUnderTheMaximum_data()
+    {
+        oldestSilentLeavesItsPlace_data();
+    }
+
+    void manyAtOnceStayUnderTheMaximum()
+    {
+        QFETCH(int, addresses);
+        QFETCH(int, total);
+        QFETCH(int, from);
+        server_->setVersionCheckTimeout(60000);
+        fill(total, addresses);
+
+        // No event loop in between: drone takes all 20 before any has left
+        for (int i = 0; i < 20; i++)
+            connectFrom(from);
+
+        // 8 of the new ones are in, and as many of the old ones are out
+        QTRY_COMPARE_WITH_TIMEOUT(connectedFrom(0), total, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), total, 5000);
+        QTest::qWait(200);
+        QCOMPARE(connectedFrom(total), 8);
+        QCOMPARE(connectedFrom(8), total);
+        QCOMPARE(server_->most, total + 8);
+    }
+
+    // Told to leave while it is passing checkVersion: it stays, and counts
+    // again as one that can not be dropped
+    void identifiedMeanwhileStays()
+    {
+        server_->setVersionCheckTimeout(60000);
+        // Also when the test fails
+        const auto letGo = qScopeGuard([this]() {
+            service_.released.release();
+        });
+        service_.hold = true;
+        QTcpSocket *slow = connectFrom(1);
+        OstProto::VersionInfo info;
+        info.set_version("1.3.0");
+        slow->write(requestFrame(RpcFraming::V1, methodIndex("checkVersion"),
+                                 serialized(info)));
+        QTRY_COMPARE_WITH_TIMEOUT(service_.entered.available(), 1, 5000);
+        fill(31);
+
+        connectFrom(1);
+        QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), 33, 5000);
+        service_.released.release();
+        Reply reply;
+        QVERIFY(readReply(slow, RpcFraming::V1, &reply));
+        QCOMPARE(int(reply.h.type), PB_MSG_TYPE_RESPONSE);
+        QTest::qWait(200);
+        QCOMPARE(portIds(slow), PB_MSG_TYPE_RESPONSE);
+        QCOMPARE(server_->connectionCount(), 33);
+
+        // A silent one goes: the next new one drops the oldest silent one
+        closeClient(clients_.back());
+        QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), 32, 5000);
+        connectFrom(1);
+        QTRY_COMPARE_WITH_TIMEOUT(clients_[1]->state(),
+                                  QAbstractSocket::UnconnectedState, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), 32, 5000);
+        QCOMPARE(slow->state(), QAbstractSocket::ConnectedState);
     }
 
     // A connection that does not pass checkVersion in time is closed, with a
@@ -789,6 +945,40 @@ private:
         return s;
     }
 
+    // 'count' more clients of server_, from 127.0.0.1 .. .'addresses', each one
+    // counted before the next (the first is the oldest), and past checkVersion
+    // if 'check'
+    void fill(int count, int addresses = 1, bool check = false)
+    {
+        for (int i = 0; i < count; i++) {
+            const int before = server_->connectionCount();
+            QTcpSocket *s = connectFrom(1 + i % addresses);
+            QTRY_COMPARE_WITH_TIMEOUT(server_->connectionCount(), before + 1,
+                                      5000);
+            if (check)
+                negotiate(s, false);
+        }
+    }
+
+    // How many of the clients are connected, from the one at 'first' on
+    int connectedFrom(size_t first) const
+    {
+        int n = 0;
+        for (size_t i = first; i < clients_.size(); i++)
+            n += clients_[i]->state() == QAbstractSocket::ConnectedState;
+        return n;
+    }
+
+    // getPortIdList() in v1: the type of the reply, -1 if there is none
+    int portIds(QTcpSocket *client)
+    {
+        client->write(requestFrame(RpcFraming::V1, methodIndex("getPortIdList"),
+                                   QByteArray()));
+        Reply reply;
+        return readReply(client, RpcFraming::V1, &reply) ? int(reply.h.type)
+                                                         : -1;
+    }
+
     void connectTo(QTcpSocket *client, const RpcServer &server)
     {
         client->connectToHost(QHostAddress::LocalHost, server.serverPort());
@@ -842,7 +1032,7 @@ private:
                                   5000);
     }
 
-    EmptyService service_;
+    HoldingService service_;    // outlives the threads of the connections
     TestRpcServer *server_{nullptr};
     std::vector<QTcpSocket *> clients_;
 };

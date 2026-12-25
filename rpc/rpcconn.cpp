@@ -293,7 +293,10 @@ void RpcConnection::sendRpcReply(
     if (pendingMethodId == 15) {
         // A refused client (the reply closes the connection) never gets
         // past the gate, even if it sent more requests before the close
+        const bool wasCheckDone = isCompatCheckDone;
         isCompatCheckDone = !controller->Disconnect();
+        if (isCompatCheckDone && !wasCheckDone)
+            emit versionChecked();
         isNotifEnabled = controller->NotifEnabled();
 
         // The reply above is the last frame in v1: if it accepts v2, what
@@ -420,6 +423,14 @@ void RpcConnection::on_handshakeTimer_timeout()
             clientSock->peerPort(), tlsHandshakeMs_);
     fflush(stderr);
     dropConnection();
+}
+
+// Looked at here, in the thread of the connection: the server may not know yet
+// that it has passed
+void RpcConnection::onPlaceNeeded(quint64 connectionId)
+{
+    if (connectionId == peer_.connectionId && !isCompatCheckDone)
+        dropConnection();
 }
 
 // Closes now, without waiting for the client: on_clientSock_disconnected() ends

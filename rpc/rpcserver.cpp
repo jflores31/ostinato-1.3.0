@@ -80,14 +80,10 @@ void RpcServer::incomingConnection(qintptr socketDescriptor)
                     reinterpret_cast<sockaddr *>(&address), &size) == 0)
         peer = QHostAddress(reinterpret_cast<const sockaddr *>(&address));
     const QHostAddress key = peerKey(peer);
-    if (connections_ >= kMaxConnections
-            || (!key.isNull()
-                && peerConnections_.value(key) >= kMaxConnectionsPerPeer)) {
+    if (!makeRoom(key)) {
         refuseConnection(socketDescriptor, peer);
         return;
     }
-    if (!key.isNull())
-        peerConnections_[key]++;
 
     QThread *thread = new QThread;
     RpcConnection *conn = new RpcConnection(socketDescriptor, service,
@@ -112,14 +108,81 @@ void RpcServer::incomingConnection(qintptr socketDescriptor)
             conn, SLOT(sendNotification(int, SharedProtobufMessage)));
     connect(this, SIGNAL(closed()), thread, SLOT(quit()));
 
-    // conn emits closed() from its own thread: this connection is queued
-    connections_++;
+    // conn emits closed() and versionChecked() from its own thread, and takes
+    // placeNeeded() in it: these connections are queued
+    open_[lastConnectionId_].key = key;
     connect(conn, &RpcConnection::closed, this,
-            [this, id = lastConnectionId_, key]() {
-                onConnectionClosed(id, key);
+            [this, id = lastConnectionId_]() { onConnectionClosed(id); });
+    connect(conn, &RpcConnection::versionChecked, this,
+            [this, id = lastConnectionId_]() {
+                const auto it = open_.find(id);
+                if (it == open_.end())
+                    return;
+                it->checked = true;
+                it->leaving = false;    // if it was told to leave, it stays
             });
+    connect(this, &RpcServer::placeNeeded, conn, &RpcConnection::onPlaceNeeded);
 
     thread->start();
+}
+
+// With drone full, the oldest connection that has not passed checkVersion goes,
+// of the address of the new one if that is the limit that is reached: who holds
+// places without the token does not keep out who has it
+bool RpcServer::makeRoom(const QHostAddress &key)
+{
+    // A peer with no key is of no address: none of the "fromPeer" count it
+    int staying = 0, stayingFromPeer = 0, fromPeer = 0;
+    quint64 silent = 0, silentFromPeer = 0;     // the oldest ones; 0: none
+    for (auto it = open_.cbegin(); it != open_.cend(); ++it) {
+        const bool samePeer = !key.isNull() && it->key == key;
+        fromPeer += samePeer;
+        if (it->leaving)    // its place is as good as free
+            continue;
+        staying++;
+        stayingFromPeer += samePeer;
+        if (it->checked)
+            continue;
+        if (!silent)
+            silent = it.key();
+        if (samePeer && !silentFromPeer)
+            silentFromPeer = it.key();
+    }
+
+    // The places are not free until those leaving end
+    if (open_.size() >= kMaxConnections + kLeavingMargin
+            || fromPeer >= kMaxConnectionsPerPeer + kLeavingMargin)
+        return false;
+
+    quint64 leaves;
+    if (stayingFromPeer >= kMaxConnectionsPerPeer)
+        leaves = silentFromPeer;
+    else if (staying >= kMaxConnections)
+        leaves = silent;
+    else
+        return true;
+    if (!leaves)
+        return false;
+
+    Open &open = open_[leaves];
+    open.leaving = true;
+    if (maySayFull()) {
+        fprintf(stderr, "Too many connections open (limit: %d, and %d from one "
+                "address): closing the oldest one that did not pass the version "
+                "check, from %s\n", kMaxConnections, kMaxConnectionsPerPeer,
+                qPrintable(open.key.toString()));
+        fflush(stderr);
+    }
+    emit placeNeeded(leaves);
+    return true;
+}
+
+bool RpcServer::maySayFull()
+{
+    if (refusalSaid_.isValid() && refusalSaid_.elapsed() < 60000)
+        return false;
+    refusalSaid_.start();
+    return true;
 }
 
 // The one over the limit: closed with no reply. It is not a connection of the
@@ -131,26 +194,20 @@ void RpcServer::refuseConnection(qintptr socketDescriptor,
     socket.setSocketDescriptor(socketDescriptor);
     socket.abort();
 
-    if (refusalSaid_.isValid() && refusalSaid_.elapsed() < 60000)
+    if (!maySayFull())
         return;
-    refusalSaid_.start();
     fprintf(stderr, "Connection from %s refused: too many open (limit: %d, and "
             "%d from one address)\n", qPrintable(peer.toString()),
             kMaxConnections, kMaxConnectionsPerPeer);
     fflush(stderr);
 }
 
-void RpcServer::onConnectionClosed(quint64 connectionId,
-                                   const QHostAddress &key)
+void RpcServer::onConnectionClosed(quint64 connectionId)
 {
-    Q_ASSERT(connections_ > 0);
-    if (connections_ > 0)
-        connections_--;
-    if (!key.isNull() && --peerConnections_[key] <= 0)
-        peerConnections_.remove(key);
+    open_.remove(connectionId);
 
     emit connectionClosed(connectionId);
 
-    if (connections_ == 0)
+    if (open_.isEmpty())
         emit lastClientDisconnected();
 }

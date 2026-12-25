@@ -133,3 +133,46 @@ public:
 - Revisión de Opus: aprobada
 - Aprobación del usuario: «Apruebo el plan de OST-507c», 2026-12-24 (riesgo alto; incluye que durante la pausa tampoco entre el token bueno)
 - Cambios sobre lo aprobado, el plazo de 10 s también sin token y `KeepAliveOption`: «añade los dos cambios al plan de OST-507c», 2026-12-24
+
+---
+
+# Mejora: con drone lleno, sitio para quien llega
+
+**Riesgo:** alto (quién entra en drone). **Aprobación del usuario:** «Sí, añádelo», 2026-12-24, a la pregunta «¿Añado que drone cierre la conexión sin identificar más antigua cuando esté lleno?».
+
+## Problema
+Con el tope de OST-507c, dos direcciones sin el token ocupan los 64 sitios si abren conexiones sin parar, y un cliente legítimo casi no puede entrar. Los envíos y las conexiones abiertas no se cortan.
+
+## Qué cambia
+Cuando una conexión nueva no cabe, drone cierra la más antigua que aún no ha pasado `checkVersion` y acepta la nueva. Solo si no hay ninguna así, la nueva se rechaza como hoy.
+
+1. **Qué se cierra.** Si la dirección (`peerKey()`) está en su tope de 32, la más antigua sin identificar **de esa dirección**, nunca la de otra. Si no, y el total está en 64, la más antigua sin identificar de todas. Una identificada no se cierra nunca.
+2. **Máximo duro.** Cerrar no es inmediato: el sitio se libera con `closed()`. Las que se están cerrando no cuentan para los topes de 64 y 32, pero sí para un máximo de **64 + 8** en total y **32 + 8** por dirección. En ese máximo la nueva se rechaza sin cerrar ninguna. Hace falta aunque parezca de sobra: una conexión que se identifica justo cuando se le pide que se vaya se queda, y sin máximo el total crecería de una en una.
+3. **Cómo se le dice.** `RpcConnection` vive y se destruye en su hilo, así que `RpcServer` **no guarda punteros** a ella. Una señal nueva de `RpcServer`, `placeNeeded(quint64 connectionId)`, conectada a cada conexión, y la que tiene ese número se va, solo si no ha pasado `checkVersion` (`isCompatCheckDone`, en su hilo, como el plazo de 10 s), con `dropConnection()`.
+4. **Quién se ha identificado.** Señal nueva de `RpcConnection`, `versionChecked()`, al pasar `checkVersion`. En el servidor: identificada, y ya no se está yendo.
+5. **Estado del servidor.** `QMap<quint64, Open>` por número de conexión (el orden es el de llegada), con `struct Open { QHostAddress key; bool checked; bool leaving; }`. Sustituye a `connections_` y a `peerConnections_`: `connectionCount()` es su tamaño, con las que se están cerrando. Los topes se calculan recorriéndolo al llegar cada conexión (72 como mucho).
+6. **Consola.** Una línea como mucho por minuto entre las dos situaciones (`refusalSaid_`): la de hoy si se rechaza; si se cierra otra, que se cierra la más antigua sin identificar, de qué dirección, y los topes.
+7. Lo demás, igual: la rechazada no gasta número ni emite señales; la que se cierra sí emite `connectionClosed()`, como la que agota sus 10 s. `lastClientDisconnected()` no puede salir de ahí: la nueva ya cuenta.
+
+## Alcance
+- `rpc/{rpcserver.h,rpcserver.cpp,rpcconn.h,rpcconn.cpp}`, `tests/tst_rpcserver.cpp`
+- **Opus:** `docs/next/{SAFETY,ARCHITECTURE}.md`, `CLAUDE.md`, el registro
+
+## Fuera de alcance
+- Repartir por dirección con más finura, un plazo de gracia, claves de configuración, protobuf.
+
+## Tests (primero, y en rojo)
+- `connectionOverTheLimitIsClosed` y `refusedConnectionIsNotCounted`: hoy llenan drone con conexiones mudas. Pasan a llenarlo con **identificadas**, y siguen exigiendo lo mismo (rechazo sin respuesta, sin número y sin señales).
+- `oldestSilentLeavesItsPlace_data` (32 de una dirección; 64 entre cuatro): la nueva entra y pasa `checkVersion`; se cierra la primera y solo ella; `connectionCount()` vuelve al tope.
+- `addressAtItsLimitDropsItsOwn`: la más antigua de todas es de otra dirección, y sigue abierta.
+- `identifiedIsNeverDropped`: la primera está identificada; se va la segunda, y la primera sigue contestando.
+- `manyAtOnceStayUnderTheMaximum`: con 64 mudas, 20 nuevas pendientes a la vez (sin pasar por el bucle de eventos entre medias): entran 8, se rechazan 12, el máximo visto de `connectionCount()` dentro de `incomingConnection()` es 72 y al final quedan 64.
+- `identifiedMeanwhileStays`: un servicio que espera dentro de `checkVersion()`; mientras, llega otra y le toca irse a la que espera; al soltarla, se queda y contesta. Son 33. Después, sus sitios se cuentan bien: se cierra una muda (32) y la siguiente nueva echa a la muda más antigua (siguen 32).
+
+## Criterios de aceptación
+- [ ] Rojos vistos con su mensaje; `tst_rpcserver`, `tst_rpctls`, `tst_rpctoken`, `tst_pbrpcchannel`, `tst_myservice` y `tst_cli` en verde en `msvc-release`, y `tst_rpcserver` 5 veces seguidas; `tst_rpcserver` y `tst_rpctls` en `linux-asan`
+- [ ] `ctest` completo en las cinco configuraciones y `git diff --check` limpio (Opus)
+
+## Riesgos y rollback
+- **Quien abre conexiones muy deprisa** puede llenar los 8 sitios de margen durante instantes, o hacer que la tuya sea la más antigua antes de identificarse: puede hacer falta más de un intento. En un drone sin token, identificarse no cuesta nada, y ahí esto no ayuda.
+- **Vuelta atrás:** revertir el commit.

@@ -24,8 +24,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "sharedprotobufmessage.h"
 
 #include <QElapsedTimer>
-#include <QHash>
 #include <QHostAddress>
+#include <QMap>
 #include <QSslConfiguration>
 #include <QTcpServer>
 
@@ -60,8 +60,8 @@ public:
     //! For the tests: the time a connection has to pass checkVersion (10 s)
     void setVersionCheckTimeout(int ms) { versionCheckTimeoutMs_ = ms; }
 
-    //! Connections open now
-    int connectionCount() const { return connections_; }
+    //! Connections open now, also those told to leave that have not ended
+    int connectionCount() const { return int(open_.size()); }
 
 signals:
     void closed();
@@ -73,6 +73,10 @@ signals:
     //! Emitted when the count of open connections drops to 0
     void lastClientDisconnected();
 
+    //! No room: the connection with this number leaves, if it has not passed
+    //! checkVersion
+    void placeNeeded(quint64 connectionId);
+
 protected:
     void incomingConnection(qintptr socketDescriptor);
 
@@ -80,14 +84,26 @@ private:
     // Open at once, in all and from one peerKey() (rpc/authpause.h)
     static constexpr int kMaxConnections = 64;
     static constexpr int kMaxConnectionsPerPeer = 32;
+    // Over both, for those told to leave that have not ended yet. A limit is
+    // needed: one that passes checkVersion just then stays
+    static constexpr int kLeavingMargin = 8;
 
+    struct Open {
+        QHostAddress key;       // peerKey()
+        bool checked = false;   // passed checkVersion
+        bool leaving = false;   // told to make room
+    };
+
+    // False: no room, and nothing to close to make it
+    bool makeRoom(const QHostAddress &key);
+    // At most a line a minute on stderr about the limits
+    bool maySayFull();
     void refuseConnection(qintptr socketDescriptor, const QHostAddress &peer);
-    void onConnectionClosed(quint64 connectionId, const QHostAddress &key);
+    void onConnectionClosed(quint64 connectionId);
 
     ::google::protobuf::Service *service;
-    int connections_ = 0;
-    QHash<QHostAddress, int> peerConnections_;  // by peerKey()
-    QElapsedTimer refusalSaid_;                 // on stderr, once a minute
+    QMap<quint64, Open> open_;          // by number: the oldest first
+    QElapsedTimer refusalSaid_;
     quint64 lastConnectionId_ = 0;
     RpcTlsMode tlsMode_ = RpcTlsMode::Off;
     QSslConfiguration tlsConfig_;

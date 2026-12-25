@@ -82,9 +82,14 @@ private:
 
 signals:
     void closed();
+    // The client has passed checkVersion
+    void versionChecked();
 
 public slots:
     void sendNotification(int notifType, SharedProtobufMessage notifData);
+    // The server needs the place of 'connectionId': that connection closes,
+    // unless it has passed checkVersion
+    void onPlaceNeeded(quint64 connectionId);
 
 private slots:
     void start();
