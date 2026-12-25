@@ -3638,6 +3638,66 @@ private slots:
         QVERIFY(AuditLog::verify(dir.path()).ok);
     }
 
+    // The clients of this repository build the list before they start: what a
+    // limit refuses is seen there first
+    void refusedBuildIsLogged_data()
+    {
+        QTest::addColumn<QString>("cause");
+        QTest::addColumn<QString>("logged");    // in the reason; empty: not
+        QTest::newRow("rate") << QString("rate")
+            << QString("Safety/MaxPacketRate");
+        QTest::newRow("target") << QString("target")
+            << QString("192.0.2.2, which is not in Safety/AllowedTargets");
+        QTest::newRow("memory") << QString("memory") << QString();
+        QTest::newRow("leased") << QString("leased") << QString();
+    }
+
+    void refusedBuildIsLogged()
+    {
+        QFETCH(QString, cause);
+        QFETCH(QString, logged);
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        service.setAuditLog(logIn(dir));
+        SafetyPolicy policy;
+        if (cause == "rate")
+            policy.maxPacketsPerSec = 0.5;  // the stream sends 1
+        if (cause == "target")
+            policy.targets.append(QHostAddress::parseSubnet("10.0.0.0/8"));
+        service.setSafetyPolicy(policy);
+        if (cause == "memory")
+            benchPort(0)->setPacketListMemoryLimit(1);
+        Caller a(1), b(2);
+        addFrameStream(service, 0, 1, frameTo("c0000202"));
+        if (cause == "leased")
+            QVERIFY(leaseReply(service, a, leaseOf({0})).has_lease_id());
+
+        const OstProto::Ack ack = ackOf(service, b, "build", buildOf(0));
+
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        const QList<QJsonObject> refusals = entries(dir, "refused");
+        if (logged.isEmpty()) {
+            QVERIFY(refusals.isEmpty());
+            return;
+        }
+        QCOMPARE(refusals.size(), 1);
+        const QJsonObject refused = refusals.first();
+        QCOMPARE(refused.value("port").toInt(-1), 0);
+        QCOMPARE(refused.value("client").toString(),
+                 QString("127.0.0.1:50002"));
+        const QString reason = refused.value("reason").toString();
+        QVERIFY2(reason.contains(logged), qPrintable(reason));
+        QCOMPARE(QString::fromStdString(ack.notes()),
+                 "Port 0: " + reason + "\n");
+
+        // A start after it is another try
+        startTransmit(service, 0);
+        QCOMPARE(entries(dir, "refused").size(), 2);
+        QVERIFY(entries(dir, "start").isEmpty());
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
     void repeatedRefusalsAreCounted()
     {
         testNow = 0;

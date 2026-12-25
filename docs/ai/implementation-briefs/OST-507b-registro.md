@@ -172,3 +172,19 @@ La pidió la revisión automática de seguridad del commit `e655713` (2026-12-24
 **Tests, en rojo antes:** `oneClientDoesNotSpendTheLimitOfAnother`, `ownReadsDoNotHideTheReadOfALeasedPort`, `newPortIsNotANewClient` (una dirección con un puerto distinto en cada conexión no pasa de 60), `manyAddressesStayUnderTheTotal`, `failedLoginsShareOneCount` (muchas direcciones, 60 en total) y `skippedSaysWho` (`tst_auditlog`), `stopOfANewTransmitSaysWho` (`tst_myservice`).
 
 **Alcance:** `common/auditlog.{h,cpp}`, `server/myservice.cpp`, sus dos tests, y `docs/next/SAFETY.md` (Opus). Commit aparte, después de OST-507c, que trae `peerKey()`.
+
+## Mejora: lo que un límite rechaza al preparar la lista (F-43)
+
+La destapó la prueba en vivo del cierre de 4A (2026-12-25). Aprobada por el usuario el mismo día: «lo que recomiendo», a la pregunta de si drone apunta también los envíos que un límite rechaza al preparar la lista. Amplía lo aprobado arriba, que decía que un cambio negado que no es un arranque no se apunta.
+
+**El hueco:** `refused` solo sale de `startTransmit()`. La GUI y `ostinato-cli` piden antes `build`, `Safety/MaxRate`, `MaxPacketRate` y `AllowedTargets` rechazan ahí, y la CLI ni llega a pedir el arranque. Quien intenta un destino prohibido por el camino normal no deja más rastro que su reserva.
+
+**Cómo:** en `MyService::build()`, bajo el cerrojo del puerto que ya tiene, `logRefused()` con `safetyProblem()` si no está vacío.
+- Solo los límites. No la falta de memoria, un MAC sin resolver ni una reserva de otro: no dicen que alguien intentó algo que `drone.ini` prohíbe.
+- El mismo límite de 60 por minuto y dirección, que ya pone `logRefused()`.
+- Un arranque después del `build` rechazado deja otra entrada: son dos intentos.
+- Los puertos de motores externos no cambian: su `build` siempre va bien, y rechaza el arranque, que ya se apunta.
+
+**Test, en rojo antes:** `refusedBuildIsLogged` (`tst_myservice`): por tasa y por destino, una entrada con cliente y motivo, el mismo que recibe el cliente; por memoria y por reserva, ninguna. Con el registro apagado no cambia nada: `buildDoesNotHideTheRefusal`, que ya estaba.
+
+**Alcance:** `server/myservice.cpp`, `tests/tst_myservice.cpp`, `docs/next/{SAFETY,FINDINGS-1.3.0}.md`.

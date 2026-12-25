@@ -118,7 +118,7 @@ One line of JSON for each entry, in `audit-000001.jsonl`, `audit-000002.jsonl` a
 | `opened`, `closed` | drone starts, and ends in an orderly way | `version` |
 | `start` | just before a port sends | `port`, `port_name`, `engine`, `client` (address and port), `owner` of the lease if there is one, `mode`, `streams`, `streams_sha256`, and the destinations |
 | `stop` | that transmit is over | `port`, `result`, `client` if somebody stopped it, `error` if it failed |
-| `refused` | a start that drone did not take | `port`, `client`, `reason` |
+| `refused` | a start that drone did not take, or streams that a limit of `Safety/` refused when a client applied them, before any start | `port`, `client`, `reason` |
 | `lease`, `lease_released`, `lease_expired`, `lease_taken` | port leases | `ports`, `owner`, `client` (not in `lease_expired`); `ttl_ms` in `lease` |
 | `auth_failed` | a client with a wrong token, or without the one it needs | `client`; `wait_s` if it was refused because it had to wait |
 | `capture_start`, `capture_read` | a client starts a capture, or downloads one | `port`, `client`; `owner` if another client holds the lease |
@@ -128,7 +128,7 @@ One line of JSON for each entry, in `audit-000001.jsonl`, `audit-000002.jsonl` a
 - **`streams_sha256`** is the same for the same streams on the same port with the same version of drone. It says that two transmits sent the same, not what they sent.
 - **`skipped`**: of the events that a client can repeat without sending (all but `opened`, `closed`, `start` and `stop`), 60 a minute of each are written for each address, and the rest are counted in one entry, whose `client` is that address without its port (of an IPv6 one, the first half). The captures of a port that another client has leased have a count for each port, so that a client cannot hide one behind its own, unless 32 ports or more are leased: past 32 counts of an event, the rest share one more. So do all the `auth_failed` and all the `lease_expired`, and a `skipped` of that shared count has no `client`. The `stop` of a transmit that a lease cuts is always written. In all, some 2000 entries a minute of each event at most.
 - **`lost`**: how many entries before this one could not be written. **`cut_bytes`**: half a line that drone found at the end when it started, and removed.
-- **What is not in it:** tokens, the id of a lease, the content of a frame or of a capture, each renewal of a lease, the reads, the changes that are not a start, a capture that is stopped, and what emulated devices send by themselves.
+- **What is not in it:** tokens, the id of a lease, the content of a frame or of a capture, each renewal of a lease, the reads, the changes that are not a start (except streams that a limit refuses, as above), a capture that is stopped, and what emulated devices send by themselves.
 
 A `start` without its `stop`, followed by `opened`, means that drone did not end in an orderly way: it crashed, the power went off, or somebody killed it. On Windows this is always so with the drone that the GUI starts, because the GUI kills it when it closes.
 

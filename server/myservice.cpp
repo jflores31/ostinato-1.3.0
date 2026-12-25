@@ -1825,8 +1825,13 @@ void MyService::build(::google::protobuf::RpcController* controller,
     if (portInfo[portId]->isDirty())
         frameError = portInfo[portId]->updatePacketList();
     // Under the lock: another build would change the safety problem it reads
-    if (frameError)
+    if (frameError) {
         notes += frameValueErrorNotes(portId, frameError);
+        // A client that builds first may never ask for the start (F-43)
+        const QString &problem = portInfo[portId]->safetyProblem();
+        if (!problem.isEmpty())
+            logRefused(portId, controller, problem);
+    }
     portLock[portId]->unlock();
 
     if (frameError) {
