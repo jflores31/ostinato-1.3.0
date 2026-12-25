@@ -101,6 +101,7 @@ common/            protocols, protobuf messages, protocol config widgets (*.ui)
 rpc/               protobuf RPC layer
 server/            drone (drone.exe), drone.rc
   engines/         external engines: TRex (its Python script) and MoonGen (Lua template), installed in bin/engines/
+runner/            ostrunner: checks and runs scenarios against drone (ScenarioRunner, DroneClient), for ostinato-cli and the Controller; no Widgets, no command line
 cli/               ostinato-cli (ostinato-cli.exe): import, export, validate, ports, agents and run without the GUI, one JSON document each
 launcher/          Ostinato.exe / Drone.exe launchers of the distribution
 rust/              cargo workspace: crates/ost-capture (PCAP/PCAPNG/gzip reader), crates/ost-ffi (CXX bridge), fuzz/ (cargo-fuzz, outside the workspace)

@@ -4,8 +4,6 @@
 qt_add_executable(ostinato-cli
     clicommands.h
     clicommands.cpp
-    droneclient.h
-    droneclient.cpp
     main.cpp
 )
 # client/ for framecutwarning.h, a header without code of the GUI; server/ for
@@ -16,6 +14,7 @@ target_include_directories(ostinato-cli PRIVATE
     ${PROJECT_SOURCE_DIR}/server
     ${PROJECT_BINARY_DIR}/common/ostprotogui_autogen/include)
 target_link_libraries(ostinato-cli PRIVATE
+    ostrunner
     ostprotogui
     pbrpc
     ostproto

@@ -60,6 +60,7 @@ add_subdirectory(rpc)
 add_subdirectory(common)
 add_subdirectory(client)
 add_subdirectory(server)
+add_subdirectory(runner)
 add_subdirectory(cli)
 
 enable_testing()

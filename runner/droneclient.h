@@ -15,8 +15,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
-#ifndef _CLI_DRONE_CLIENT_H
-#define _CLI_DRONE_CLIENT_H
+#ifndef _RUNNER_DRONE_CLIENT_H
+#define _RUNNER_DRONE_CLIENT_H
 
 // One connection to a drone, with calls that wait for their reply
 
@@ -94,7 +94,7 @@ public:
     static QString leaseCode(const std::string &code);
 
     // Why the last connectTo(), call() or lease operation failed, as
-    // error.code of the CLI
+    // RunError::code
     QString errorCode() const { return errorCode_; }
     // The certificate drone showed, when it was not the pinned one
     QByteArray presentedSha256() const { return presented_; }

@@ -544,6 +544,15 @@ add_dependencies(tst_cli ostinato-cli)
 # than the limit of the presets
 set_tests_properties(tst_cli PROPERTIES TIMEOUT 600)
 
+# The scenario runner (runner/) against FakeDrone. Without ostprotogui and
+# Qt6::Widgets: that it links is what keeps them out of the runner
+ost_add_test(tst_scenariorunner
+    SOURCES fakedrone.h linkstubs.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
+    LIBS ostrunner ostproto pbrpc ostversion Qt6::Network)
+target_compile_definitions(tst_scenariorunner PRIVATE
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
+
 # Not a test: a tshark that sleeps or fails, for tst_pdmlimport (FAKE_TSHARK_MODE)
 add_executable(faketshark faketshark.cpp)
 

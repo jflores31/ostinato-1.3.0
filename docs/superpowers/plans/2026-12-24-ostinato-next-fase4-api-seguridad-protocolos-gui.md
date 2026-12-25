@@ -447,7 +447,7 @@ public:
 ### Cierre de 4A (Opus)
 - [x] `tst_txbench -median 7` frente a `f963b9a`. De paso, perfilar F-13 (copias en `frameValue`), que `FINDINGS-1.3.0.md` deja para esta fase: si pesa, tarea propia; si no, se cierra con el dato. **Hecho:** sin pérdidas (de -5,2 % a +0,8 %); F-13 no pesa (0,4 µs de 200), y lo que pesaba era un registro que nadie lee (F-41), ya corregido: listas de 3 a 13 veces más rápidas.
 - [x] En vivo, **con tu aprobación**: en el loopback, una reserva que caduca para el envío; un tope y un destino prohibido rechazan; el registro se verifica con la CLI. **Hecho (2026-12-25):** las tres cosas funcionan, y también el segundo token, la espera tras un token erróneo, drone lleno y un envío de 3 000 000 000 de ráfagas. Destapó F-43: lo que rechaza un tope no llegaba al registro si el cliente era la GUI o la CLI, ya corregido.
-- [ ] `SECURITY_MODEL.md`, `FINDINGS-1.3.0.md` y este plan al día. Pedirte permiso para push y PR.
+- [x] `SECURITY_MODEL.md`, `FINDINGS-1.3.0.md` y este plan al día. Pedirte permiso para push y PR. **Hecho (2026-12-25):** https://github.com/jflores31/ostinato-1.3.0/pull/7, sin fusionar.
 
 ---
 
@@ -482,6 +482,13 @@ public:
 **Decisiones:** es un traslado; el JSON y los códigos de salida de la CLI no cambian ni en un byte. `ostrunner` enlaza `ostproto` y `pbrpc`, no `ostprotogui` ni Widgets.
 
 **Tests:** los de `tst_cli`, **sin tocarlos**, son la prueba. Nuevos en `tst_scenariorunner`: `cancelStopsAndReleases`, `progressReportsEveryPort`, `twoRunsInTwoThreads`.
+
+**Hecho (2026-12-25).** Tres cosas distintas de lo escrito arriba:
+- `RunOptions::leases` no está todavía: lo añade OST-504a, que es quien lo usa.
+- `run --streams` tampoco se queda en la CLI: es la función `runStreams()`, con el mismo código que un escenario.
+- Un agente que no está en el mapa de `ScenarioRunner` no se conecta (`unknown_agent`), y se mira antes de la primera conexión: en la API, el documento lo escribe otro.
+
+Para OST-504a: no se pregunta por la cancelación durante las comprobaciones, la conexión ni la lectura final de contadores (unos 12 s como mucho), y cancelar antes de arrancar deja cambiados los puertos que ya se habían preparado.
 
 **Commit:** `refactor: scenario runner library shared by the CLI and the controller`
 

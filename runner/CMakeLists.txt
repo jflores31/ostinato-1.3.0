@@ -1,0 +1,14 @@
+# ostrunner: checks and runs scenarios against drone, without the command line.
+# No GUI: neither ostprotogui nor Widgets
+add_library(ostrunner STATIC
+    droneclient.h
+    droneclient.cpp
+    scenariorunner.h
+    scenariorunner.cpp
+)
+target_include_directories(ostrunner PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# client/ for framecutwarning.h, a header without code of the GUI
+target_include_directories(ostrunner PRIVATE ${PROJECT_SOURCE_DIR}/client)
+target_link_libraries(ostrunner
+    PUBLIC pbrpc ostproto
+    PRIVATE ostversion)

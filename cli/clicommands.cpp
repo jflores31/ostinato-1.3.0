@@ -18,24 +18,20 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "clicommands.h"
 
 #include "auditlog.h"
-#include "droneclient.h"
 #include "enginecapabilities.h"
 #include "framecutwarning.h"
 #include "ostmfileformat.h"
 #include "ostprotolib.h"
 #include "packet.h"
 #include "pcapfileformat.h"
-#include "ratelayers.h"
 #include "rpcframe.h"
 #include "rpctoken.h"
 #include "scenario.h"
+#include "scenariorunner.h"
 #include "schedulereport.h"
-#include "streamrandom.h"
 #include "version.h"
 
 #include <QCommandLineParser>
-#include <QElapsedTimer>
-#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
@@ -45,25 +41,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
-#include <QTimer>
 
-#include <algorithm>
 #include <cmath>
 #include <filesystem>
-#include <map>
 
 namespace {
 
-const int kConnectTimeoutMs = 4000;
-const int kPollMs = 100;
-const int kMaxStopMs = 5000;
-// drone copies the counters of the TX thread to the port once a second
-// (server/pcaptxstats.cpp): a reading is settled when the next one, 1.2 s
-// later, is the same
-const int kSettleMs = 1200;
-const int kSettleTries = 10;
 const size_t kMaxAgentBytes = 256 * 1024;   // of agent_json
-const QString kExactRatesFeature = QStringLiteral("exact_interleaved_rates");
 
 const char kUsage[] =
     "Usage:\n"
@@ -115,14 +99,42 @@ CliExit usage(QJsonObject &doc, const QString &message)
     return fail(doc, CliExit::Usage, "usage", message + " (see --help)");
 }
 
-// What the user must know of a command that goes on
-void addWarning(QJsonObject &doc, const QString &text)
+// The result of the runner in the document of a command: the only place that
+// translates one into the other. The warnings go after those it already has
+CliExit cliExit(const RunResult &result, QJsonObject &doc)
 {
-    if (text.isEmpty())
-        return;
-    const QString before = doc.value("warnings").toString();
-    doc["warnings"] = before.isEmpty() ? text.trimmed()
-                                       : before + '\n' + text.trimmed();
+    addWarning(doc, result.report.value("warnings").toString());
+    for (auto it = result.report.begin(); it != result.report.end(); ++it)
+        if (it.key() != "warnings")
+            doc.insert(it.key(), it.value());
+    if (!result.issues.isEmpty())
+        doc["issues"] = result.issues;
+
+    CliExit exit = CliExit::Ok;
+    switch (result.code) {
+    case RunCode::Ok:
+        return exit;
+    case RunCode::Input:
+        exit = CliExit::Input;
+        break;
+    case RunCode::Connection:
+        exit = CliExit::Connection;
+        break;
+    case RunCode::Timeout:
+        exit = CliExit::Timeout;
+        break;
+    case RunCode::Refused:
+    case RunCode::Cancelled: // the CLI does not cancel
+        exit = CliExit::Refused;
+        break;
+    }
+    fail(doc, exit, result.error.code, result.error.message);
+    QJsonObject error = doc["error"].toObject();
+    for (auto it = result.error.details.begin();
+            it != result.error.details.end(); ++it)
+        error.insert(it.key(), it.value());
+    doc["error"] = error;
+    return exit;
 }
 
 // Also when the names differ: case on Windows, links
@@ -264,46 +276,13 @@ CliExit readToken(const QCommandLineParser &parser, QJsonObject &doc,
     return CliExit::Ok;
 }
 
-CliExit droneFailure(const DroneClient &client, QJsonObject &doc,
-                     const QString &message)
+// A call to drone of this command that failed
+CliExit failedCall(const DroneClient &client, QJsonObject &doc,
+                   const QString &message)
 {
-    const bool refused = client.errorCode() == "drone_refused"
-        || !DroneClient::leaseCode(client.errorCode().toStdString()).isEmpty();
-    return fail(doc, refused ? CliExit::Refused : CliExit::Connection,
-                client.errorCode(), message);
-}
-
-CliExit connectDrone(DroneClient &client, const DroneAddress &address,
-                     const DroneAuth &auth, QJsonObject &doc)
-{
-    QString error;
-    if (client.connectTo(address, auth, kConnectTimeoutMs, &error))
-        return CliExit::Ok;
-    const CliExit exit = droneFailure(client, doc, error);
-    if (client.errorCode() == "tls_pin_mismatch") {
-        QJsonObject details = doc["error"].toObject();
-        details["pinned"] = QString::fromLatin1(auth.pinnedSha256);
-        details["presented"] = QString::fromLatin1(client.presentedSha256());
-        doc["error"] = details;
-    }
-    return exit;
-}
-
-// The ports of drone, with their configuration
-bool readPorts(DroneClient &client, OstProto::PortConfigList *ports,
-               QString *error)
-{
-    OstProto::PortIdList ids;
-    return client.call(&OstProto::OstService::Stub::getPortIdList,
-                       OstProto::Void(), &ids, error)
-        && client.call(&OstProto::OstService::Stub::getPortConfig, ids, ports,
-                       error);
-}
-
-QString transmitMode(const OstProto::Port &port)
-{
-    return port.transmit_mode() == OstProto::kInterleavedTransmit
-        ? "interleaved" : "sequential";
+    RunResult result;
+    droneFailure(client, result, message);
+    return cliExit(result, doc);
 }
 
 // The drone of --drone, connected
@@ -317,7 +296,9 @@ CliExit openDrone(const QCommandLineParser &parser, QJsonObject &doc,
         exit = readToken(parser, doc, &auth.token);
     if (exit != CliExit::Ok)
         return exit;
-    return connectDrone(client, address, auth, doc);
+    RunResult result;
+    connectDrone(client, address, auth, result);
+    return cliExit(result, doc);
 }
 
 CliExit portsCommand(const QCommandLineParser &parser, QJsonObject &doc)
@@ -330,20 +311,20 @@ CliExit portsCommand(const QCommandLineParser &parser, QJsonObject &doc)
     QString error;
     OstProto::PortConfigList ports;
     if (!readPorts(client, &ports, &error))
-        return droneFailure(client, doc, error);
+        return failedCall(client, doc, error);
     OstProto::PortIdList ids;
     for (const OstProto::Port &port : ports.port())
         *ids.add_port_id() = port.port_id();
     OstProto::PortStatsList stats; // for the link state
     if (!client.call(&OstProto::OstService::Stub::getStats, ids, &stats,
                      &error))
-        return droneFailure(client, doc, error);
+        return failedCall(client, doc, error);
     const bool manifests = client.grantedFeature(kRpcFeatureCapabilities);
     OstProto::PortCapabilitiesList capabilities;
     if (manifests
             && !client.call(&OstProto::OstService::Stub::getCapabilities, ids,
                             &capabilities, &error))
-        return droneFailure(client, doc, error);
+        return failedCall(client, doc, error);
 
     QJsonArray list;
     for (const OstProto::Port &port : ports.port()) {
@@ -400,7 +381,7 @@ CliExit agentsCommand(const QCommandLineParser &parser, QJsonObject &doc)
     if (client.grantedFeature(kRpcFeatureCapabilities)
             && !client.call(&OstProto::OstService::Stub::getCapabilities,
                             OstProto::PortIdList(), &reply, &error))
-        return droneFailure(client, doc, error);
+        return failedCall(client, doc, error);
 
     doc["agent"] = QJsonValue::Null;
     if (!reply.has_agent_json()) {
@@ -420,621 +401,6 @@ CliExit agentsCommand(const QCommandLineParser &parser, QJsonObject &doc)
     else
         addWarning(doc, "what drone says of itself is not a JSON object");
     return CliExit::Ok;
-}
-
-void waitMs(int ms)
-{
-    QEventLoop loop;
-    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
-    loop.exec();
-}
-
-// A call that answers an Ack; 'refusal' is the error.code of a kRpcError
-template <typename Request>
-CliExit ackCall(DroneClient &client,
-                void (OstProto::OstService::Stub::*method)(
-                    google::protobuf::RpcController *, const Request *,
-                    OstProto::Ack *, google::protobuf::Closure *),
-                const Request &request, QJsonObject &doc,
-                int timeoutMs = DroneClient::kCallTimeoutMs,
-                const char *refusal = "drone_refused")
-{
-    OstProto::Ack ack;
-    QString error;
-    if (!client.call(method, request, &ack, &error, timeoutMs))
-        return droneFailure(client, doc, error);
-    if (ack.status() != OstProto::Ack::kRpcSuccess) {
-        const QString lease = DroneClient::leaseCode(ack.error_code());
-        if (lease == "lease_expired")
-            client.setLeaseLost();
-        return fail(doc, CliExit::Refused,
-                    lease.isEmpty() ? QString(refusal) : lease,
-                    QString::fromStdString(ack.notes()));
-    }
-    return CliExit::Ok;
-}
-
-CliExit readPortStats(DroneClient &client, quint32 portId,
-                      OstProto::PortStats *stats, QJsonObject &doc)
-{
-    OstProto::PortIdList ids;
-    ids.add_port_id()->set_id(portId);
-    OstProto::PortStatsList list;
-    QString error;
-    if (!client.call(&OstProto::OstService::Stub::getStats, ids, &list,
-                     &error))
-        return droneFailure(client, doc, error);
-    if (list.port_stats_size() != 1) // drone leaves out unknown ports
-        return fail(doc, CliExit::Refused, "drone_refused",
-                    "drone has no stats for the port");
-    *stats = list.port_stats(0);
-    return CliExit::Ok;
-}
-
-// One port of a run
-struct Target
-{
-    DroneClient *client = nullptr;
-    QString agent;              // of a scenario; empty for --streams
-    QString wanted;             // the id or the name of the port
-    OstProto::Port port;        // as drone has it
-    OstProto::TransmitMode mode = OstProto::kSequentialTransmit; // to set
-    bool exactRates = false;    // to set, as the mode
-    OstProto::StreamConfigList streams;
-    OstProto::StreamIdList old; // the streams it has
-    OstProto::PortStats before, stats;
-    double seconds = 0;
-    bool started = false;
-    bool streamStats = false;   // of the scenario: turned on and reported
-    bool receive = false;       // and nothing else: it is not started
-    bool externalEngine = false; // as the manifest of the port says
-};
-
-// The port a failure of a scenario is about; --streams has only one
-CliExit named(const Target &t, CliExit exit, QJsonObject &doc)
-{
-    if (exit != CliExit::Ok && !t.agent.isEmpty()) {
-        QJsonObject error = doc["error"].toObject();
-        error["agent"] = t.agent.left(200);
-        if (!t.wanted.isEmpty())
-            error["port"] = t.wanted.left(200);
-        doc["error"] = error;
-    }
-    return exit;
-}
-
-OstProto::PortIdList portIdList(const Target &t)
-{
-    OstProto::PortIdList list;
-    *list.add_port_id() = t.port.port_id();
-    return list;
-}
-
-CliExit findPort(Target &t, QJsonObject &doc)
-{
-    QString error;
-    OstProto::PortConfigList ports;
-    if (!readPorts(*t.client, &ports, &error))
-        return droneFailure(*t.client, doc, error);
-
-    // A number is an id, anything else the exact name
-    bool isId = false;
-    const uint wantedId = t.wanted.toUInt(&isId);
-    for (const OstProto::Port &port : ports.port()) {
-        if (isId ? port.port_id().id() == wantedId
-                 : QString::fromStdString(port.name()) == t.wanted) {
-            t.port = port;
-            t.mode = port.transmit_mode();
-            t.exactRates = port.exact_interleaved_rates();
-            return CliExit::Ok;
-        }
-    }
-    return fail(doc, CliExit::Input, "port_not_found",
-                "drone has no port " + t.wanted.left(200));
-}
-
-// The port is free to take the streams
-CliExit checkIdle(Target &t, bool replaceStreams, QJsonObject &doc)
-{
-    const CliExit exit =
-        readPortStats(*t.client, t.port.port_id().id(), &t.before, doc);
-    if (exit != CliExit::Ok)
-        return exit;
-    // Before the transmit, and also for a port that only receives: drone
-    // does not let us clear its stream statistics
-    if (t.before.state().has_lease_owner())
-        return fail(doc, CliExit::Refused, "port_leased",
-                    QStringLiteral("the port is leased by \"%1\"").arg(
-                        QString::fromStdString(t.before.state().lease_owner())
-                            .left(200)));
-    if (t.before.state().is_transmit_on())
-        return fail(doc, CliExit::Refused, "port_busy",
-                    "the port is transmitting");
-    if (t.receive) // its streams stay
-        return CliExit::Ok;
-    QString error;
-    if (!t.client->call(&OstProto::OstService::Stub::getStreamIdList,
-                        t.port.port_id(), &t.old, &error))
-        return droneFailure(*t.client, doc, error);
-    if (t.old.stream_id_size() && !replaceStreams)
-        return fail(doc, CliExit::Refused, "port_has_streams",
-                    "the port has streams: --replace-streams deletes them");
-    return CliExit::Ok;
-}
-
-// Replaces the streams of the port and builds them
-CliExit setUp(Target &t, QJsonObject &doc)
-{
-    using Stub = OstProto::OstService::Stub;
-    DroneClient &client = *t.client;
-    CliExit exit = CliExit::Ok;
-    const bool newMode = t.mode != t.port.transmit_mode();
-    const bool turnOn = t.streamStats && !t.port.is_tracking_stream_stats();
-    const bool newExact = t.exactRates != t.port.exact_interleaved_rates();
-    if (newMode || newExact || turnOn) {
-        OstProto::PortConfigList config;
-        OstProto::Port *port = config.add_port();
-        *port->mutable_port_id() = t.port.port_id();
-        if (newMode)
-            port->set_transmit_mode(t.mode);
-        if (newExact)
-            port->set_exact_interleaved_rates(t.exactRates);
-        if (turnOn)
-            port->set_is_tracking_stream_stats(true);
-        exit = ackCall(client, &Stub::modifyPort, config, doc);
-        if (exit != CliExit::Ok)
-            return exit;
-    }
-    if (turnOn) { // drone answers the same if they did not start
-        OstProto::PortConfigList now;
-        QString error;
-        if (!client.call(&Stub::getPortConfig, portIdList(t), &now, &error))
-            return droneFailure(client, doc, error);
-        if (now.port_size() != 1 || !now.port(0).is_tracking_stream_stats())
-            return fail(doc, CliExit::Refused, "no_stream_stats",
-                        "drone could not turn on the stream statistics of "
-                        "the port");
-    }
-    if (t.receive)
-        return exit;
-
-    OstProto::StreamIdList added;
-    *added.mutable_port_id() = t.port.port_id();
-    *t.streams.mutable_port_id() = t.port.port_id();
-    for (int i = 0; i < t.streams.stream_size(); i++) {
-        OstProto::Stream *stream = t.streams.mutable_stream(i);
-        stream->mutable_stream_id()->set_id(quint32(i + 1));
-        stream->mutable_core()->set_ordinal(quint32(i));
-        *added.add_stream_id() = stream->stream_id();
-    }
-    OstProto::BuildConfig build;
-    *build.mutable_port_id() = t.port.port_id();
-
-    if (t.old.stream_id_size())
-        exit = ackCall(client, &Stub::deleteStream, t.old, doc);
-    if (exit == CliExit::Ok)
-        exit = ackCall(client, &Stub::addStream, added, doc);
-    if (exit == CliExit::Ok)
-        exit = ackCall(client, &Stub::modifyStream, t.streams, doc,
-                       DroneClient::kBuildTimeoutMs);
-    if (exit == CliExit::Ok)
-        exit = ackCall(client, &Stub::resolveDeviceNeighbors, portIdList(t),
-                       doc);
-    if (exit == CliExit::Ok)
-        exit = ackCall(client, &Stub::build, build, doc,
-                       DroneClient::kBuildTimeoutMs, "build_failed");
-    return exit;
-}
-
-// Reads the counters of the ports again until they stop, from the reading in
-// 'reading'; one wait serves them all
-CliExit settlePortStats(QList<Target> &targets,
-                        OstProto::PortStats Target::*reading, QJsonObject &doc)
-{
-    QList<bool> settled; // a port that only receives has nothing to wait for
-    for (const Target &t : targets)
-        settled << t.receive;
-    for (int i = 0; i < kSettleTries && settled.contains(false); i++) {
-        waitMs(kSettleMs);
-        for (qsizetype j = 0; j < targets.size(); j++) {
-            if (settled.at(j))
-                continue;
-            Target &t = targets[j];
-            OstProto::PortStats &stats = t.*reading;
-            const OstProto::PortStats last = stats;
-            const CliExit exit = readPortStats(
-                *t.client, t.port.port_id().id(), &stats, doc);
-            if (exit != CliExit::Ok)
-                return named(t, exit, doc);
-            settled[j] = stats.tx_pkts() == last.tx_pkts()
-                && stats.tx_bytes() == last.tx_bytes()
-                && stats.tx_attempts() == last.tx_attempts()
-                && stats.tx_failures() == last.tx_failures();
-        }
-    }
-    return CliExit::Ok;
-}
-
-// What drone counted of the sequence numbers of a stream; null if it has none
-QJsonValue sequenceCounts(const OstProto::StreamStats &s)
-{
-    if (!s.has_rx_unique())
-        return QJsonValue::Null;
-
-    static const char *const kGapSizes[] = {"1", "2-3", "4-7", "8-15", "16+"};
-    QJsonObject gaps;
-    for (int i = 0; i < int(std::size(kGapSizes)); i++)
-        gaps[kGapSizes[i]] = qint64(
-            i < s.rx_gap_histogram_size() ? s.rx_gap_histogram(i) : 0);
-    return QJsonObject{
-        {"unique", qint64(s.rx_unique())},
-        {"duplicates", qint64(s.rx_duplicates())},
-        {"reordered", qint64(s.rx_reordered())},
-        {"max_reorder_depth", qint64(s.rx_max_reorder_depth())},
-        {"late", qint64(s.rx_late())},
-        {"stale", qint64(s.rx_stale())},
-        {"gaps", gaps}};
-}
-
-// The latency of the samples of a stream; null if there is none
-QJsonValue latencyStats(const OstProto::StreamStats &s)
-{
-    if (!s.latency_samples())
-        return QJsonValue::Null;
-
-    // null: too few samples for it
-    const auto orNull = [](bool has, quint64 ns) {
-        return has ? QJsonValue(qint64(ns)) : QJsonValue(QJsonValue::Null);
-    };
-    QJsonValue ipdv(QJsonValue::Null);
-    if (s.has_ipdv_min())
-        ipdv = QJsonObject{
-            {"min_ns", qint64(s.ipdv_min())},
-            {"max_ns", qint64(s.ipdv_max())},
-            {"p99_abs_ns", orNull(s.has_ipdv_p99_abs(), s.ipdv_p99_abs())}};
-    return QJsonObject{
-        {"samples", qint64(s.latency_samples())},
-        {"min_ns", qint64(s.latency_min())},
-        {"max_ns", qint64(s.latency_max())},
-        {"stddev_ns", s.latency_stddev()},
-        {"p50_ns", orNull(s.has_latency_p50(), s.latency_p50())},
-        {"p95_ns", orNull(s.has_latency_p95(), s.latency_p95())},
-        {"p99_ns", orNull(s.has_latency_p99(), s.latency_p99())},
-        {"p999_ns", orNull(s.has_latency_p999(), s.latency_p999())},
-        {"ipdv", ipdv},
-        {"timestamp_source", QString::fromStdString(s.timestamp_source())}};
-}
-
-OstProto::StreamGuidList allStreams(const Target &t)
-{
-    OstProto::StreamGuidList guids; // no guid: all those of the port
-    *guids.mutable_port_id_list() = portIdList(t);
-    return guids;
-}
-
-// The stream stats of the port; of one that reports them, once what it has
-// received of its streams stops growing (not the counters of the port: any
-// traffic changes them)
-CliExit readStreamStats(Target &t, OstProto::StreamStatsList *stats,
-                        QJsonObject &doc)
-{
-    std::optional<std::pair<quint64, quint64>> last;
-    for (int i = 0; i < kSettleTries; i++) {
-        if (i)
-            waitMs(kSettleMs);
-        QString error;
-        if (!t.client->call(&OstProto::OstService::Stub::getStreamStats,
-                            allStreams(t), stats, &error))
-            return droneFailure(*t.client, doc, error);
-        if (!t.streamStats)
-            break;
-        std::pair<quint64, quint64> received{0, 0};
-        for (const OstProto::StreamStats &s : stats->stream_stats()) {
-            received.first += s.rx_pkts();
-            received.second += s.rx_bytes();
-        }
-        if (last == received)
-            break;
-        last = received;
-    }
-    return CliExit::Ok;
-}
-
-// What was asked of the port and what it did; null without the duration of
-// drone (1.3.0, or a port that did not stop)
-QJsonValue rateReport(const Target &t)
-{
-    const OstProto::PortStats &stats = t.stats;
-    const OstProto::PortStats &before = t.before;
-    const double seconds = stats.tx_duration();
-    if (!(seconds > 0))
-        return QJsonValue::Null;
-
-    const quint64 sent = (stats.tx_attempts() - before.tx_attempts())
-        - (stats.tx_failures() - before.tx_failures());
-    const double achieved = double(sent) / seconds;
-    const std::optional<double> target = targetPps(t.streams, t.mode);
-    QJsonValue deviation(QJsonValue::Null);
-    if (target && sent >= 100) // under that, one packet is over 1 %
-        deviation = 100 * (achieved - *target) / *target;
-
-    const RateLayers layers = rateLayers(stats.tx_pkts() - before.tx_pkts(),
-                                         stats.tx_bytes() - before.tx_bytes(),
-                                         l2HeaderBytes(t.streams));
-    const auto bps = [seconds](quint64 bytes) {
-        return 8 * double(bytes) / seconds;
-    };
-
-    QJsonValue windows(QJsonValue::Null);
-    if (stats.tx_windows())
-        windows = QJsonObject{
-            {"count", qint64(stats.tx_windows())},
-            {"min_pps", stats.tx_window_pps_min()},
-            {"max_pps", stats.tx_window_pps_max()}};
-
-    return QJsonObject{
-        {"target_pps", target ? QJsonValue(*target) : QJsonValue::Null},
-        {"achieved_pps", achieved},
-        {"deviation_percent", deviation},
-        {"achieved_bps", QJsonObject{
-            {"l1", bps(layers.l1)},
-            {"l2", bps(layers.l2)},
-            {"l3", layers.l3 ? QJsonValue(bps(*layers.l3))
-                             : QJsonValue::Null}}},
-        {"windows", windows}};
-}
-
-// What a port that has stopped sent, or what one that only receives got
-CliExit portResult(Target &t, QJsonObject *result, QJsonObject &doc)
-{
-    OstProto::StreamStatsList streamStats;
-    CliExit exit = readStreamStats(t, &streamStats, doc);
-    if (exit == CliExit::Ok && t.receive)
-        exit = readPortStats(*t.client, t.port.port_id().id(), &t.stats, doc);
-    if (exit != CliExit::Ok)
-        return named(t, exit, doc);
-
-    QJsonArray perStream;
-    double measured = 0; // by drone, when it keeps stream stats
-    for (const OstProto::StreamStats &s : streamStats.stream_stats()) {
-        measured = qMax(measured, s.tx_duration());
-        perStream.append(QJsonObject{
-            {"guid", qint64(s.stream_guid().id())},
-            {"tx_pkts", qint64(s.tx_pkts())},
-            {"tx_bytes", qint64(s.tx_bytes())},
-            {"rx_pkts", qint64(s.rx_pkts())},
-            {"rx_bytes", qint64(s.rx_bytes())},
-            {"tx_duration", s.tx_duration()},
-            {"latency", qint64(s.latency())},
-            {"jitter", qint64(s.jitter())},
-            {"sequence", sequenceCounts(s)},
-            {"latency_stats", latencyStats(s)}});
-    }
-
-    const OstProto::PortStats &stats = t.stats;
-    const OstProto::PortStats &before = t.before;
-    QJsonObject &r = *result;
-    if (!t.agent.isEmpty())
-        r["agent"] = t.agent;
-    r["port"] = QJsonObject{
-        {"id", qint64(t.port.port_id().id())},
-        {"name", QString::fromStdString(t.port.name())}};
-    r["stream_stats"] = perStream;
-    if (!t.agent.isEmpty())
-        r["role"] = t.receive ? "receive" : "transmit";
-    if (t.receive) {
-        r["rx_pkts"] = qint64(stats.rx_pkts() - before.rx_pkts());
-        r["rx_bytes"] = qint64(stats.rx_bytes() - before.rx_bytes());
-        return CliExit::Ok;
-    }
-    OstProto::Port sent = t.port;
-    sent.set_transmit_mode(t.mode);
-    r["transmit_mode"] = transmitMode(sent);
-    r["streams"] = t.streams.stream_size();
-    r["tx_pkts"] = qint64(stats.tx_pkts() - before.tx_pkts());
-    r["tx_bytes"] = qint64(stats.tx_bytes() - before.tx_bytes());
-    // null: a 1.3.0 drone does not count them, which is not zero failures
-    r["tx_attempts"] = stats.has_tx_attempts()
-        ? QJsonValue(qint64(stats.tx_attempts() - before.tx_attempts()))
-        : QJsonValue(QJsonValue::Null);
-    r["tx_failures"] = stats.has_tx_failures()
-        ? QJsonValue(qint64(stats.tx_failures() - before.tx_failures()))
-        : QJsonValue(QJsonValue::Null);
-    r["tx_seconds"] = stats.tx_duration() > 0 ? stats.tx_duration()
-        : measured > 0 ? measured : t.seconds;
-    r["rate"] = rateReport(t);
-    return CliExit::Ok;
-}
-
-// A failure of the drone of 't', not of one of its ports
-CliExit droneNamed(const Target &t, CliExit exit, QJsonObject &doc)
-{
-    Target drone;
-    drone.agent = t.agent;
-    return named(drone, exit, doc);
-}
-
-// One lease per drone, of the ports that send through it
-CliExit acquireLeases(const QList<Target> &targets, const QString &input,
-                      QJsonObject &doc)
-{
-    // The other users of the drone see it: the file without its path
-    const QString owner =
-        QStringLiteral("ostinato-cli: ") + QFileInfo(input).fileName();
-    for (const Target &t : targets) {
-        DroneClient &client = *t.client;
-        if (t.receive || client.holdsLease()
-                || !client.grantedFeature(kRpcFeatureLeases))
-            continue;
-        OstProto::PortIdList ports;
-        for (const Target &other : targets)
-            if (other.client == t.client && !other.receive)
-                *ports.add_port_id() = other.port.port_id();
-        QString error;
-        if (!client.acquireLease(ports, owner, &error))
-            return droneNamed(t, droneFailure(client, doc, error), doc);
-    }
-    return CliExit::Ok;
-}
-
-// The last check of a run: a lease that ended before it is released means
-// drone stopped the ports, so there are no results
-CliExit releaseLeases(const QList<Target> &targets, CliExit exit,
-                      QList<QJsonObject> *results, QJsonObject &doc)
-{
-    for (const Target &t : targets) {
-        if (!t.client->holdsLease())
-            continue;
-        QString error;
-        const bool released = t.client->releaseLease(&error);
-        if (released || (exit != CliExit::Ok && exit != CliExit::Timeout))
-            continue;
-        if (t.client->errorCode() == "lease_expired") {
-            results->clear();
-            exit = droneNamed(t, droneFailure(*t.client, doc, error), doc);
-        } else {
-            addWarning(doc, "the lease was not released: " + error);
-        }
-    }
-    return exit;
-}
-
-// A leased port is stopped only once drone confirms the lease: it may be
-// somebody else's by now
-CliExit stopPort(const Target &t, QJsonObject &doc,
-                 int timeoutMs = DroneClient::kCallTimeoutMs)
-{
-    QString error;
-    const CliExit exit =
-        t.client->holdsLease() && !t.client->renewLease(timeoutMs, &error)
-            ? droneFailure(*t.client, doc, error)
-            : ackCall(*t.client, &OstProto::OstService::Stub::stopTransmit,
-                      portIdList(t), doc, timeoutMs);
-    if (exit != CliExit::Ok)
-        t.client->keepLease();
-    return exit;
-}
-
-// Starts the ports, which are set up, and waits until they stop or the timeout
-// passes; *results gets one object per port
-CliExit transmit(QList<Target> &targets, int timeoutSeconds,
-                 QList<QJsonObject> *results, QJsonObject &doc)
-{
-    using Stub = OstProto::OstService::Stub;
-    // The transmission before may have just ended
-    CliExit exit = settlePortStats(targets, &Target::before, doc);
-    if (exit != CliExit::Ok)
-        return exit;
-    // What only receives counts from here
-    for (Target &t : targets) {
-        if (!t.receive)
-            continue;
-        exit = readPortStats(*t.client, t.port.port_id().id(), &t.before, doc);
-        if (exit == CliExit::Ok)
-            exit = ackCall(*t.client, &Stub::clearStreamStats, allStreams(t),
-                           doc);
-        if (exit != CliExit::Ok)
-            return named(t, exit, doc);
-    }
-    for (Target &t : targets) {
-        if (t.receive)
-            continue;
-        t.started = true; // a refusal may come with the port already sending
-        exit = ackCall(*t.client, &Stub::startTransmit, portIdList(t), doc);
-        if (exit != CliExit::Ok)
-            return named(t, exit, doc);
-        t.stats.mutable_state()->set_is_transmit_on(true); // until read
-    }
-
-    const auto isOn = [](const Target &t) {
-        return t.stats.state().is_transmit_on();
-    };
-    const auto anyOn = [&] {
-        return std::any_of(targets.cbegin(), targets.cend(), isOn);
-    };
-    QElapsedTimer clock;
-    clock.start();
-    const auto poll = [&] {
-        waitMs(kPollMs);
-        // Of every drone: a lease lasts until the results are read
-        for (const Target &t : targets)
-            if (t.client->leaseLost())
-                return droneNamed(t, fail(doc, CliExit::Refused,
-                    "lease_expired",
-                    "the lease expired or was taken away"), doc);
-        for (Target &t : targets) {
-            if (!isOn(t))
-                continue;
-            const CliExit read = readPortStats(
-                *t.client, t.port.port_id().id(), &t.stats, doc);
-            if (read != CliExit::Ok)
-                return named(t, read, doc);
-            // an external engine that broke, or drone's limit of time
-            if (!isOn(t) && t.stats.has_tx_error())
-                return named(t, fail(doc, CliExit::Refused,
-                    t.externalEngine ? "engine_failed" : "transmit_stopped",
-                    QString::fromStdString(t.stats.tx_error())), doc);
-            if (!isOn(t) && t.seconds == 0)
-                t.seconds = clock.elapsed() / 1000.0;
-        }
-        return CliExit::Ok;
-    };
-    do {
-        exit = poll();
-        if (exit != CliExit::Ok)
-            return exit;
-    } while (anyOn() && clock.elapsed() < timeoutSeconds * 1000LL);
-
-    const bool timedOut = anyOn();
-    for (Target &t : targets) {
-        if (!isOn(t))
-            continue;
-        exit = stopPort(t, doc);
-        if (exit != CliExit::Ok)
-            return named(t, exit, doc);
-        t.seconds = clock.elapsed() / 1000.0;
-    }
-    clock.restart();
-    while (anyOn() && clock.elapsed() < kMaxStopMs) {
-        exit = poll();
-        if (exit != CliExit::Ok)
-            return exit;
-    }
-
-    exit = settlePortStats(targets, &Target::stats, doc);
-    if (exit != CliExit::Ok)
-        return exit;
-    for (Target &t : targets) {
-        QJsonObject result;
-        exit = portResult(t, &result, doc);
-        if (exit != CliExit::Ok)
-            return exit;
-        results->append(result);
-    }
-    if (timedOut) {
-        QString message = QStringLiteral("the transmission did not end in %1 s")
-            .arg(timeoutSeconds);
-        if (anyOn())
-            message += " and drone has not stopped it";
-        // Released, those ports would go on sending with no owner
-        for (const Target &t : targets)
-            if (isOn(t))
-                t.client->keepLease();
-        return fail(doc, CliExit::Timeout, "timeout", message);
-    }
-    return CliExit::Ok;
-}
-
-// A failed run of several ports does not leave the others sending
-void stopStarted(const QList<Target> &targets)
-{
-    for (const Target &t : targets) {
-        if (!t.started)
-            continue;
-        QJsonObject ignored; // the failure that counts is in the document
-        // Not the time of a call: a drone that hangs delays the other stops
-        stopPort(t, ignored, kMaxStopMs);
-    }
 }
 
 CliExit timeoutOption(const QCommandLineParser &parser, QJsonObject &doc,
@@ -1074,24 +440,12 @@ CliExit writeReport(QSaveFile &report, CliExit exit, QJsonObject &doc)
     return exit;
 }
 
-// A document the ports cannot send, with what is wrong with it
-CliExit invalidDocument(QJsonObject &doc, const QList<ValidationIssue> &issues,
-                        const char *code, const QString &message)
+// A scenario that cannot be run, with what is wrong with it
+CliExit refuseScenario(const QList<ValidationIssue> &issues, QJsonObject &doc)
 {
-    QJsonArray list;
-    for (const ValidationIssue &issue : issues)
-        list.append(QJsonObject{{"code", issue.code},
-                                {"field", issue.field},
-                                {"reason", issue.reason},
-                                {"recommendation", issue.recommendation}});
-    doc["issues"] = list;
-    return fail(doc, CliExit::Input, code, message);
-}
-
-CliExit invalidScenario(QJsonObject &doc, const QList<ValidationIssue> &issues)
-{
-    return invalidDocument(doc, issues, "invalid_scenario",
-                           "the scenario cannot be run: see issues");
+    RunResult result;
+    invalidScenario(result, issues);
+    return cliExit(result, doc);
 }
 
 CliExit readScenario(const QString &path, Scenario *scenario, QJsonObject &doc)
@@ -1104,98 +458,8 @@ CliExit readScenario(const QString &path, Scenario *scenario, QJsonObject &doc)
     const auto read =
         scenarioFromJson(file.read(kMaxScenarioBytes + 1), &issues);
     if (!read)
-        return invalidScenario(doc, issues);
+        return refuseScenario(issues, doc);
     *scenario = *read;
-    return CliExit::Ok;
-}
-
-// The agents of a scenario, one connection each
-using Agents = std::map<QString, DroneClient>;
-
-// What the engine of the port can do: that of 1.3.0 if drone does not say
-CliExit portEngine(Target &t, EngineCapabilities *engine, QJsonObject &doc)
-{
-    *engine = legacyCapabilities();
-    if (!t.client->grantedFeature(kRpcFeatureCapabilities))
-        return CliExit::Ok;
-    OstProto::PortCapabilitiesList capabilities;
-    QString error;
-    if (!t.client->call(&OstProto::OstService::Stub::getCapabilities,
-                        portIdList(t), &capabilities, &error))
-        return droneFailure(*t.client, doc, error);
-    const quint32 portId = t.port.port_id().id();
-    QString warning;
-    *engine = portCapabilities(capabilities, portId, &warning);
-    t.externalEngine = engine->engineId != "pcap";
-    if (!warning.isEmpty())
-        addWarning(doc, (t.agent.isEmpty() ? QString() : t.agent + ' ')
-                            + QStringLiteral("port %1: %2")
-                                  .arg(portId).arg(warning));
-    return CliExit::Ok;
-}
-
-// A stream with what the engine does not have is not sent at all. Lengths out
-// of range are not looked at: they are sent cut, with a warning
-CliExit checkFeatures(Target &t, QJsonObject &doc)
-{
-    EngineCapabilities engine;
-    const CliExit exit = portEngine(t, &engine, doc);
-    if (exit != CliExit::Ok)
-        return exit;
-    const QList<ValidationIssue> issues = refusedStreams(engine, t.streams);
-    if (issues.isEmpty())
-        return CliExit::Ok;
-    return invalidDocument(doc, issues, "invalid_streams",
-                           "the port cannot send the streams: see issues");
-}
-
-// The speed and the capabilities of the port against its part of the scenario:
-// the streams to send go to t.streams, what does not fit to *issues
-CliExit checkFit(Target &t, const ScenarioPort &wanted, qsizetype index,
-                 std::optional<quint64> seed, QList<ValidationIssue> *issues,
-                 QJsonObject &doc)
-{
-    EngineCapabilities engine;
-    const CliExit exit = portEngine(t, &engine, doc);
-    if (exit != CliExit::Ok)
-        return exit;
-
-    if (t.receive) // nothing to send, and it keeps its mode
-        return CliExit::Ok;
-
-    const QString at = QStringLiteral("ports[%1].").arg(index);
-    QList<ValidationIssue> found;
-    t.mode = wanted.mode;
-    // The same stream_id on two ports must not send the same frames
-    std::optional<quint64> portSeed;
-    if (seed)
-        portSeed = streamSeed(*seed, quint32(index));
-    t.streams = scenarioStreams(wanted, t.port.speed(), &found, portSeed);
-    for (ValidationIssue &issue : found)
-        issue.field.prepend(at);
-    OstProto::Port asked = t.port;
-    asked.set_transmit_mode(wanted.mode);
-    if (!engine.transmitModes.contains(transmitMode(asked)))
-        found.append({"unsupported_feature", at + "transmit_mode",
-                      "the engine of the port does not have the mode",
-                      "use another transmit_mode"});
-    // A drone without it is not sent the field
-    if (engine.features.contains(kExactRatesFeature)) {
-        if (wanted.mode == OstProto::kInterleavedTransmit)
-            t.exactRates = wanted.exactRates;
-    } else if (wanted.exactRates) {
-        found.append({"unsupported_feature", at + "exact_rates",
-                      "the engine of the port does not have exact rates",
-                      "remove exact_rates"});
-    }
-    for (ValidationIssue issue : validateStreams(engine, t.streams)) {
-        // "stream[i].x" of the list is "streams[i].stream.x" of the document
-        const qsizetype end = issue.field.indexOf(']');
-        issue.field = at + "streams[" + issue.field.mid(7, end - 7)
-            + "].stream." + issue.field.mid(end + 2);
-        found.append(issue);
-    }
-    issues->append(found.mid(0, kMaxValidationIssues - issues->size()));
     return CliExit::Ok;
 }
 
@@ -1237,57 +501,16 @@ CliExit checkTokenAgents(const QCommandLineParser &parser,
     return exit;
 }
 
-// Connects to the agents and checks every port; nothing is changed. A run also
-// needs the ports to be free
-CliExit checkScenario(const QCommandLineParser &parser,
-                      const Scenario &scenario, const DroneAuth &auth,
-                      bool forRun, Agents &agents, QList<Target> *targets,
-                      QJsonObject &doc)
+// The same connection for every agent of the scenario
+QHash<QString, DroneAuth> agentAuths(const Scenario &scenario,
+                                     const DroneAuth &auth)
 {
-    const CliExit allowed = checkTokenAgents(parser, scenario, auth, doc);
-    if (allowed != CliExit::Ok)
-        return allowed;
-
-    QList<ValidationIssue> issues;
-    for (qsizetype p = 0; p < scenario.ports.size(); p++) {
-        const ScenarioPort &wanted = scenario.ports.at(p);
-        Target t;
-        t.agent = wanted.agent;
-        const auto [agent, added] = agents.try_emplace(wanted.agent);
-        t.client = &agent->second;
-        CliExit exit = CliExit::Ok;
-        if (added) {
-            DroneAddress address; // checked when the scenario was read
-            parseAgentAddress(wanted.agent, &address.host, &address.port);
-            exit = connectDrone(*t.client, address, auth, doc);
-            if (exit != CliExit::Ok)
-                return named(t, exit, doc);
-        }
-        t.wanted = wanted.port;
-        t.streamStats = wanted.streamStats;
-        t.receive = wanted.receiveOnly();
-        exit = findPort(t, doc);
-        if (exit == CliExit::Ok && forRun)
-            exit = checkIdle(t, parser.isSet("replace-streams"), doc);
-        if (exit == CliExit::Ok)
-            exit = checkFit(t, wanted, p, scenario.seed, &issues, doc);
-        if (exit != CliExit::Ok)
-            return named(t, exit, doc);
-
-        // Also when one entry has its id and the other its name
-        const bool twice = std::any_of(
-            targets->cbegin(), targets->cend(), [&](const Target &other) {
-                return other.client == t.client
-                    && other.port.port_id().id() == t.port.port_id().id();
-            });
-        if (twice && issues.size() < kMaxValidationIssues)
-            issues.append({"duplicate_port",
-                           QStringLiteral("ports[%1].port").arg(p),
-                           "the port is in the document twice",
-                           "join its streams"});
-        targets->append(std::move(t));
-    }
-    return issues.isEmpty() ? CliExit::Ok : invalidScenario(doc, issues);
+    // shortcut: one token and one pin for every agent; take them per agent
+    // when a scenario spans drones that do not share them
+    QHash<QString, DroneAuth> agents;
+    for (const ScenarioPort &port : scenario.ports)
+        agents.insert(port.agent, auth);
+    return agents;
 }
 
 CliExit validateCommand(const QCommandLineParser &parser, QJsonObject &doc)
@@ -1304,10 +527,10 @@ CliExit validateCommand(const QCommandLineParser &parser, QJsonObject &doc)
     if (exit == CliExit::Ok)
         exit = readScenario(parser.positionalArguments().at(0), &scenario, doc);
     if (exit == CliExit::Ok && online) {
-        Agents agents;
-        QList<Target> targets;
-        exit = checkScenario(parser, scenario, auth, false, agents, &targets,
-                             doc);
+        exit = checkTokenAgents(parser, scenario, auth, doc);
+        if (exit == CliExit::Ok)
+            exit = cliExit(ScenarioRunner(agentAuths(scenario, auth))
+                               .check(scenario), doc);
     }
     if (exit != CliExit::Ok)
         return exit;
@@ -1362,7 +585,7 @@ CliExit scheduleCommand(const QCommandLineParser &parser, QJsonObject &doc)
         issues.append(found.mid(0, kMaxValidationIssues - issues.size()));
     }
     if (!issues.isEmpty())
-        return invalidScenario(doc, issues);
+        return refuseScenario(issues, doc);
     if (interleaved.isEmpty())
         return fail(doc, CliExit::Input, "no_interleaved_port",
                     "no port of the scenario is interleaved");
@@ -1437,6 +660,19 @@ CliExit scheduleCommand(const QCommandLineParser &parser, QJsonObject &doc)
     return CliExit::Ok;
 }
 
+// Of run; 'input' is the file of --scenario or --streams
+RunOptions runOptions(const QCommandLineParser &parser, const QString &input,
+                      int timeoutSeconds)
+{
+    RunOptions options;
+    options.timeoutMs = timeoutSeconds * 1000; // at most 86400 s
+    options.replaceStreams = parser.isSet("replace-streams");
+    // The other users of the drone see it: the file without its path
+    options.leaseOwner =
+        QStringLiteral("ostinato-cli: ") + QFileInfo(input).fileName();
+    return options;
+}
+
 // run --scenario
 CliExit scenarioCommand(const QCommandLineParser &parser, QJsonObject &doc)
 {
@@ -1469,72 +705,13 @@ CliExit scenarioCommand(const QCommandLineParser &parser, QJsonObject &doc)
     if (exit != CliExit::Ok)
         return exit;
 
-    // shortcut: one token and one pin for every agent; take them per agent
-    // when a scenario spans drones that do not share them
-    Agents agents;
-    QList<Target> targets;
-    exit = checkScenario(parser, scenario, auth, true, agents, &targets, doc);
+    exit = checkTokenAgents(parser, scenario, auth, doc);
     if (exit == CliExit::Ok)
-        exit = acquireLeases(targets, input, doc);
-    for (Target &t : targets) {
-        if (exit != CliExit::Ok)
-            break;
-        addWarning(doc, frameCutWarning(t.streams.stream()));
-        exit = named(t, setUp(t, doc), doc);
-    }
-    QList<QJsonObject> results;
-    if (exit == CliExit::Ok) {
-        exit = transmit(targets, timeoutSeconds, &results, doc);
-        if (exit != CliExit::Ok && exit != CliExit::Timeout)
-            stopStarted(targets);
-    }
-    exit = releaseLeases(targets, exit, &results, doc);
-    if (!results.isEmpty()) {
-        QJsonArray ports;
-        for (const QJsonObject &result : results)
-            ports.append(result);
-        doc["ports"] = ports;
-    }
+        exit = cliExit(ScenarioRunner(agentAuths(scenario, auth))
+                           .run(scenario,
+                                runOptions(parser, input, timeoutSeconds)),
+                       doc);
     return writeReport(report, exit, doc);
-}
-
-// Replaces the streams of the port, transmits them until the port stops or the
-// timeout passes, and puts the results in doc
-CliExit runStreams(DroneClient &client, const QCommandLineParser &parser,
-                   const OstProto::StreamConfigList &streams,
-                   int timeoutSeconds, QJsonObject &doc)
-{
-    QList<Target> targets(1);
-    Target &t = targets[0];
-    t.client = &client;
-    t.wanted = parser.value("port");
-    t.streams = streams;
-
-    // Nothing is changed until all the checks have passed
-    CliExit exit = findPort(t, doc);
-    if (exit == CliExit::Ok)
-        exit = checkIdle(t, parser.isSet("replace-streams"), doc);
-    if (exit == CliExit::Ok)
-        exit = checkFeatures(t, doc);
-    if (exit == CliExit::Ok)
-        exit = acquireLeases(targets, parser.value("streams"), doc);
-    if (exit == CliExit::Ok)
-        exit = setUp(t, doc);
-    QList<QJsonObject> results;
-    if (exit == CliExit::Ok) {
-        exit = transmit(targets, timeoutSeconds, &results, doc);
-        // Released, the port would go on sending with no owner
-        if (exit != CliExit::Ok && exit != CliExit::Timeout
-                && client.holdsLease())
-            stopStarted(targets);
-    }
-    exit = releaseLeases(targets, exit, &results, doc);
-    if (!results.isEmpty()) {
-        const QJsonObject &result = results.at(0);
-        for (auto it = result.begin(); it != result.end(); ++it)
-            doc.insert(it.key(), it.value());
-    }
-    return exit;
 }
 
 CliExit transmitCommand(const QCommandLineParser &parser, QJsonObject &doc)
@@ -1582,10 +759,9 @@ CliExit transmitCommand(const QCommandLineParser &parser, QJsonObject &doc)
     if (exit != CliExit::Ok)
         return exit;
 
-    DroneClient client;
-    exit = connectDrone(client, address, auth, doc);
-    if (exit == CliExit::Ok)
-        exit = runStreams(client, parser, streams, timeoutSeconds, doc);
+    exit = cliExit(runStreams(address, auth, parser.value("port"), streams,
+                              runOptions(parser, input, timeoutSeconds)),
+                   doc);
     return writeReport(report, exit, doc);
 }
 
