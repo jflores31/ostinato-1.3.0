@@ -20,10 +20,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "agentregistry.h"
 #include "apikeys.h"
 #include "httpapi.h"
+#include "jobmanager.h"
 #include "settings.h"
 #include "store.h"
 
 #include "auditlog.h"
+#include "protocolmanager.h"
 #include "version.h"
 
 #include <QCommandLineParser>
@@ -40,6 +42,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifdef Q_OS_UNIX
 #include <unistd.h>
 #endif
+
+extern ProtocolManager *OstProtocolManager;
 
 // The hooks of ostproto for the addresses of the emulated devices: they are
 // drone's, the Controller does not know them
@@ -242,11 +246,18 @@ int main(int argc, char *argv[])
         return Ok;
     }
 
+    // Links the protocols: a scenario names them
+    OstProtocolManager = new ProtocolManager();
+
     // Before the API, whose routes ask it, and destroyed after it
     AgentRegistry agents(store, log);
     if (!agents.load(&error))
         return fail(Input, error);
-    HttpApi api(apiRoutes(agents), store, log, limitsFor(settings->address));
+    JobManager jobs(store, log, agents, settings->jobs);
+    if (!jobs.load(&error))
+        return fail(Input, error);
+    HttpApi api(apiRoutes(agents, jobs), store, log,
+                limitsFor(settings->address));
     if (!api.listen(settings->address, settings->port, settings->tls, &error))
         return fail(Input, QString("cannot listen on %1 port %2: %3")
                                .arg(settings->address.toString())
@@ -274,5 +285,7 @@ int main(int argc, char *argv[])
     say(QString("listening on %1://%2:%3")
             .arg(settings->tls ? "https" : "http", host)
             .arg(api.port()));
-    return app.exec();
+    const int code = app.exec();
+    jobs.close();   // before 'api' goes: "closed" is the last line of the log
+    return code;
 }

@@ -22,11 +22,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "agentregistry.h"
 #include "apikeys.h"
 #include "httpapi.h"
+#include "jobmanager.h"
 #include "settings.h"
 #include "store.h"
 
 #include "auditlog.h"
 #include "fakedrone.h"
+#include "protocolmanager.h"
 #include "rpctls.h"
 
 #include <QCryptographicHash>
@@ -58,6 +60,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #endif
 
 using namespace std::chrono_literals;
+
+extern ProtocolManager *OstProtocolManager;
 
 Q_DECLARE_METATYPE(Access)
 
@@ -108,7 +112,7 @@ int echoes = 0;     // how many times a route of the test ran
 int bigAnswers = 0;
 
 // The routes of the Controller and some of the test, one for each access
-QList<Route> testRoutes(AgentRegistry &agents)
+QList<Route> testRoutes(AgentRegistry &agents, JobManager &jobs)
 {
     const auto echo = [](const ApiRequest &request) {
         ++echoes;
@@ -118,7 +122,7 @@ QList<Route> testRoutes(AgentRegistry &agents)
             {"role", request.key.id.isEmpty() ? QString()
                                               : roleName(request.key.role)}}};
     };
-    QList<Route> routes = apiRoutes(agents);
+    QList<Route> routes = apiRoutes(agents, jobs);
     routes << Route("GET", "/api/v1/test/viewer", Access::Viewer, 0, echo)
            << Route("GET", "/api/v1/test/operator", Access::Operator, 0, echo)
            << Route("GET", "/api/v1/test/admin", Access::Admin, 0, echo)
@@ -303,6 +307,9 @@ struct Controller
     std::unique_ptr<AuditLog> log;
     AuditLog keysLog;
     std::unique_ptr<AgentRegistry> agents;
+    std::unique_ptr<JobManager> jobs;
+    JobLimits jobLimits;
+    JobCaps jobCaps;
     std::unique_ptr<HttpApi> api;
     qint64 now = 0;     // of the log, in milliseconds
     AgentTimes times = quickTimes();
@@ -331,9 +338,14 @@ struct Controller
         agents = std::make_unique<AgentRegistry>(store, *log, times);
         if (!agents->load(&error))
             return fail(error);
+        jobs = std::make_unique<JobManager>(store, *log, *agents, jobLimits,
+                                            jobCaps);
+        if (!jobs->load(&error))
+            return fail(error);
         api = std::make_unique<HttpApi>(
-            realRoutes ? apiRoutes(*agents) : testRoutes(*agents), store,
-            *log, limits);
+            realRoutes ? apiRoutes(*agents, *jobs)
+                       : testRoutes(*agents, *jobs),
+            store, *log, limits);
         if (!api->listen(QHostAddress::LocalHost, 0, tls, &error))
             return fail(error);
         return true;
@@ -341,6 +353,7 @@ struct Controller
     void stop()
     {
         api.reset();
+        jobs.reset();
         agents.reset();
     }
     static bool fail(const QString &error)
@@ -497,6 +510,55 @@ bool keptIn(const QString &folder, const QByteArray &text)
         if (readFile(files.next()).contains(text))
             return true;
     return false;
+}
+
+// --- Jobs ------------------------------------------------------------------
+
+const char kJobs[] = "/api/v1/jobs";
+const char kValidate[] = "/api/v1/scenarios/validate";
+
+// A port that sends one Ethernet stream; 'more' goes beside "stream", 'layers'
+// after the MAC, 'port' beside "streams"
+QString sending(const QString &agent, const QString &number,
+                const QString &more = {}, const QString &layers = {},
+                const QString &port = {})
+{
+    return QStringLiteral(
+        R"({"agent":"%1","port":"%2","streams":[{)"
+        R"("stream":{"stream_id":{"id":1},)"
+        R"("core":{"is_enabled":true,"frame_len":64},)"
+        R"("protocol":[{"protocol_id":{"id":100},"[OstProto.mac]":{}}%4]}%3}])"
+        R"(%5})")
+        .arg(agent, number, more, layers, port);
+}
+
+QByteArray scenarioOf(const QStringList &ports)
+{
+    return QStringLiteral(
+        R"({"format":"ostinato-scenario","version":1,"ports":[%1]})")
+        .arg(ports.join(',')).toUtf8();
+}
+
+// Adds the agent of 'drone' and waits for the copy of its ports; its id
+QString addDrone(Controller &controller, const FakeDrone &drone,
+                 const QByteArray &token = {})
+{
+    const QString id = add(controller, drone.address(), token);
+    (void)QTest::qWaitFor(
+        [&] { return portCount(controller, id) > 0; }, 30000);
+    return id;
+}
+
+QString codeOf(const HttpReply &reply) { return reply.code(); }
+
+QJsonArray issuesOf(const HttpReply &reply)
+{
+    return objectOf(reply).value("error").toObject().value("issues").toArray();
+}
+
+QString jobState(const Controller &controller, const QString &id)
+{
+    return controller.jobs->show(id).body.value("state").toString();
 }
 
 // --- The program ----------------------------------------------------------
@@ -683,6 +745,12 @@ class TestController : public QObject
     Q_OBJECT
 
 private slots:
+    void initTestCase()
+    {
+        // Links the protocols: a scenario names them
+        OstProtocolManager = new ProtocolManager();
+    }
+
     // --- Who gets in ------------------------------------------------------
 
     void roleMatrix_data()
@@ -825,7 +893,8 @@ private slots:
     {
         Controller controller;
         QVERIFY(controller.start());
-        const QList<Route> routes = apiRoutes(*controller.agents);
+        const QList<Route> routes =
+            apiRoutes(*controller.agents, *controller.jobs);
         QVERIFY(routes.size() >= 2);
         for (const Route &route : routes) {
             const bool health = route.pattern == kHealth;
@@ -858,7 +927,8 @@ private slots:
         for (auto path = paths.begin(); path != paths.end(); ++path)
             for (const QString &method : path.value().toObject().keys())
                 documented += method.toUpper() + ' ' + path.key();
-        for (const Route &route : apiRoutes(*controller.agents))
+        for (const Route &route :
+             apiRoutes(*controller.agents, *controller.jobs))
             served +=QString::fromLatin1(route.method) + ' ' + route.pattern;
         documented.sort();
         served.sort();
@@ -956,8 +1026,8 @@ private slots:
         Controller controller;
         QVERIFY(controller.start());
         AuditLog closed;    // never opened: nothing can be written in it
-        HttpApi api(apiRoutes(*controller.agents), controller.store, closed,
-                    localLimits());
+        HttpApi api(apiRoutes(*controller.agents, *controller.jobs),
+                    controller.store, closed, localLimits());
         QString error;
         QVERIFY(!api.listen(QHostAddress::LocalHost, 0, std::nullopt, &error));
         QVERIFY(!error.isEmpty());
@@ -1493,7 +1563,7 @@ private slots:
         QVERIFY(controller.start());
         Client client(controller.port());
         client.send("POST /api/v1/health HTTP/1.1\r\nHost: test\r\n"
-                    "Content-Length: 16384\r\n\r\n");
+                    "Content-Length: 1048577\r\n\r\n");
         QCOMPARE(client.read().status, 413);
         Client other(controller.port());
         other.send(request("GET", kHealth, {}, {},
@@ -1743,6 +1813,18 @@ private slots:
         row("allIPv6NoTls", "[Server]\nAddress=::\n", "Server/TlsCertificate");
         row("networkNoTls", "[Server]\nAddress=192.0.2.1\n",
             "Server/TlsCertificate");
+        row("jobLimits", "[Limits]\nMaxRate=7\nMaxDuration=8\n"
+                         "[Storage]\nMaxBytes=3000000000\n");
+        row("noJobLimits", "[Limits]\nMaxRate=0\nMaxDuration=0\n");
+        row("maxRateText", "[Limits]\nMaxRate=1.5\n", "Limits/MaxRate");
+        row("maxRateNegative", "[Limits]\nMaxRate=-1\n", "Limits/MaxRate");
+        row("maxRateBig", "[Limits]\nMaxRate=1000001\n", "Limits/MaxRate");
+        row("maxDurationEmpty", "[Limits]\nMaxDuration=\n",
+            "Limits/MaxDuration");
+        row("maxDurationBig", "[Limits]\nMaxDuration=1000001\n",
+            "Limits/MaxDuration");
+        row("storageZero", "[Storage]\nMaxBytes=0\n", "Storage/MaxBytes");
+        row("storageText", "[Storage]\nMaxBytes=2G\n", "Storage/MaxBytes");
     }
 
     void settings()
@@ -1771,6 +1853,12 @@ private slots:
             QCOMPARE(read->port, 1);
             QVERIFY(read->tls);
         }
+        const bool said = text.contains("MaxRate=7");
+        const bool none = text.contains("MaxRate=0");
+        QCOMPARE(read->jobs.maxRateMbps, said ? 7 : none ? 0 : 1000);
+        QCOMPARE(read->jobs.maxDurationSec, said ? 8 : none ? 0 : 3600);
+        QCOMPARE(read->jobs.maxStorageBytes,
+                 said ? 3000000000LL : 2147483648LL);
     }
 
     void remoteWithoutTlsRefusesToStart_data()
@@ -3290,6 +3378,519 @@ private slots:
         const Run absent = runController({"serve", "--config",
                                           "there-is-no-such.ini"});
         QVERIFY2(absent.exitCode == 2, absent.dump().constData());
+    }
+
+    // --- Jobs -------------------------------------------------------------
+
+    void viewerCannotRun()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        addDrone(controller, drone);
+        const QByteArray viewer = controller.key(Role::Viewer);
+        const QByteArray worker = controller.key(Role::Operator);
+        const QByteArray body = scenarioOf({sending(drone.address(), "1")});
+
+        QCOMPARE(send(controller, "POST", kValidate, viewer, body).status, 200);
+        QCOMPARE(send(controller, "POST", kJobs, viewer, body).status, 403);
+        const HttpReply made = send(controller, "POST", kJobs, worker, body);
+        QCOMPARE(made.status, 201);
+        const QByteArray path = QByteArray(kJobs) + '/'
+            + objectOf(made).value("id").toString().toLatin1();
+        QCOMPARE(send(controller, "POST", path + "/start", viewer).status, 403);
+        QCOMPARE(send(controller, "POST", path + "/stop", viewer).status, 403);
+        QCOMPARE(send(controller, "DELETE", path, worker).status, 403);
+        QCOMPARE(send(controller, "GET", path, viewer).status, 200);
+        QCOMPARE(send(controller, "GET", kJobs, viewer).status, 200);
+        QCOMPARE(send(controller, "GET", path + "/stats", viewer).status, 200);
+        QCOMPARE(send(controller, "GET", path + "/artifacts", viewer).status,
+                 200);
+        const HttpReply none = send(controller, "GET",
+            "/api/v1/reports/" + path.mid(path.lastIndexOf('/') + 1), viewer);
+        QCOMPARE(none.status, 404);
+        QCOMPARE(codeOf(none), "no_report");
+        QVERIFY(drone.changes.isEmpty());
+        // The body of a scenario, and no more: the head says it, and it is
+        // answered without waiting for the rest
+        Client client(controller.port());
+        client.send(request("POST", kValidate, viewer, {},
+                            "Content-Length: 1048577\r\n"));
+        QCOMPARE(client.read().status, 413);
+    }
+
+    void unsupportedFeatureIs422()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        addDrone(controller, drone);
+        const QByteArray key = controller.key(Role::Operator);
+        const QByteArray body = scenarioOf({sending(drone.address(), "2", {}, {},
+            R"(,"transmit_mode":"interleaved","exact_rates":true)")});
+
+        for (const char *path : {kValidate, kJobs}) {
+            const HttpReply reply = send(controller, "POST", path, key, body);
+            QVERIFY2(reply.status == 422, reply.body.constData());
+            QCOMPARE(codeOf(reply), "invalid_scenario");
+            const QJsonObject issue = issuesOf(reply).at(0).toObject();
+            QCOMPARE(issue.value("code").toString(), "unsupported_feature");
+            QCOMPARE(issue.value("field").toString(), "ports[0].exact_rates");
+        }
+        const HttpReply broken = send(controller, "POST", kJobs, key, "{");
+        QCOMPARE(broken.status, 422);
+        QCOMPARE(issuesOf(broken).at(0).toObject().value("code").toString(),
+                 "invalid_json");
+        QCOMPARE(controller.jobs->list({}).body.value("jobs").toArray().size(),
+                 0);
+        const HttpReply absent = send(controller, "POST", kValidate, key,
+            scenarioOf({sending(drone.address(), "7")}));
+        QCOMPARE(absent.status, 422);
+        QCOMPARE(codeOf(absent), "port_not_found");
+    }
+
+    void unknownAgentIs422()
+    {
+        Controller controller;
+        QVERIFY(controller.start());
+        const QByteArray key = controller.key(Role::Operator);
+        const QByteArray body = scenarioOf({sending("127.0.0.1:1", "1"),
+                                            sending("127.0.0.1:2", "1")});
+        for (const char *path : {kValidate, kJobs}) {
+            const HttpReply reply = send(controller, "POST", path, key, body);
+            QVERIFY2(reply.status == 422, reply.body.constData());
+            QCOMPARE(codeOf(reply), "unknown_agent");
+            QCOMPARE(issuesOf(reply).size(), 2);
+            QCOMPARE(issuesOf(reply).at(1).toObject().value("field")
+                         .toString(), "ports[1].agent");
+        }
+    }
+
+    void limitsNeedAdmin()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        addDrone(controller, drone);
+        const QByteArray worker = controller.key(Role::Operator);
+        const QByteArray admin = controller.key(Role::Admin);
+        const QByteArray usual = scenarioOf({sending(drone.address(), "1")});
+        const QByteArray fast = scenarioOf({sending(drone.address(), "1",
+            R"(,"rate":{"value":2000000,"unit":"pps"})")});
+        const auto post = [&](const QByteArray &query, const QByteArray &key,
+                              const QByteArray &body) {
+            return send(controller, "POST", kValidate + query, key, body);
+        };
+
+        HttpReply reply = post({}, worker, fast);
+        QCOMPARE(reply.status, 422);
+        QCOMPARE(codeOf(reply), "rate_over_limit");
+        QCOMPARE(issuesOf(reply).at(0).toObject().value("field").toString(),
+                 "ports[0].streams[0]");
+        QCOMPARE(post("?timeout_sec=3600", worker, usual).status, 200);
+        reply = post("?timeout_sec=3601", worker, usual);
+        QCOMPARE(reply.status, 422);
+        QCOMPARE(codeOf(reply), "duration_over_limit");
+        reply = post("?timeout_sec=3601", worker, fast);
+        QCOMPARE(codeOf(reply), "invalid_scenario");
+        QCOMPARE(issuesOf(reply).size(), 2);
+        QCOMPARE(post("?override_limits=true", worker, usual).status, 403);
+        QCOMPARE(post("?override_limits=false", worker, usual).status, 200);
+        QCOMPARE(post("?override_limits=true&timeout_sec=3601", admin, fast)
+                     .status, 200);
+        for (const char *bad : {"?timeout_sec=0", "?timeout_sec=1000001",
+                 "?timeout_sec=", "?timeout_sec=1&timeout_sec=2",
+                 "?replace_streams=yes", "?replace_stream=true",
+                 "?override_limits"}) {
+            reply = post(bad, admin, usual);
+            QVERIFY2(reply.status == 400, bad);
+            QCOMPARE(codeOf(reply), "bad_request");
+        }
+    }
+
+    void overrideNeedsAdminAlsoToStart()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        addDrone(controller, drone);
+        const QByteArray worker = controller.key(Role::Operator);
+        const QByteArray admin = controller.key(Role::Admin);
+        const HttpReply made = send(controller, "POST",
+            QByteArray(kJobs) + "?override_limits=true", admin,
+            scenarioOf({sending(drone.address(), "1")}));
+        QCOMPARE(made.status, 201);
+        const QString id = objectOf(made).value("id").toString();
+        const QByteArray start =
+            QByteArray(kJobs) + '/' + id.toLatin1() + "/start";
+
+        const HttpReply refused = send(controller, "POST", start, worker);
+        QCOMPARE(refused.status, 403);
+        QCOMPARE(codeOf(refused), "forbidden");
+        QVERIFY(drone.changes.isEmpty());
+        QCOMPARE(send(controller, "POST", start, admin).status, 202);
+        QTRY_COMPARE_WITH_TIMEOUT(jobState(controller, id), "completed", 30000);
+    }
+
+    void idempotentCreate_data()
+    {
+        QTest::addColumn<QByteArray>("headers");    // of the second request
+        QTest::addColumn<QByteArray>("query");
+        QTest::addColumn<bool>("otherBody");
+        QTest::addColumn<bool>("otherKey");
+        QTest::addColumn<int>("status");
+
+        const QByteArray same = "Idempotency-Key: run-1.A_b\r\n";
+        const auto row = [](const char *name, const QByteArray &headers,
+                            int status, const QByteArray &query = {},
+                            bool otherBody = false, bool otherKey = false) {
+            QTest::newRow(name)
+                << headers << query << otherBody << otherKey << status;
+        };
+        row("repeated", same, 200);
+        row("otherBody", same, 409, {}, true);
+        row("otherOptions", same, 409, "?replace_streams=true");
+        row("otherApiKey", same, 201, {}, false, true);
+        row("otherValue", "Idempotency-Key: run-2\r\n", 201);
+        row("none", {}, 201);
+        row("most", "Idempotency-Key: " + QByteArray(128, 'a') + "\r\n", 201);
+        row("tooLong", "Idempotency-Key: " + QByteArray(129, 'a') + "\r\n",
+            400);
+        row("empty", "Idempotency-Key:\r\n", 400);
+        row("space", "Idempotency-Key: a b\r\n", 400);
+        row("comma", "Idempotency-Key: a,b\r\n", 400);
+        row("twice", same + same, 400);
+    }
+
+    void idempotentCreate()
+    {
+        QFETCH(QByteArray, headers);
+        QFETCH(QByteArray, query);
+        QFETCH(bool, otherBody);
+        QFETCH(bool, otherKey);
+        QFETCH(int, status);
+
+        Controller controller;
+        controller.times.beats = false;
+        QVERIFY(controller.start());
+        add(controller, "127.0.0.1:1");
+        const QByteArray key = controller.key(Role::Operator);
+        const QByteArray other = controller.key(Role::Operator);
+        const QByteArray body = scenarioOf({sending("127.0.0.1:1", "1")});
+        const auto post = [&](const QByteArray &with, const QByteArray &path,
+                              const QByteArray &who, const QByteArray &what) {
+            Client client(controller.port());
+            client.send(request("POST", path, who, what, with));
+            return client.read();
+        };
+        const HttpReply first =
+            post("Idempotency-Key: run-1.A_b\r\n", kJobs, key, body);
+        QCOMPARE(first.status, 201);
+
+        const HttpReply second = post(headers, kJobs + query,
+            otherKey ? other : key, otherBody ? body + ' ' : body);
+        QVERIFY2(second.status == status, second.body.constData());
+        if (status == 200)
+            QCOMPARE(objectOf(second).value("id"), objectOf(first).value("id"));
+        if (status == 201)
+            QVERIFY(objectOf(second).value("id")
+                    != objectOf(first).value("id"));
+        if (status == 409)
+            QCOMPARE(codeOf(second), "idempotency_conflict");
+        if (status == 400)
+            QCOMPARE(codeOf(second), "bad_request");
+    }
+
+    void pathInIdIs404_data()
+    {
+        QTest::addColumn<QByteArray>("id");
+
+        QTest::newRow("dots") << QByteArray("..");
+        QTest::newRow("encodedDots") << QByteArray("%2e%2e");
+        QTest::newRow("encodedSlash") << QByteArray("..%2f..%2fcontroller.db");
+        QTest::newRow("nul") << QByteArray("a%00b");
+        QTest::newRow("file") << QByteArray("controller.db");
+        QTest::newRow("unknown")
+            << QByteArray("00000000-0000-0000-0000-000000000000");
+    }
+
+    void pathInIdIs404()
+    {
+        QFETCH(QByteArray, id);
+
+        Controller controller;
+        QVERIFY(controller.start());
+        const QByteArray key = controller.key(Role::Admin);
+        const QByteArray job = QByteArray(kJobs) + '/' + id;
+        const std::pair<QByteArray, QByteArray> requests[] = {
+            {"GET", job}, {"DELETE", job}, {"POST", job + "/start"},
+            {"POST", job + "/stop"}, {"GET", job + "/stats"},
+            {"GET", job + "/artifacts"}, {"GET", "/api/v1/reports/" + id}};
+        for (const auto &[method, path] : requests) {
+            const HttpReply reply = send(controller, method, path, key);
+            QVERIFY2(reply.status == 404, path + ' ' + reply.body);
+            QCOMPARE(codeOf(reply), "not_found");
+        }
+    }
+
+    void storageFullRefusesJobs_data()
+    {
+        QTest::addColumn<bool>("bytes");
+
+        QTest::newRow("bytes") << true;
+        QTest::newRow("jobs") << false;
+    }
+
+    void storageFullRefusesJobs()
+    {
+        QFETCH(bool, bytes);
+
+        const QByteArray body = scenarioOf({sending("127.0.0.1:1", "1")});
+        Controller controller;
+        controller.times.beats = false;
+        if (bytes)
+            controller.jobLimits.maxStorageBytes = body.size() + 10;
+        else
+            controller.jobCaps.stored = 1;
+        QVERIFY(controller.start());
+        add(controller, "127.0.0.1:1");
+        const QByteArray key = controller.key(Role::Admin);
+        const auto post = [&](const QByteArray &headers) {
+            Client client(controller.port());
+            client.send(request("POST", kJobs, key, body, headers));
+            return client.read();
+        };
+        const HttpReply first = post("Idempotency-Key: one\r\n");
+        QCOMPARE(first.status, 201);
+
+        const HttpReply full = post("Idempotency-Key: two\r\n");
+        QCOMPARE(full.status, 507);
+        QCOMPARE(codeOf(full), "storage_full");
+        QCOMPARE(QDir(controller.folder() + "/jobs")
+                     .entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 1);
+        // What was accepted cannot fail when it is asked again
+        QCOMPARE(post("Idempotency-Key: one\r\n").status, 200);
+        QCOMPARE(send(controller, "DELETE", QByteArray(kJobs) + '/'
+                      + objectOf(first).value("id").toString().toLatin1(), key)
+                     .status, 204);
+        QCOMPARE(post({}).status, 201);
+    }
+
+    void agentInUseIsNotDeleted()
+    {
+        FakeDrone drone;
+        drone.txPolls = -1;
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.times.beatMs = 600000;
+        QVERIFY(controller.start());
+        const QString agent = addDrone(controller, drone);
+        const QByteArray key = controller.key(Role::Admin);
+        const HttpReply made = send(controller, "POST", kJobs, key,
+            scenarioOf({sending(drone.address(), "1")}));
+        QCOMPARE(made.status, 201);
+        const QString id = objectOf(made).value("id").toString();
+        const QByteArray job = QByteArray(kJobs) + '/' + id.toLatin1();
+        QCOMPARE(send(controller, "POST", job + "/start", key).status, 202);
+        const QByteArray path = QByteArray(kAgents) + '/' + agent.toLatin1();
+
+        const HttpReply refused = send(controller, "DELETE", path, key);
+        QCOMPARE(refused.status, 409);
+        QCOMPARE(codeOf(refused), "agent_in_use");
+        QCOMPARE(agentList(controller).size(), 1);
+        QCOMPARE(send(controller, "POST", job + "/stop", key).status, 202);
+        QTRY_COMPARE_WITH_TIMEOUT(jobState(controller, id), "cancelled", 30000);
+        QCOMPARE(send(controller, "DELETE", path, key).status, 204);
+    }
+
+    void reportTooLargeIsCut()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        drone.statGuids = QList<quint32>(8000, 77);
+        Controller controller;
+        controller.times.beatMs = 600000;
+        QVERIFY(controller.start());
+        addDrone(controller, drone);
+        const QByteArray key = controller.key(Role::Admin);
+        const HttpReply made = send(controller, "POST", kJobs, key,
+            scenarioOf({sending(drone.address(), "1", {},
+                R"(,{"protocol_id":{"id":105},)"
+                R"("[OstProto.sign]":{"stream_guid":77}})",
+                R"(,"stream_stats":true)")}));
+        QVERIFY2(made.status == 201, made.body.constData());
+        const QString id = objectOf(made).value("id").toString();
+        const QByteArray job = QByteArray(kJobs) + '/' + id.toLatin1();
+        QCOMPARE(send(controller, "POST", job + "/start", key).status, 202);
+        QTRY_COMPARE_WITH_TIMEOUT(jobState(controller, id), "completed", 30000);
+
+        const HttpReply report =
+            send(controller, "GET", "/api/v1/reports/" + id.toLatin1(), key);
+        QCOMPARE(report.status, 200);
+        const QJsonObject port =
+            objectOf(report).value("ports").toArray().at(0).toObject();
+        QCOMPARE(port.value("tx_pkts").toInt(), 100);
+        QVERIFY(!port.contains("stream_stats"));
+        QVERIFY2(objectOf(report).value("warnings").toString().contains(
+                     "of each stream"), report.body.constData());
+        const QString folder = controller.folder() + "/jobs/" + id;
+        const QByteArray whole = readFile(folder + "/report.json");
+        QVERIFY(whole.size() > 768 * 1024);
+        QCOMPARE(QJsonDocument::fromJson(whole).object().value("ports")
+                     .toArray().at(0).toObject().value("stream_stats")
+                     .toArray().size(), 8000);
+        const QJsonArray files = objectOf(send(controller, "GET",
+            job + "/artifacts", key)).value("artifacts").toArray();
+        QCOMPARE(files.size(), 3);
+        QCOMPARE(files.at(2).toObject().value("name").toString(),
+                 "summary.json");
+        QCOMPARE(send(controller, "DELETE", job, key).status, 204);
+        QVERIFY(!QDir(folder).exists());
+    }
+
+    void auditFailureStartsNothing()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.times.beatMs = 600000;
+        QVERIFY(controller.start());
+        addDrone(controller, drone);
+        const QByteArray key = controller.key(Role::Admin);
+        const QByteArray body = scenarioOf({sending(drone.address(), "1")});
+        const HttpReply made = send(controller, "POST", kJobs, key, body);
+        QCOMPARE(made.status, 201);
+        const QString id = objectOf(made).value("id").toString();
+        const QByteArray job = QByteArray(kJobs) + '/' + id.toLatin1();
+        // Nothing more can be written: the log is not as it was left
+        QFile log(controller.folder() + "/audit/audit-000001.jsonl");
+        QVERIFY(log.open(QIODevice::Append) && log.write("x") == 1);
+        log.close();
+
+        const std::pair<QByteArray, QByteArray> requests[] = {
+            {"POST", kJobs}, {"POST", job + "/start"}, {"DELETE", job}};
+        for (const auto &[method, path] : requests) {
+            const HttpReply reply = send(controller, method, path, key,
+                path == kJobs ? body : QByteArray());
+            QVERIFY2(reply.status == 503, path + ' ' + reply.body);
+            QCOMPARE(codeOf(reply), "audit_unavailable");
+        }
+        QVERIFY(drone.changes.isEmpty());
+        QCOMPARE(jobState(controller, id), "draft");
+        QCOMPARE(QDir(controller.folder() + "/jobs")
+                     .entryList(QDir::Dirs | QDir::NoDotAndDotDot),
+                 QStringList{id});
+    }
+
+    void noSecretsAnywhere()
+    {
+        FakeDrone drone;
+        drone.token = kToken;
+        drone.txPolls = -1;
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.times.beatMs = 600000;
+        QVERIFY(controller.start());
+        addDrone(controller, drone, kToken);
+        const QByteArray key = controller.key(Role::Admin);
+        QByteArray told;
+        const auto ask = [&](const QByteArray &method, const QByteArray &path,
+                             const QByteArray &body = {}) {
+            const HttpReply reply = send(controller, method, path, key, body);
+            told += reply.head + reply.body;
+            return reply;
+        };
+        const HttpReply made = ask("POST", kJobs,
+            scenarioOf({sending(drone.address(), "1")}));
+        QCOMPARE(made.status, 201);
+        const QByteArray id = objectOf(made).value("id").toString().toLatin1();
+        const QByteArray job = QByteArray(kJobs) + '/' + id;
+        QCOMPARE(ask("POST", job + "/start").status, 202);
+        QTRY_VERIFY_WITH_TIMEOUT(!objectOf(ask("GET", job + "/stats"))
+            .value("ports").toArray().isEmpty(), 20000);
+        QCOMPARE(ask("POST", job + "/stop").status, 202);
+        QTRY_COMPARE_WITH_TIMEOUT(jobState(controller, id), "cancelled", 30000);
+        QCOMPARE(ask("GET", "/api/v1/reports/" + id).status, 200);
+        ask("GET", job);
+        ask("GET", job + "/artifacts");
+        ask("GET", kJobs);
+
+        QVERIFY(drone.leaseCalls.contains("release"));  // there was a lease
+        QVERIFY(!told.contains(kToken));
+        QVERIFY(!told.contains(FakeDrone::kFakeLeaseId));
+        QVERIFY(!keptIn(controller.folder(), FakeDrone::kFakeLeaseId));
+        QVERIFY(!keptIn(controller.folder() + "/jobs", kToken));
+        QVERIFY(!keptIn(controller.folder() + "/audit", kToken));
+    }
+
+    // The process is killed: it renews no more, and the lease runs out in drone,
+    // which then stops the ports (tst_myservice checks that half)
+    void controllerDeathStopsTraffic()
+    {
+        FakeDrone drone;
+        drone.txPolls = -1;
+        drone.leaseTtlMs = 3000;
+        QVERIFY(drone.start());
+        QTemporaryDir dir;
+        const QString config = writeIni(dir, ini(freePort()));
+        const Run made = runController({"key", "create", "--role", "admin",
+                                        "--label", "a", "--config", config});
+        QVERIFY2(made.exitCode == 0, made.dump().constData());
+        const QByteArray key = made.doc().value("key").toString().toLatin1();
+        const quint16 port = readSettingsPort(config);
+        const auto post = [&](const QByteArray &path,
+                              const QByteArray &body = {}) {
+            Client client(port);
+            client.send(request("POST", path, key, body));
+            return client.read();
+        };
+        const auto renewals = [&drone] {
+            qsizetype count = 0;
+            drone.change([&] { count = drone.leaseCalls.count("renew"); });
+            return count;
+        };
+        QByteArray job;
+        {
+            Serve serve;
+            QVERIFY2(serve.start(config), serve.err.constData());
+            const HttpReply agent =
+                post(kAgents, addBody(drone.address()));
+            QCOMPARE(agent.status, 201);
+            const QByteArray ports = "/api/v1/ports?agent_id="
+                + objectOf(agent).value("id").toString().toLatin1();
+            QTRY_VERIFY_WITH_TIMEOUT(!objectOf(get(port, ports, key))
+                .value("ports").toArray().isEmpty(), 30000);
+            const HttpReply created = post(kJobs,
+                scenarioOf({sending(drone.address(), "1")}));
+            QVERIFY2(created.status == 201,
+                     created.body + serve.process.readAllStandardError());
+            job = QByteArray(kJobs) + '/'
+                + objectOf(created).value("id").toString().toLatin1();
+            QCOMPARE(post(job + "/start").status, 202);
+            QTRY_COMPARE_WITH_TIMEOUT(drone.calls("startTransmit"), 1, 20000);
+            QTRY_VERIFY_WITH_TIMEOUT(renewals() >= 2, 20000);
+            QVERIFY(!drone.leaseHasEnded());
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(drone.leaseHasEnded(), 30000);
+        const qsizetype last = renewals();
+        QTest::qWait(1500);
+        QCOMPARE(renewals(), last);
+        QVERIFY(drone.stopCalls.isEmpty()); // only the lease stops it
+
+        Serve again;
+        QVERIFY2(again.start(config), again.err.constData());
+        QCOMPARE(objectOf(get(port, job, key)).value("state").toString(),
+                 "lost");
+        const auto ended =
+            auditEvents(dir.path() + "/data/audit", "job_ended");
+        QCOMPARE(ended.size(), 1);
+        QCOMPARE(ended.at(0).value("result").toString(), "lost");
+        QCOMPARE(auditEvents(dir.path() + "/data/audit", "job_started").size(),
+                 1);
     }
 
     void keyWorksWhileServing()

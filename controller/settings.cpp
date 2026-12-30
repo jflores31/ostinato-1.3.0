@@ -86,6 +86,22 @@ std::optional<Settings> readSettings(const QString &file, QString *error)
             if (text.isEmpty())
                 return refused(key + " must be a folder");
             settings.folder = path(text);
+        } else if (key == "Limits/MaxRate" || key == "Limits/MaxDuration") {
+            // No more than timeout_sec takes; 0: no limit
+            bool ok;
+            const uint number = text.toUInt(&ok);
+            if (!ok || number > 1000000)
+                return refused(key + " must be a whole number, 0 to 1000000");
+            (key == "Limits/MaxRate" ? settings.jobs.maxRateMbps
+                                     : settings.jobs.maxDurationSec) =
+                int(number);
+        } else if (key == "Storage/MaxBytes") {
+            bool ok;
+            const qint64 bytes = text.toLongLong(&ok);
+            if (!ok || bytes < 1)
+                return refused(key + " must be a whole number of bytes, at "
+                               "least 1");
+            settings.jobs.maxStorageBytes = bytes;
         } else {
             return refused(key + " is not a setting the Controller knows: "
                            "check the spelling and the case");

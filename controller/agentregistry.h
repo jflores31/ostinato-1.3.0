@@ -23,8 +23,26 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "httpapi.h"
 
+#include "droneclient.h"
+#include "enginecapabilities.h"
+
 #include <memory>
+#include <optional>
 #include <vector>
+
+class QSqlQuery;
+
+// Of one answer of drone. Once parsed, a hostile one takes up to 200 times its
+// size (measured); the largest of a drone with 256 ports has about 200 KiB
+constexpr quint32 kMaxAnswerOfDrone = 1024 * 1024;
+// Of each text a drone says
+constexpr int kMaxText = 256;
+
+// 'text' with no more than kMaxText characters
+QString cutText(const QString &text);
+// Writes it in the log, and only then does the query: nothing, or the answer
+std::optional<ApiReply> logAndRun(AuditLog &log, const QString &event,
+                                  const QJsonObject &fields, QSqlQuery &query);
 
 struct AgentTimes
 {
@@ -54,6 +72,28 @@ public:
     ApiReply remove(const QString &id, const QString &by);
     ApiReply ports(const QString &id) const;
     ApiReply capabilities(const QString &id) const;
+
+    // What a job takes; no route gives it
+    struct Link
+    {
+        QString id;
+        DroneAuth auth;         // with its token
+        bool refused = false;   // drone refused the token: not to be sent again
+    };
+    // The agent at 'address' (normalizedAgent()); nothing if there is none
+    std::optional<Link> link(const QString &address) const;
+
+    // What the copy says of the port a scenario names
+    struct PortCopy
+    {
+        // Unknown: drone has told nothing yet, or the port may be cut off
+        enum Answer { Unknown, Absent, Found };
+        Answer answer = Unknown;
+        quint32 number = 0;
+        double speedMbps = 0;
+        std::optional<EngineCapabilities> engine;   // nothing: left out
+    };
+    PortCopy portCopy(const QString &address, const QString &wanted) const;
 
 private:
     class Agent;

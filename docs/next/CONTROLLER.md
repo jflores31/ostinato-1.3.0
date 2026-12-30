@@ -2,7 +2,7 @@
 
 An optional program with a REST API for programs that use Ostinato. The GUI, `ostinato-cli` and drone work without it. The reasons are in [ADR-0006](ADR-0006-controller.md); what it protects from is in [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
-**What it does today (OST-502b, OST-503):** it lets a client in with a key, checks the role of the key, and knows a list of drones: whether each one answers, its ports and what it can do. It does not send any traffic yet: jobs arrive with OST-504a and live events with OST-504b.
+**What it does today (OST-502b, OST-503, OST-504a):** it lets a client in with a key, checks the role of the key, knows a list of drones (whether each one answers, its ports and what it can do), and **runs jobs: a scenario that is checked, sent, stopped and reported**. Live events arrive with OST-505b.
 
 ## Start it
 
@@ -30,7 +30,10 @@ Next to the program or, if it is not there, in the settings folder of the user, 
 | `Server/Address` | `127.0.0.1` | an IP address. With one that is not local and no certificate, the Controller does not start |
 | `Server/Port` | `7880` | |
 | `Server/TlsCertificate` | -- | a PKCS#12 file with no passphrase and an RSA key of 2048 bits or more, as in `drone.ini` |
-| `Storage/Folder` | the local data folder of the user | the database and the audit log; a relative one is next to `controller.ini` |
+| `Storage/Folder` | the local data folder of the user | the database, the audit log and the files of the jobs; a relative one is next to `controller.ini` |
+| `Storage/MaxBytes` | `2147483648` | for the files of all the jobs, 2 GiB |
+| `Limits/MaxRate` | `1000` | Mbit/s on the wire that a job may ask of each port; `0`: no limit |
+| `Limits/MaxDuration` | `3600` | seconds of a job; `0`: no limit |
 
 With a key it does not know, a value that is not valid or a file it cannot read, the Controller does not start, and says which one.
 
@@ -39,8 +42,8 @@ With a key it does not know, a value that is not valid or a file it cannot read,
 | Role | May |
 |---|---|
 | `viewer` | read |
-| `operator` | also run jobs (OST-504a) |
-| `admin` | also add, change and remove agents |
+| `operator` | also make, start and stop jobs, anybody's |
+| `admin` | also add, change and remove agents, delete jobs, and go over the limits |
 
 - `key create --role <role> --label <text> [--days N]`: 90 days if you do not say, from 1 to 3650. The label has up to 64 characters.
 - `key list`: id, role, label and dates of each key, never the key.
@@ -61,6 +64,16 @@ With a key it does not know, a value that is not valid or a file it cannot read,
 | `DELETE /api/v1/agents/{id}` | `admin` | 204 |
 | `GET /api/v1/agents/{id}/capabilities` | `viewer` | what drone says of itself and of each port |
 | `GET /api/v1/ports?agent_id=<id>` | `viewer` | its ports; `agent_id` is needed |
+| `POST /api/v1/scenarios/validate` | `viewer` | 200 with `warnings`, or 422 with `issues`; nothing is kept |
+| `POST /api/v1/jobs` | `operator` | 201 and the job, a `draft` |
+| `GET /api/v1/jobs?limit=&before=` | `viewer` | the jobs, newest first, 100 at most; `before` is the id of the last one you have |
+| `GET /api/v1/jobs/{id}` | `viewer` | one job, with its error, `issues` and `warnings` |
+| `POST /api/v1/jobs/{id}/start` | `operator` | 202 |
+| `POST /api/v1/jobs/{id}/stop` | `operator` | 202 |
+| `GET /api/v1/jobs/{id}/stats` | `viewer` | the last counters while it sends, one reading a second |
+| `GET /api/v1/jobs/{id}/artifacts` | `viewer` | its files: name, bytes and SHA-256 |
+| `GET /api/v1/reports/{id}` | `viewer` | the report; the id is that of the job |
+| `DELETE /api/v1/jobs/{id}` | `admin` | 204; 409 while it runs |
 
 Every error has the same shape:
 
@@ -69,7 +82,7 @@ Every error has the same shape:
 ```
 
 - **401** is the same answer for a key that is missing, malformed, unknown, expired or revoked. Which of them it was is in the audit log.
-- 403: the role of the key is not enough. 404: there is no such route, or no such agent. 405: the route has other methods, in `Allow`. 413: the body is too large for that route.
+- 403: the role of the key is not enough. 404: there is no such route, agent or job. 405: the route has other methods, in `Allow`. 413: the body is too large for that route.
 - **Some errors come from Qt before the request reaches the Controller, without that body:** 413, 414 and 431 for a request over the limits below, and 429 for too many connections or requests.
 - **411:** a body needs `Content-Length`. `Transfer-Encoding: chunked` is not taken: Qt puts no limit to the number of chunks, and reads what may come after the last one as another request. 400: also a line of the headers that ends without a CR. Neither has a body, and a client that goes on sending may see only that the connection was closed.
 - A proxy in front has to send `Content-Length`: nginx does, unless `proxy_request_buffering` is `off`.
@@ -113,12 +126,72 @@ curl -H "Authorization: Bearer <key>" -d '{"address": "127.0.0.1:7878", "token":
 - On a computer that you share, use `tls_pin` for its own drone too: while drone is stopped, another user can listen on its port, and would get the token at the next attempt.
 - An `admin` can make the Controller connect to any address and port it reaches. The API gives back only the code of the error, never what was answered.
 
+## Jobs
+
+A job is a scenario ([SCENARIO_FORMAT.md](SCENARIO_FORMAT.md)) that the Controller runs. The body is the document as it is, 1 MiB at most (some 2700 streams of five layers), and the options go in the address:
+
+```
+curl -H "Authorization: Bearer <key>" --data-binary @scenario.json "http://127.0.0.1:7880/api/v1/jobs?timeout_sec=60"
+curl -H "Authorization: Bearer <key>" -X POST http://127.0.0.1:7880/api/v1/jobs/<id>/start
+curl -H "Authorization: Bearer <key>" http://127.0.0.1:7880/api/v1/reports/<id>
+```
+
+| Option | |
+|---|---|
+| `timeout_sec` | 300 if you do not say, or `Limits/MaxDuration` if it is less. **A job that still sends then is stopped, and is `failed` with `timeout`**, with its report |
+| `replace_streams` | `true`: deletes the streams that its ports have. Without it, a port with streams fails the job (`port_has_streams`) |
+| `override_limits` | `true`: no limit of `Limits/`. Only an `admin` makes and starts such a job, and the audit log says so |
+
+- **A job leaves its streams in the port**, so the next one there needs `replace_streams`. **It deletes them all, also those that somebody made with the GUI.**
+- **`Idempotency-Key`** (a header of 1 to 128 characters of `A-Z a-z 0-9 . _ -`): the same value from the same key, with the same body and options, gives the job made before, with 200; with others, 409 `idempotency_conflict`. It lasts as long as the job.
+- `start` of a job that runs and `stop` of one that has ended do nothing, and answer 202. A job runs once: to repeat it, make another.
+- 16 jobs run at once (429 `too_many_jobs`), and 10 000 are kept. Over that, or over `Storage/MaxBytes`, no job is made or started (507 `storage_full`) until an `admin` deletes some: nothing is deleted by itself. The reports of the jobs that already run can go over it.
+
+### States
+
+`draft`, then `validating`, `reserving`, `preparing`, `running` and `stopping`, and one of these at the end:
+
+| | |
+|---|---|
+| `completed` | it sent all it had to |
+| `failed` | `error.code` says why |
+| `cancelled` | somebody stopped it |
+| `lost` | the Controller was closed or died before it ended, or its end could not be stored |
+
+`stop_requested` says that somebody asked for it, although the state has not changed yet.
+
+### What is checked, and when
+
+- **When it is made, without asking any drone:** the document, that each drone is an agent, the limits, and, with what each drone last told, that its ports exist and can do what is asked. What cannot be known goes in `warnings`. The answer has every problem found in `issues`, 100 at most.
+- **When it starts, with drone in front:** all of it again, before anything is changed there. A job that does not pass is `failed`.
+- `start` answers 409 `port_in_use` if another job of this Controller uses one of its ports, also only to receive, with the id of that job in `error.job`; `agent_not_ready` if it is not known which port is meant; and `agent_refused_token` if drone has refused the token.
+- **A port that somebody else has reserved is not known until the job runs:** it is `failed` with `port_leased`, and the message says who has it.
+- **The same drone added with two addresses** (`127.0.0.1` and `localhost`) is two agents, and `port_in_use` does not see it. Two jobs cannot send on one port then either, because of the lease; but one that only receives can clear the counters of the other.
+
+### The limits
+
+- **`Limits/MaxRate` is about what the scenario asks, not about what goes out on the wire.** It counts the frame check sequence, the preamble and the gap, with at least 64 bytes for each frame; each stream in a sequential port, the sum in an interleaved one. A stream with no rate goes as fast as it can, so it is over any limit. With bursts it limits the average, not the peak.
+- **For a guarantee, set `Safety/` in drone too** ([SAFETY.md](SAFETY.md)): it counts frames, limits the destinations, which the Controller does not, and holds for every client.
+
+### If something breaks, the traffic stops
+
+- **A job runs only with the ports it sends on reserved** ([SAFETY.md](SAFETY.md)). If the Controller dies or the network fails, drone stops them when the lease ends, 30 s at most. A drone of 1.3.0 has no leases: the job fails with `leases_unsupported` before it changes anything. Such a drone still works with the GUI and `ostinato-cli`.
+- When the Controller starts again, what was running is `lost`. Until the old lease ends, a job on the same ports fails with `port_leased`.
+- **When the Controller closes** it stops all the jobs at once and waits 10 s for them all. It cuts those that are left, which end as `lost`, and drone stops them within 30 s.
+- **`stop` with a drone that does not answer:** the others stop within 10 s. Several drones that do not answer add up, some 5 s each.
+- **`stop` while the lists are built can take minutes** if they are long. Nothing is being sent then, and nothing is sent afterwards.
+- `stop` also works when the audit log or the database cannot be written.
+
+### The files
+
+`jobs/<id>/` in the data folder has `scenario.json`, as it came, and `report.json`. If the report does not fit in an answer (768 KiB), `summary.json` is the same without the counters of each stream, and it is what the API gives, with a warning; the whole one is in the folder. A job that sent nothing has no report. `start` checks the SHA-256 of `scenario.json`, and does not run one that was changed (409 `scenario_changed`).
+
 ## Limits
 
 | | |
 |---|---|
 | Connections | 64 |
-| Body | the largest that a route takes, today 8 KiB, and 4 MiB at most |
+| Body | the largest that a route takes, today 1 MiB (a scenario), and 4 MiB at most |
 | Headers | 16 KiB |
 | URL | 8 KiB |
 | Time to send a whole request | 30 s |
@@ -128,7 +201,8 @@ curl -H "Authorization: Bearer <key>" -d '{"address": "127.0.0.1:7878", "token":
 | From one address, **only when it listens beyond the local computer** | 16 connections and 50 requests a second |
 
 - On `127.0.0.1` and `::1` there is no limit for each address, because all the programs of the computer share it, and so does everything that comes through a proxy. **A program of the same computer that takes the 64 places keeps the others out.**
-- Qt receives the body before the key can be looked at, and keeps some 12 MB for one of 4 MiB (measured). So a body is received only up to the largest one a route takes, today 8 KiB. **With a route of 4 MiB, somebody without a key could make the Controller hold about 800 MB for 30 s**, in 64 connections.
+- Qt receives the body before the key can be looked at, and keeps some 12 MB for one of 4 MiB (measured). So a body is received only up to the largest one a route takes, today 1 MiB. **Somebody without a key can make the Controller hold about 200 MB for 30 s**, in 64 connections (194 MiB measured).
+- To check a scenario of 1 MiB takes up to 0.4 s and 90 MiB (measured), and the other requests wait: a client with a key that asks for it all the time makes the API slow. The jobs that run do not notice.
 - Many addresses at once can take the 64 places. For more than a trusted network, use the proxy below.
 
 ## Beyond this computer
@@ -145,13 +219,15 @@ Without a proxy, in a network you trust: an address in `Server/Address` and a ce
 
 | | |
 |---|---|
-| `controller.db` | SQLite: the keys (their SHA-256, role, label and dates) and the agents, **with the tokens of the drones in clear text**. A token that is changed or removed does not stay in the file. A database of a newer version is not opened |
-| `audit/` | the log of `serve`: `opened` when it started, `closed` when it stopped, each key it refused, with the reason and the address, and `agent_add`, `agent_change` and `agent_remove`, written **before** each of them is done, with the id of the key that asked |
+| `controller.db` | SQLite: the keys (their SHA-256, role, label and dates) and the agents, **with the tokens of the drones in clear text**, and the jobs. A token that is changed or removed does not stay in the file. A database of a newer version is not opened |
+| `jobs/` | a folder for each job, with its scenario and its report. Deleting the job deletes the files it made there, and the folder if nothing else is in it |
+| `audit/` | the log of `serve`: `opened` when it started, `closed` when it stopped, each key it refused, with the reason and the address, `agent_add`, `agent_change`, `agent_remove`, `job_created`, `job_started` and `job_deleted`, written **before** each of them is done, with the id of the key that asked, and `job_stop_requested` and `job_ended` |
 | `audit-keys/` | the log of `key create` and `key revoke`, written **before** each of them is done |
 
 - **Only the user of the Controller can read it. With a folder that others can reach it does not start**, nor do the `key` commands. On Windows it looks at the owner and the permissions of the folder and of `controller.db`: only the user, the administrators and SYSTEM may be there. Let the Controller make the folder, or take the others out of its permissions.
 - On Windows, the folder that the Controller makes leaves out the administrators and SYSTEM too: a backup program has to use its backup privilege, and an administrator has to take ownership.
 - The audit log is always on; if it cannot be opened, the Controller does not start. It is the one of drone, and what it is good for is in [SAFETY.md](SAFETY.md). `ostinato-cli audit verify <folder>` checks each of the two folders.
+- **The entries of a job** have the key, the SHA-256 of the scenario, the drones and ports, whether it goes over the limits, and how it ended. If `job_started` cannot be written, the job does not start (503). Each one has its `job_ended`, also after the Controller died: it is written, as `lost`, when it starts again. If the log cannot be written when a job ends, the traffic stops all the same and the program says it on the standard error.
 - Refused keys are at most 60 entries a minute, with a count of the rest. No key, nor its SHA-256, nor the token or the pin of a drone, is ever in the log.
 - Another program that runs as the same user can read all of it.
 

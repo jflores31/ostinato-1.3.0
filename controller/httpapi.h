@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QAbstractHttpServer>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QPointer>
 #include <QStringList>
@@ -41,12 +42,16 @@ class QTcpSocket;
 // Who may use a route
 enum class Access { Public, Viewer, Operator, Admin };
 
+// A larger answer is a 500 that says so
+constexpr qsizetype kMaxAnswerBytes = 768 * 1024;
+
 struct ApiRequest
 {
     QStringList ids;        // of the {...} of the pattern, in order
     QByteArray body;
     QUrlQuery query;
     ApiKey key;             // empty if the route is public
+    QList<QByteArray> idempotencyKeys;  // of each Idempotency-Key header
 };
 
 struct ApiReply
@@ -73,12 +78,14 @@ struct Route
 };
 
 // The answer to a request that is refused or fails
-ApiReply apiError(int status, const char *code, const char *message);
+ApiReply apiError(int status, const char *code, const char *message,
+                  const QJsonArray &issues = {});
 
 class AgentRegistry;
+class JobManager;
 
-// The routes of the Controller. 'agents' has to outlive them
-QList<Route> apiRoutes(AgentRegistry &agents);
+// The routes of the Controller. 'agents' and 'jobs' have to outlive them
+QList<Route> apiRoutes(AgentRegistry &agents, JobManager &jobs);
 
 // An address as the log has it: an IPv4 one inside IPv6 is written as IPv4
 QString logAddress(const QHostAddress &address);

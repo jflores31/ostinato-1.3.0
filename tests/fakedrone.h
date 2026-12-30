@@ -31,6 +31,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QMap>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QSet>
 #include <QStringList>
 #include <QTest>
 #include <QThread>
@@ -63,6 +64,12 @@ public:
     }
     bool reopen() { return server_.listen(QHostAddress::LocalHost, port_); }
     int connections() const { return server_.connectionCount(); }
+    // Whether the lease ran out: drone would then stop its ports
+    bool leaseHasEnded()
+    {
+        QMutexLocker lock(&mutex_);
+        return leaseEnded();
+    }
 
     // What a test changes while the drone is being asked goes through this
     template <class Change> void change(Change change)
@@ -315,6 +322,8 @@ public:
                   ::OstProto::PortStatsList *response,
                   ::google::protobuf::Closure *done) override
     {
+        if (!answers("getStats", controller, done))
+            return;
         QMutexLocker lock(&mutex_);
         portsAsked << request->port_id_size();
         if (buildMs && changes.contains("build") && renewalsAfterBuild < 0)
@@ -483,11 +492,13 @@ public:
         done->Run();
     }
 
-    void startTransmit(::google::protobuf::RpcController *,
+    void startTransmit(::google::protobuf::RpcController *controller,
                        const ::OstProto::PortIdList *request,
                        ::OstProto::Ack *response,
                        ::google::protobuf::Closure *done) override
     {
+        if (!answers("startTransmit", controller, done))
+            return;
         QMutexLocker lock(&mutex_);
         if (leaseEnded()) {
             refuseLost(response, done);
@@ -514,11 +525,26 @@ public:
         ack(response, done);
     }
 
-    void stopTransmit(::google::protobuf::RpcController *,
-                      const ::OstProto::PortIdList *,
+    void stopTransmit(::google::protobuf::RpcController *controller,
+                      const ::OstProto::PortIdList *request,
                       ::OstProto::Ack *response,
                       ::google::protobuf::Closure *done) override
     {
+        QList<quint32> ids;
+        for (const auto &id : request->port_id())
+            ids << id.id();
+        int slow = 0;
+        {
+            QMutexLocker lock(&mutex_);
+            stopCalls << ids;
+            stoppedAt << QDeadlineTimer::current().deadline();
+            readsAtStop = calls_.value("getStats");
+            for (quint32 id : std::as_const(ids))
+                slow = qMax(slow, slowStopMs.value(id));
+        }
+        if (!answers("stopTransmit", controller, done))
+            return;
+        QThread::msleep(slow);
         QMutexLocker lock(&mutex_);
         changes << QStringLiteral("stopTransmit");
         transmitting = transmitting && ignoresStop;
@@ -534,23 +560,37 @@ public:
         const quint32 portId = request->port_id_list().port_id(0).id();
         const int reads = ++streamStatsReads[portId];
         takeAway("getStreamStats");
-        OstProto::StreamStats *stats = response->add_stream_stats();
-        stats->mutable_port_id()->set_id(portId);
-        stats->mutable_stream_guid()->set_id(77);
-        stats->set_tx_pkts(100);
-        stats->set_rx_pkts(rxGrows ? 99 + reads : 99);
-        stats->set_tx_duration(0.5);
-        if (sequences) {
-            stats->set_rx_unique(98);
-            stats->set_rx_duplicates(1);
-            stats->set_rx_reordered(2);
-            stats->set_rx_max_reorder_depth(3);
-            stats->set_rx_late(4);
-            stats->set_rx_stale(5);
-            for (int count : {6, 7, 8, 9, 10})
-                stats->add_rx_gap_histogram(quint64(count));
+        QList<quint32> asked;
+        for (const auto &guid : request->stream_guid())
+            asked << guid.id();
+        askedGuids << asked;
+        QList<quint32> guids{77};
+        if (!statGuids.isEmpty()) { // of those asked, or all of them
+            const QSet<quint32> wanted(asked.cbegin(), asked.cend());
+            guids.clear();
+            for (quint32 guid : std::as_const(statGuids))
+                if (wanted.isEmpty() || wanted.contains(guid))
+                    guids << guid;
         }
-        stats->MergeFrom(latency);
+        for (quint32 guid : std::as_const(guids)) {
+            OstProto::StreamStats *stats = response->add_stream_stats();
+            stats->mutable_port_id()->set_id(portId);
+            stats->mutable_stream_guid()->set_id(guid);
+            stats->set_tx_pkts(100);
+            stats->set_rx_pkts(rxGrows ? 99 + reads : 99);
+            stats->set_tx_duration(0.5);
+            if (sequences) {
+                stats->set_rx_unique(98);
+                stats->set_rx_duplicates(1);
+                stats->set_rx_reordered(2);
+                stats->set_rx_max_reorder_depth(3);
+                stats->set_rx_late(4);
+                stats->set_rx_stale(5);
+                for (int count : {6, 7, 8, 9, 10})
+                    stats->add_rx_gap_histogram(quint64(count));
+            }
+            stats->MergeFrom(latency);
+        }
         done->Run();
     }
 
@@ -615,8 +655,16 @@ public:
     int buildMs{0};             // how long build() takes
     QString startError;         // of startTransmit, which starts anyway
     bool ignoresStop{false};    // stopTransmit says yes and the port goes on
+    QMap<quint32, int> slowStopMs; // by port id: how late its stop is answered
+    QList<quint32> statGuids;   // the stream stats of each port; empty: one, 77
 
-    // What a test reads: the calls that change the port, in order
+    // What a test reads: of each stopTransmit, its ports and when it came
+    // (ms of a monotonic clock), and the getStats calls before the last one
+    QList<QList<quint32>> stopCalls;
+    QList<qint64> stoppedAt;
+    int readsAtStop{0};
+    QList<QList<quint32>> askedGuids; // of each getStreamStats
+    // The calls that change the port, in order
     QStringList changes;
     QList<quint32> deletedIds;
     QList<quint32> addedIds;

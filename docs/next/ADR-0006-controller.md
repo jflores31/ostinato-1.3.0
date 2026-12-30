@@ -49,11 +49,12 @@ The Master Plan asks for a REST API with jobs, roles, an agent registry and live
    - It travels only in `Authorization: Bearer`, never in a URL. There is no CORS: a browser is not a client of this API.
 6. **Credentials of the agents.** The token of each drone and the fingerprint of its certificate are in the database, **in clear**: the controller has to send the token. File permissions protect them, and the API never returns them. The token goes only to a local address, or over TLS with a pinned fingerprint. The system key store (ADR-0003, improvement 6) stays postponed: on Linux it needs another dependency.
 7. **REST** (section 31.3): `/api/v1`, JSON, and one shape of error, `{"error": {"code", "message", "issues"}}`.
-   - 422 for what an engine cannot do, with the issues of `validateStreams()`; 409 for a port that somebody else holds; `Idempotency-Key` when a job is created.
+   - 422 for what an engine cannot do, with the issues of `validateStreams()`; 409 for a port that another job of the same controller uses; `Idempotency-Key` when a job is created. A port that somebody else holds is known only when drone is asked, and no route waits for a drone: the job then ends `failed` with `port_leased` and the owner (changed in OST-504a).
    - `openapi.json` is written by hand, and a test compares it with the table of routes in both directions.
    - The server is **Qt HTTP Server** and the live events are **Qt WebSockets**, both of the Qt version in use: the only new dependencies of the phase. Qt says not to expose that server to the internet directly **[documented]** ("Qt HTTP Server Security Considerations"). Hence decision 1, and a reverse proxy in front for anything beyond the local network.
    - The connection, rate and size limits of the server are set by hand, because those of Qt are off or high by default **[documented]**. The limit per address has to be off behind a proxy, where every connection comes from the same one **[documented]**. It is not a setting (changed in OST-502b): it applies only when the controller listens beyond the local computer, and the proxy goes on the same one. Qt documents a timeout for idle connections only; whether it cuts a request that arrives byte by byte is **[not verified]**, and OST-502b starts with that test.
-8. **Limits of traffic** (SEC-001, SEC-002). drone has them **off** by default, so that today's sessions keep working. The jobs of the controller have them **on**: 1 Gbit/s per port and one hour per job. Overriding them takes the `admin` role and is written to the audit log.
+8. **Limits of traffic** (SEC-001, SEC-002). drone has them **off** by default, so that today's sessions keep working. The jobs of the controller have them **on**: 1 Gbit/s per port and one hour per job. Overriding them takes the `admin` role and is written to the audit log. The controller counts what the scenario asks for, drone counts the frames it built: only the limits of drone are a guarantee of what leaves (OST-504a).
+   - A job needs a drone with leases: nothing would stop the traffic of a 1.3.0 one if the controller died (OST-504a).
 9. **Audit log** (SEC-005): JSON lines, each one with the SHA-256 of the line before.
    - It shows damage and careless edits. **It does not stop whoever can write to the folder**, who can compute the whole chain again or cut its end. An HMAC would not either: the key would have to be readable by the user that writes the log.
    - What does help is the last hash kept somewhere else: `ostinato-cli audit verify --contains <hash>` says whether that entry is still in the chain.
@@ -78,7 +79,7 @@ The Master Plan asks for a REST API with jobs, roles, an agent registry and live
 
 - **Compatibility.** Leases are bit 2 of `rpc_features` and two calls at the end of `OstService`. A 1.3.0 client, a 1.3.0 drone and python-ostinato see the frames of today. A client without the bit can still be refused on a leased port: it gets the kind of error that drone already gives for a port it cannot change.
 - **Two programs to run** for whoever wants the API, and one more file with secrets, the database of the controller.
-- **No scheduler.** A job that finds its port taken fails with 409; it does not wait for it.
+- **No scheduler.** A job that finds its port taken fails; it does not wait for it.
 - **The controller has no high availability.** If it dies, its traffic stops, and on the next start its running jobs are `lost`.
 - **Same-user attacks stay out of scope:** a program that runs as the user of the controller reads its database, as it reads `drone.ini` today.
 
@@ -86,5 +87,5 @@ The Master Plan asks for a REST API with jobs, roles, an agent registry and live
 
 - **Leases** (OST-505): all ports or none, expiry while a start is in progress leaves no traffic, takeover after a reconnection, `take_away` tells the owner, a new owner is not stopped by the old expiry, a port that is transmitting is not leased, a client that loses its lease does not report success, one row per write call, and a 1.3.0 client sees the frames of today.
 - **Controller** (OST-502b): every route has a role, roles against routes, no start with a remote address and no TLS, no start as root, no key in the log or the database, and a drip-fed request is cut.
-- **Jobs** (OST-504a): killing the controller stops the traffic, two jobs on one port give a 409, and a restart marks the running jobs `lost`.
+- **Jobs** (OST-504a): killing the controller stops the traffic, two jobs of the controller on one port give a 409, a drone that stops answering does not delay the stop of the others, and a restart marks the running jobs `lost`.
 - **Audit log** (OST-507b): a changed, missing or repeated line is found, a rewritten chain loses the saved hash, and no token is ever written.

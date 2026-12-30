@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "droneinfo.h"
 #include "rpctoken.h"
 #include "scenario.h"
+#include "scenariorunner.h"
 #include "store.h"
 
 #include <QDateTime>
@@ -45,14 +46,10 @@ namespace {
 
 constexpr int kMaxAgents = 64;
 constexpr int kMaxPorts = 256;
-constexpr int kMaxText = 256;
 constexpr int kMaxWarnings = 32;
 constexpr int kFailuresToOffline = 3;
 // Of all that one agent is served with, as it is written
 constexpr qsizetype kMaxAgentBytes = 512 * 1024;
-// Of one answer of drone. Once parsed, a hostile one takes up to 200 times its
-// size (measured); the largest of a drone with 256 ports has about 200 KiB
-constexpr quint32 kMaxAnswerOfDrone = 1024 * 1024;
 // The most the warnings take, which are written in both answers
 constexpr qsizetype kWarningBytes = 2 * kMaxWarnings * (kMaxText + 3);
 
@@ -79,7 +76,14 @@ struct Known
     QJsonValue agent{QJsonValue::Null};
     QStringList warnings;
     bool silent = false;    // the last question about its ports got no answer
+    bool described = false; // it has told of its ports at least once
+    bool partial = false;   // a port may be left out, or be without its name
 };
+
+DroneAuth authOf(const Config &config)
+{
+    return {config.token, !config.pin.isEmpty(), config.pin};
+}
 
 qsizetype sizeOf(const QJsonObject &object)
 {
@@ -92,14 +96,9 @@ void keep(const QJsonObject &told, const QString &agentId, Known *known)
 {
     bool cutTexts = false;
     const auto cut = [&cutTexts](const QJsonValue &value) {
-        QString text = value.toString();
-        if (text.size() > kMaxText) {
-            cutTexts = true;
-            // Not in the middle of a surrogate pair
-            text.truncate(text.at(kMaxText - 1).isHighSurrogate()
-                              ? kMaxText - 1 : kMaxText);
-        }
-        return text;
+        const QString text = value.toString();
+        cutTexts = cutTexts || text.size() > kMaxText;
+        return cutText(text);
     };
 
     // Each port whole, and without its texts: the least it takes
@@ -174,6 +173,9 @@ void keep(const QJsonObject &told, const QString &agentId, Known *known)
         }
         known->capabilities.append(entry);
     }
+
+    // With as many as are asked about, drone may have more
+    known->partial = noTexts || cutTexts || list.size() >= kMaxPorts;
 
     // Before those of drone, which may be too many to be all kept
     if (cutTexts)
@@ -294,7 +296,22 @@ QString stored(const QByteArray &bytes)
     return QString::fromUtf8(bytes.constData(), bytes.size());
 }
 
-// Writes it in the log, and only then does the query: nothing, or the answer
+ApiReply noSuchAgent()
+{
+    return apiError(404, "not_found", "there is no such agent");
+}
+
+} // namespace
+
+QString cutText(const QString &text)
+{
+    if (text.size() <= kMaxText)
+        return text;
+    // Not in the middle of a surrogate pair
+    return text.left(text.at(kMaxText - 1).isHighSurrogate() ? kMaxText - 1
+                                                              : kMaxText);
+}
+
 std::optional<ApiReply> logAndRun(AuditLog &log, const QString &event,
                                   const QJsonObject &fields, QSqlQuery &query)
 {
@@ -309,13 +326,6 @@ std::optional<ApiReply> logAndRun(AuditLog &log, const QString &event,
     }
     return std::nullopt;
 }
-
-ApiReply noSuchAgent()
-{
-    return apiError(404, "not_found", "there is no such agent");
-}
-
-} // namespace
 
 // The thread of one agent: a connection for each beat, and between beats none
 class AgentRegistry::Agent : public QThread
@@ -371,7 +381,7 @@ void AgentRegistry::Agent::run()
 {
     DroneAddress address;
     parseAgentAddress(config.address, &address.host, &address.port);
-    const DroneAuth auth{config.token, !config.pin.isEmpty(), config.pin};
+    const DroneAuth auth = authOf(config);
 
     QElapsedTimer clock;
     clock.start();
@@ -403,6 +413,8 @@ void AgentRegistry::Agent::run()
                             known.capabilities = fresh.capabilities;
                             known.agent = fresh.agent;
                             known.warnings = fresh.warnings;
+                            known.partial = fresh.partial;
+                            known.described = true;
                             known.silent = false;
                         });
                     } else {
@@ -481,6 +493,47 @@ int AgentRegistry::indexOf(const QString &id) const
         if (agents_[i]->config.id == id)
             return int(i);
     return -1;
+}
+
+std::optional<AgentRegistry::Link> AgentRegistry::link(
+    const QString &address) const
+{
+    for (const auto &agent : agents_)
+        if (agent->config.address == address)
+            return Link{agent->config.id, authOf(agent->config),
+                        agent->known().error == "auth_failed"};
+    return std::nullopt;
+}
+
+AgentRegistry::PortCopy AgentRegistry::portCopy(const QString &address,
+                                                const QString &wanted) const
+{
+    for (const auto &agent : agents_) {
+        if (agent->config.address != address)
+            continue;
+        const Known known = agent->known();
+        if (!known.described)
+            break;
+        for (qsizetype i = 0; i < known.ports.size(); ++i) {
+            const QJsonObject port = known.ports.at(i).toObject();
+            const quint32 number =
+                port.value("id").toString().section(':', -1).toUInt();
+            if (!isWantedPort(number, port.value("name").toString(), wanted))
+                continue;
+            PortCopy copy{PortCopy::Found, number,
+                          port.value("speed_mbps").toDouble(), std::nullopt};
+            // keep() writes both lists port by port
+            const QJsonValue manifest =
+                known.capabilities.at(i).toObject().value("capabilities");
+            QString problem;
+            if (manifest.isObject())
+                copy.engine = EngineCapabilities::fromJson(manifest.toObject(),
+                                                           &problem);
+            return copy;
+        }
+        return {known.partial ? PortCopy::Unknown : PortCopy::Absent};
+    }
+    return {};
 }
 
 ApiReply AgentRegistry::list() const

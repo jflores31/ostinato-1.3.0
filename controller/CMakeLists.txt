@@ -9,6 +9,8 @@ add_library(ostcontroller STATIC
     controller.qrc
     httpapi.h
     httpapi.cpp
+    jobmanager.h
+    jobmanager.cpp
     settings.h
     settings.cpp
     store.h

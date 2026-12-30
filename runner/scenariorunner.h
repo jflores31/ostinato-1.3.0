@@ -22,6 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // event loops in the thread that makes it: the main one or a QThread
 
 #include "droneclient.h"
+#include "rpcframe.h"
 #include "scenario.h"
 
 #include <QHash>
@@ -45,31 +46,67 @@ struct RunResult {
     QJsonObject report;     // "warnings", and the results if there are any
 };
 
+// Where a run is, in this order; Stopping only when something has to be stopped
+enum class RunPhase { Validating, Reserving, Preparing, Running, Stopping };
+
 struct RunOptions {
     int timeoutMs = 300000;
     bool replaceStreams = false;
     QString leaseOwner;     // the other users of drone see it
-    // Asked before a port is changed, before the start and while it sends. The
-    // ports are stopped, and what they sent is reported. A call in flight ends
-    // first: up to kBuildTimeoutMs for a long build
+    // Asked before a port is changed, between one start and the next, and while
+    // it sends. The ports are stopped, and what they sent is reported. A call in
+    // flight ends first: up to kBuildTimeoutMs for a long build
     std::function<bool()> isCancelled;
     // {"ports": [{"agent", "port": {"id", "name"}, "transmitting", "tx_pkts",
     // "tx_bytes", "rx_pkts", "rx_bytes"}]} since the start, once a second;
     // no "agent" with runStreams()
     std::function<void(const QJsonObject &)> progress;
+    std::function<void(RunPhase)> phase; // only told
+    // A drone without port leases ends the run before anything is changed:
+    // nothing would stop its traffic if this side died
+    bool requireLease = false;
+    // The wait for getStats, startTransmit, renewLease and stopTransmit from the
+    // start of the transmission until all is stopped. The stop of an external
+    // engine gets kCallTimeoutMs whatever this says: it waits for the process
+    int callTimeoutMs = DroneClient::kCallTimeoutMs;
+    // Asked of each port by a scenario, on the wire; 0: no limit
+    double maxBitsPerSec = 0;
+    // Ask the stream stats of the scenario's own signatures, kGuidsPerCall a
+    // call, so that no reply grows with the traffic of others
+    bool ownStreamsOnly = false;
 };
+
+constexpr int kGuidsPerCall = 1000;
+
+// What a port of a scenario takes, checked against what the port is
+struct PortFit {
+    OstProto::StreamConfigList streams; // to send
+    std::optional<bool> exactRates;     // to set; unset: as the port has it
+    QList<ValidationIssue> issues;      // 'field' names it in the document
+};
+
+// No drone is asked. 'index' is that of the port in the scenario; speedMbps is 0
+// if the port does not know it
+PortFit checkFit(const ScenarioPort &wanted, qsizetype index,
+                 std::optional<quint64> seed, double speedMbps,
+                 const EngineCapabilities &engine, double maxBitsPerSec = 0);
+// Whether the port is the one a scenario names: a number is an id, anything
+// else the exact name
+bool isWantedPort(quint32 id, const QString &name, const QString &wanted);
 
 class ScenarioRunner {
 public:
     // By agent as a scenario writes it (normalizedAgent()); one that is not
-    // there is not connected to
-    explicit ScenarioRunner(QHash<QString, DroneAuth> agents);
+    // there is not connected to. A longer message of a drone loses it
+    explicit ScenarioRunner(QHash<QString, DroneAuth> agents,
+                            quint32 maxMessageBytes = kMaxRpcMsgLen);
     // Connects to the agents and checks every port; nothing is changed
     RunResult check(const Scenario &scenario);
     RunResult run(const Scenario &scenario, const RunOptions &options);
 
 private:
     QHash<QString, DroneAuth> agents_;
+    quint32 maxMessageBytes_;
 };
 
 // The streams of a file on one port of one drone (run --streams)
@@ -89,7 +126,8 @@ void addWarning(QJsonObject &doc, const QString &text);
 RunCode droneFailure(const DroneClient &client, RunResult &result,
                      const QString &message);
 RunCode connectDrone(DroneClient &client, const DroneAddress &address,
-                     const DroneAuth &auth, RunResult &result);
+                     const DroneAuth &auth, RunResult &result,
+                     quint32 maxMessageBytes = kMaxRpcMsgLen);
 // The ports of drone, with their configuration. With maxPorts, no more than
 // that many are asked about and returned, each once; *cut: drone named more
 bool readPorts(DroneClient &client, OstProto::PortConfigList *ports,

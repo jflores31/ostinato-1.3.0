@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "agentregistry.h"
 #include "auditlog.h"
+#include "jobmanager.h"
 #include "version.h"
 
 #include <QDateTime>
@@ -42,8 +43,6 @@ constexpr int kEverySecondMs = 1000;
 // answer of a route may be larger: Qt HTTP Server wakes the socket after each
 // one, and who was still reading it would be cut
 constexpr qint64 kMaxUnsentBytes = 1024 * 1024;
-// A larger answer is a 500 that says so, instead of a connection cut by that
-constexpr qsizetype kMaxAnswerBytes = 768 * 1024;
 
 // The properties of the deadline of a connection: it counts the time of a
 // request, bytes of another one came with the last one, the head of the one
@@ -231,18 +230,62 @@ QByteArray nameOf(QHttpServerRequest::Method method)
 
 } // namespace
 
-ApiReply apiError(int status, const char *code, const char *message)
+ApiReply apiError(int status, const char *code, const char *message,
+                  const QJsonArray &issues)
 {
     return {status, {{"error", QJsonObject{{"code", code},
                                            {"message", message},
-                                           {"issues", QJsonArray()}}}}};
+                                           {"issues", issues}}}}};
 }
 
-QList<Route> apiRoutes(AgentRegistry &agents)
+QList<Route> apiRoutes(AgentRegistry &agents, JobManager &jobs)
 {
     constexpr qint64 kAgentBody = 8 * 1024;
+    // A scenario. Whoever has no key can make the server hold about three times
+    // this in each connection
+    constexpr qint64 kScenarioBody = 1024 * 1024;
     Q_INIT_RESOURCE(controller);
     return {
+        Route("POST", "/api/v1/scenarios/validate", Access::Viewer,
+              kScenarioBody, [&jobs](const ApiRequest &request) {
+                  return jobs.validate(request);
+              }),
+        Route("GET", "/api/v1/jobs", Access::Viewer, 0,
+              [&jobs](const ApiRequest &request) {
+                  return jobs.list(request.query);
+              }),
+        Route("POST", "/api/v1/jobs", Access::Operator, kScenarioBody,
+              [&jobs](const ApiRequest &request) {
+                  return jobs.create(request);
+              }),
+        Route("GET", "/api/v1/jobs/{id}", Access::Viewer, 0,
+              [&jobs](const ApiRequest &request) {
+                  return jobs.show(request.ids.at(0));
+              }),
+        Route("DELETE", "/api/v1/jobs/{id}", Access::Admin, 0,
+              [&jobs](const ApiRequest &request) {
+                  return jobs.remove(request.ids.at(0), request.key);
+              }),
+        Route("POST", "/api/v1/jobs/{id}/start", Access::Operator, 0,
+              [&jobs](const ApiRequest &request) {
+                  return jobs.start(request.ids.at(0), request.key);
+              }),
+        Route("POST", "/api/v1/jobs/{id}/stop", Access::Operator, 0,
+              [&jobs](const ApiRequest &request) {
+                  return jobs.stop(request.ids.at(0), request.key);
+              }),
+        Route("GET", "/api/v1/jobs/{id}/stats", Access::Viewer, 0,
+              [&jobs](const ApiRequest &request) {
+                  return jobs.stats(request.ids.at(0));
+              }),
+        Route("GET", "/api/v1/jobs/{id}/artifacts", Access::Viewer, 0,
+              [&jobs](const ApiRequest &request) {
+                  return jobs.artifacts(request.ids.at(0));
+              }),
+        Route("GET", "/api/v1/reports/{id}", Access::Viewer, 0,
+              [&jobs](const ApiRequest &request) {
+                  return jobs.report(request.ids.at(0));
+              }),
         Route("GET", "/api/v1/agents", Access::Viewer, 0,
               [&agents](const ApiRequest &) { return agents.list(); }),
         Route("POST", "/api/v1/agents", Access::Admin, kAgentBody,
@@ -255,7 +298,11 @@ QList<Route> apiRoutes(AgentRegistry &agents)
                                        request.key.id);
               }),
         Route("DELETE", "/api/v1/agents/{id}", Access::Admin, 0,
-              [&agents](const ApiRequest &request) {
+              [&agents, &jobs](const ApiRequest &request) {
+                  // Both in the main thread: no job starts in between
+                  if (jobs.usesAgent(request.ids.at(0)))
+                      return apiError(409, "agent_in_use",
+                                      "a job that runs has a port of it");
                   return agents.remove(request.ids.at(0), request.key.id);
               }),
         Route("GET", "/api/v1/agents/{id}/capabilities", Access::Viewer, 0,
@@ -440,7 +487,8 @@ ApiReply HttpApi::answer(const QHttpServerRequest &request,
                         "the route does not take that method");
     }
 
-    ApiRequest apiRequest{ids, request.body(), request.query(), {}};
+    ApiRequest apiRequest{ids, request.body(), request.query(), {},
+                          request.headers().values("Idempotency-Key")};
     if (route->access != Access::Public) {
         const auto check = checkKey(
             store_,

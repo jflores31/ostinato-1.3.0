@@ -98,8 +98,11 @@ CliExit usage(QJsonObject &doc, const QString &message)
 
 // The result of the runner in the document of a command: the only place that
 // translates one into the other. The warnings go after those it already has
-CliExit cliExit(const RunResult &result, QJsonObject &doc)
+CliExit cliExit(const RunResult &ran, QJsonObject &doc)
 {
+    RunResult result = ran;
+    if (result.error.code == "port_has_streams") // the option is of this side
+        result.error.message += ": --replace-streams deletes them";
     addWarning(doc, result.report.value("warnings").toString());
     for (auto it = result.report.begin(); it != result.report.end(); ++it)
         if (it.key() != "warnings")

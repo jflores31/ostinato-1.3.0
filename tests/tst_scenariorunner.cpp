@@ -85,6 +85,51 @@ QJsonObject firstPort(const RunResult &result)
     return result.report.value("ports").toArray().at(0).toObject();
 }
 
+// A stream of 64 bytes; with a guid it carries the signature
+QString streamOf(int id, const QString &control = QStringLiteral("{}"),
+                 const QString &more = QString(), int guid = -1)
+{
+    const QString sign = guid < 0 ? QString() : QStringLiteral(
+        R"(,{"protocol_id":{"id":105},"[OstProto.sign]":{"stream_guid":%1}})")
+        .arg(guid);
+    return QStringLiteral(
+        R"({"stream":{"stream_id":{"id":%1},)"
+        R"("core":{"is_enabled":true,"frame_len":64},"control":%2,)"
+        R"("protocol":[{"protocol_id":{"id":100},"[OstProto.mac]":{}}%3]}%4})")
+        .arg(QString::number(id), control, sign, more);
+}
+
+QString portOf(const QString &agent, const QString &port,
+               const QStringList &streams, const QString &more = QString())
+{
+    return QStringLiteral(R"({"agent":"%1","port":"%2","streams":[%3]%4})")
+        .arg(agent, port, streams.join(','), more);
+}
+
+// FakeDrone's engine is not "pcap", so its ports are those of an external one
+EngineCapabilities pcapEngine()
+{
+    EngineCapabilities caps = FakeDrone::capabilities();
+    caps.engineId = QStringLiteral("pcap");
+    return caps;
+}
+
+QByteArray manifestOf(const EngineCapabilities &caps)
+{
+    return QJsonDocument(caps.toJson()).toJson(QJsonDocument::Compact);
+}
+
+void pcapPorts(FakeDrone &drone, const QList<quint32> &ids)
+{
+    for (quint32 id : ids)
+        drone.manifests[id] = manifestOf(pcapEngine());
+}
+
+qint64 nowMs()
+{
+    return QDeadlineTimer::current().deadline();
+}
+
 class TestScenarioRunner : public QObject
 {
     Q_OBJECT
@@ -270,6 +315,570 @@ private slots:
         }
         QVERIFY(known.tokensSent().isEmpty());
         QVERIFY(unknown.tokensSent().isEmpty());
+    }
+
+    void phasesInOrder_data()
+    {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<QString>("phases");
+
+        const QString run = "validating reserving preparing running";
+        QTest::newRow("ends") << "ends" << run;
+        QTest::newRow("cancelled") << "cancelled" << run + " stopping";
+        QTest::newRow("cancelled before the start")
+            << "early" << "validating reserving preparing";
+        QTest::newRow("timed out") << "timeout" << run + " stopping";
+        QTest::newRow("a port broke") << "broke" << run + " stopping";
+    }
+
+    void phasesInOrder()
+    {
+        QFETCH(QString, how);
+        QFETCH(QString, phases);
+        FakeDrone one, other;
+        if (how == "cancelled" || how == "timeout" || how == "broke")
+            one.txPolls = other.txPolls = -1;
+        if (how == "broke") {
+            one.txPolls = 2;
+            one.txError = "fake engine broke";
+        }
+        QVERIFY(one.start());
+        QVERIFY(other.start());
+        const auto scenario = scenarioOf({sendingPort(one.address(), "1"),
+                                          sendingPort(other.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{one.address(), DroneAuth()},
+                               {other.address(), DroneAuth()}});
+        QStringList seen;
+        RunOptions options = runOptions();
+        options.phase = [&](RunPhase phase) {
+            static const char *const kNames[] = {
+                "validating", "reserving", "preparing", "running", "stopping"};
+            seen << kNames[int(phase)];
+        };
+        options.isCancelled = [&] {
+            return how == "early"
+                || (how == "cancelled" && seen.contains("running")
+                    && other.calls("startTransmit"));
+        };
+        if (how == "timeout")
+            options.timeoutMs = 300;
+
+        runner.run(*scenario, options);
+
+        QCOMPARE(seen.join(' '), phases);
+    }
+
+    // Nothing would stop the traffic of such a drone if this side died
+    void noLeasesNoRun_data()
+    {
+        QTest::addColumn<bool>("sends");
+        QTest::newRow("it sends") << true;
+        QTest::newRow("it only receives") << false;
+    }
+
+    void noLeasesNoRun()
+    {
+        QFETCH(bool, sends);
+        FakeDrone leasing, old;
+        old.grantsLeases = false;
+        QVERIFY(leasing.start());
+        QVERIFY(old.start());
+        const auto scenario = scenarioOf({
+            sendingPort(leasing.address(), "1"),
+            sends ? sendingPort(old.address(), "1")
+                  : receivingPort(old.address(), "2")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{leasing.address(), DroneAuth()},
+                               {old.address(), DroneAuth()}});
+        RunOptions options = runOptions();
+        options.requireLease = true;
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.code, RunCode::Refused);
+        QCOMPARE(result.error.code, QString("leases_unsupported"));
+        QCOMPARE(result.error.details,
+                 QJsonObject({{"agent", old.address()}}));
+        for (FakeDrone *drone : {&leasing, &old}) {
+            QCOMPARE(drone->changes, QStringList());
+            QCOMPARE(drone->leaseCalls, QStringList());
+        }
+    }
+
+    // ostinato-cli adds what its own option does
+    void portWithStreamsHasNeutralText()
+    {
+        FakeDrone drone;
+        drone.streamIds = {7};
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({sendingPort(drone.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+
+        const RunResult result = runner.run(*scenario, runOptions());
+
+        QCOMPARE(result.error.code, QString("port_has_streams"));
+        QCOMPARE(result.error.message, QString("the port has streams"));
+    }
+
+    // Port 1 runs at 1000 Mbit/s; a stream of 64 bytes at 1000 pps is
+    // (64 + 20) * 8 * 1000 = 672000 bit/s on the wire
+    void rateOverLimitIsRefused_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::addColumn<QStringList>("streams");
+        QTest::addColumn<double>("limit");
+        QTest::addColumn<QString>("field");     // empty: accepted
+
+        const QString kpps = R"({"packets_per_sec":1000})";
+        const QStringList one{streamOf(1, kpps)};
+        const QStringList two{streamOf(1, kpps), streamOf(2, kpps)};
+        const QString first = "ports[0].streams[0]";
+        QTest::newRow("sequential")
+            << "sequential" << one << 500000.0 << first;
+        QTest::newRow("sequential, each on its own")
+            << "sequential" << two << 1e6 << QString();
+        QTest::newRow("interleaved, the sum")
+            << "interleaved" << two << 1e6 << "ports[0]";
+        QTest::newRow("line_percent") << "sequential"
+            << QStringList{streamOf(1, "{}",
+                   R"(,"rate":{"value":50,"unit":"line_percent"})")}
+            << 400e6 << first;
+        QTest::newRow("line_percent at the limit") << "sequential"
+            << QStringList{streamOf(1, "{}",
+                   R"(,"rate":{"value":10,"unit":"line_percent"})")}
+            << 100e6 << QString();
+        QTest::newRow("top speed") << "sequential"
+            << QStringList{streamOf(1, R"({"packets_per_sec":0})")}
+            << 1e15 << first;
+        QTest::newRow("top speed, interleaved") << "interleaved"
+            << QStringList{streamOf(1, kpps),
+                           streamOf(2, R"({"packets_per_sec":0})")}
+            << 1e15 << "ports[0].streams[1]";
+        QTest::newRow("at the limit")
+            << "sequential" << one << 672000.0 << QString();
+        const QString bursts = R"({"unit":"e_su_bursts","bursts_per_sec":10,)"
+                               R"("packets_per_burst":100})";
+        QTest::newRow("bursts, their mean") << "sequential"
+            << QStringList{streamOf(1, bursts)} << 672000.0 << QString();
+        QTest::newRow("bursts over it") << "sequential"
+            << QStringList{streamOf(1, bursts)} << 671000.0 << first;
+        // The card fills it up to 64, as the limit of drone counts it
+        QTest::newRow("a short frame") << "sequential"
+            << QStringList{streamOf(1, kpps).replace("\"frame_len\":64",
+                                                     "\"frame_len\":20")}
+            << 671000.0 << first;
+    }
+
+    void rateOverLimitIsRefused()
+    {
+        QFETCH(QString, mode);
+        QFETCH(QStringList, streams);
+        QFETCH(double, limit);
+        QFETCH(QString, field);
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({portOf(
+            drone.address(), "1", streams,
+            QStringLiteral(R"(,"transmit_mode":"%1")").arg(mode))});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+        RunOptions options = runOptions();
+        options.maxBitsPerSec = limit;
+        options.isCancelled = [] { return true; }; // nothing is to be sent
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(drone.changes, QStringList());
+        if (field.isEmpty()) {
+            QCOMPARE(result.error.code, QString("cancelled"));
+            return;
+        }
+        QCOMPARE(result.code, RunCode::Input);
+        QCOMPARE(result.error.code, QString("invalid_scenario"));
+        QCOMPARE(result.issues.size(), 1);
+        const QJsonObject issue = result.issues.at(0).toObject();
+        QCOMPARE(issue.value("code").toString(), QString("rate_over_limit"));
+        QCOMPARE(issue.value("field").toString(), field);
+    }
+
+    void answerOverLimitFailsTheRun()
+    {
+        FakeDrone drone;
+        drone.portText = std::string(8000, 'x');
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({sendingPort(drone.address(), "1")});
+        QVERIFY(scenario);
+        const QHash<QString, DroneAuth> agents{{drone.address(), DroneAuth()}};
+
+        const RunResult cut =
+            ScenarioRunner(agents, 4096).run(*scenario, runOptions());
+        QCOMPARE(cut.code, RunCode::Connection);
+        QCOMPARE(cut.error.code, QString("connection_lost"));
+        QCOMPARE(drone.changes, QStringList());
+
+        const RunResult whole =
+            ScenarioRunner(agents).run(*scenario, runOptions());
+        QCOMPARE(whole.code, RunCode::Ok);
+    }
+
+    // One drone goes mute, with four ports: the other is told to stop within
+    // two waits of callTimeoutMs
+    void stopReachesTheOthersWhenOneIsMute_data()
+    {
+        QTest::addColumn<QByteArray>("silent");
+        QTest::newRow("while it is read") << QByteArray("getStats");
+        QTest::newRow("at the start") << QByteArray("startTransmit");
+        QTest::newRow("at the stop") << QByteArray("stopTransmit");
+    }
+
+    void stopReachesTheOthersWhenOneIsMute()
+    {
+        QFETCH(QByteArray, silent);
+        const int kWaitMs = 2000;
+        FakeDrone mute, other;
+        mute.txPolls = other.txPolls = -1;
+        mute.portIds = {1, 2, 3, 4};
+        pcapPorts(mute, mute.portIds);
+        pcapPorts(other, {1});
+        if (silent != "getStats") // that one, once it sends
+            mute.silent[silent] = -1;
+        QVERIFY(mute.start());
+        QVERIFY(other.start());
+        QStringList ports;
+        for (const char *port : {"1", "2", "3", "4"})
+            ports << sendingPort(mute.address(), port);
+        // The one that must be reached: started before the mute one, if that
+        // one hangs at its start, and else stopped after it
+        if (silent == "startTransmit")
+            ports.prepend(sendingPort(other.address(), "1"));
+        else
+            ports.append(sendingPort(other.address(), "1"));
+        const auto scenario = scenarioOf(ports);
+        QVERIFY(scenario);
+        ScenarioRunner runner({{mute.address(), DroneAuth()},
+                               {other.address(), DroneAuth()}});
+        qint64 asked = -1;
+        int readsThen = 0;
+        RunOptions options = runOptions();
+        options.callTimeoutMs = kWaitMs;
+        options.phase = [&](RunPhase phase) {
+            if (silent == "startTransmit" && phase == RunPhase::Running)
+                asked = nowMs();
+        };
+        options.progress = [&](const QJsonObject &) {
+            if (asked >= 0)
+                return;
+            asked = nowMs();
+            readsThen = mute.calls("getStats");
+            if (silent == "getStats")
+                mute.change([&] { mute.silent["getStats"] = -1; });
+        };
+        options.isCancelled = [&] {
+            if (asked < 0 || silent == "startTransmit")
+                return false;
+            // Asked while the mute one is being read
+            return silent != "getStats" || mute.calls("getStats") > readsThen;
+        };
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.code, RunCode::Connection);
+        QCOMPARE(result.error.code, QString("connection_lost"));
+        QCOMPARE(result.error.details.value("agent").toString(),
+                 mute.address());
+        // Asked once more by the failed run, which is harmless
+        QCOMPARE(other.stopCalls.value(0), QList<quint32>({1}));
+        const qint64 took = other.stoppedAt.at(0) - asked;
+        // Under two waits: a second one for the mute drone would pass this
+        QVERIFY2(took < 2 * kWaitMs - 200, qPrintable(QString::number(took)));
+        QVERIFY(!mute.leaseCalls.contains("release"));
+        if (silent == "stopTransmit") // one call for its four ports
+            QCOMPARE(mute.stopCalls, QList<QList<quint32>>({{1, 2, 3, 4}}));
+        else // not waited for again
+            QVERIFY(mute.stopCalls.isEmpty());
+    }
+
+    // No lease expires there (1.3.0): one that answers late is asked to stop all
+    // the same, once and after the others
+    void lateDroneWithoutLeaseIsAskedLast()
+    {
+        FakeDrone late, other;
+        late.txPolls = other.txPolls = -1;
+        late.grantsLeases = false;
+        late.portIds = {1, 2};
+        pcapPorts(late, late.portIds);
+        pcapPorts(other, {1});
+        QVERIFY(late.start());
+        QVERIFY(other.start());
+        const auto scenario = scenarioOf({sendingPort(late.address(), "1"),
+                                          sendingPort(late.address(), "2"),
+                                          sendingPort(other.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{late.address(), DroneAuth()},
+                               {other.address(), DroneAuth()}});
+        RunOptions options = runOptions();
+        options.callTimeoutMs = 1000;
+        options.progress = [&](const QJsonObject &) {
+            late.change([&] { late.slowMs["getStats"] = 1500; });
+        };
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.error.code, QString("connection_lost"));
+        QCOMPARE(late.stopCalls, QList<QList<quint32>>({{1, 2}}));
+        QVERIFY(!late.transmitting);
+        QCOMPARE(other.stopCalls, QList<QList<quint32>>({{1}}));
+        QVERIFY(other.stoppedAt.at(0) <= late.stoppedAt.at(0));
+    }
+
+    void cancelBetweenStarts_data()
+    {
+        QTest::addColumn<int>("txPolls");
+        QTest::newRow("still sending") << -1;
+        QTest::newRow("the first one has ended by itself") << 0;
+    }
+
+    void cancelBetweenStarts()
+    {
+        QFETCH(int, txPolls);
+        FakeDrone one, other;
+        one.txPolls = txPolls;
+        other.rateStats.set_tx_duration(2); // of a transmit before this one
+        pcapPorts(one, {1, 2});
+        QVERIFY(one.start());
+        QVERIFY(other.start());
+        const auto scenario = scenarioOf({sendingPort(one.address(), "1"),
+                                          sendingPort(one.address(), "2"),
+                                          sendingPort(other.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{one.address(), DroneAuth()},
+                               {other.address(), DroneAuth()}});
+        RunOptions options = runOptions();
+        options.isCancelled = [&] { return one.calls("startTransmit") > 0; };
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.code, RunCode::Cancelled);
+        QCOMPARE(one.calls("startTransmit"), 1);
+        QCOMPARE(other.calls("startTransmit"), 0);
+        QCOMPARE(one.stopCalls, QList<QList<quint32>>({{1}}));
+        QVERIFY(other.stopCalls.isEmpty());
+        QVERIFY(!one.transmitting);
+        QCOMPARE(one.leaseCalls.last(), QString("release"));
+        QCOMPARE(other.leaseCalls.last(), QString("release"));
+        const QJsonArray ports = result.report.value("ports").toArray();
+        QCOMPARE(ports.size(), 3);
+        QCOMPARE(ports.at(2).toObject().value("tx_pkts").toInt(), 0);
+        QVERIFY(ports.at(2).toObject().value("rate").isNull());
+    }
+
+    // A round over many ports of a slow drone is long: the cancel does not
+    // wait for its end
+    void cancelBetweenReads()
+    {
+        FakeDrone drone;
+        drone.txPolls = -1;
+        drone.portIds = {1, 2, 3, 4};
+        QVERIFY(drone.start());
+        QStringList ports;
+        for (const char *port : {"1", "2", "3", "4"})
+            ports << sendingPort(drone.address(), port);
+        const auto scenario = scenarioOf(ports);
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+        int base = -1; // the getStats calls when the cancel is first asked
+        RunOptions options = runOptions();
+        options.isCancelled = [&] {
+            if (drone.calls("startTransmit") < 4)
+                return false;
+            if (base < 0)
+                base = drone.calls("getStats");
+            return drone.calls("getStats") > base;
+        };
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.code, RunCode::Cancelled);
+        QCOMPARE(drone.stopCalls, QList<QList<quint32>>({{1, 2, 3, 4}}));
+        QCOMPARE(drone.readsAtStop - base, 1);
+    }
+
+    // An engine waits for its process: that is not being mute. Its ports are
+    // stopped last, in a call of their own
+    void slowStopOfAnEngineIsNotMute()
+    {
+        FakeDrone engine, other;
+        engine.txPolls = other.txPolls = -1;
+        pcapPorts(engine, {2});
+        pcapPorts(other, {1});
+        engine.slowStopMs[1] = 2000;
+        QVERIFY(engine.start());
+        QVERIFY(other.start());
+        const auto scenario = scenarioOf({sendingPort(engine.address(), "1"),
+                                          sendingPort(engine.address(), "2"),
+                                          sendingPort(other.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{engine.address(), DroneAuth()},
+                               {other.address(), DroneAuth()}});
+        bool progressed = false;
+        RunOptions options = runOptions();
+        options.callTimeoutMs = 1000;
+        options.progress = [&](const QJsonObject &) { progressed = true; };
+        options.isCancelled = [&] { return progressed; };
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.code, RunCode::Cancelled);
+        QCOMPARE(engine.stopCalls, QList<QList<quint32>>({{2}, {1}}));
+        QCOMPARE(other.stopCalls, QList<QList<quint32>>({{1}}));
+        QVERIFY(other.stoppedAt.at(0) <= engine.stoppedAt.at(1));
+        QCOMPARE(engine.leaseCalls.last(), QString("release"));
+    }
+
+    void portRule_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("wanted");
+        QTest::addColumn<bool>("is");
+
+        QTest::newRow("its id") << "eth0" << "2" << true;
+        QTest::newRow("its name") << "eth0" << "eth0" << true;
+        QTest::newRow("another id") << "eth0" << "0" << false;
+        QTest::newRow("part of the name") << "eth0" << "eth" << false;
+        QTest::newRow("a number is never a name") << "7" << "7" << false;
+    }
+
+    void portRule()
+    {
+        QFETCH(QString, name);
+        QFETCH(QString, wanted);
+        QFETCH(bool, is);
+
+        QCOMPARE(isWantedPort(2, name, wanted), is);
+    }
+
+    // What the Controller checks with its copy of a drone is what the run does
+    void offlineCheckSaysTheSame_data()
+    {
+        QTest::addColumn<QString>("what");
+
+        for (const char *what : {"nothing", "mode", "exact rates", "speed",
+                                 "protocol", "limit"})
+            QTest::newRow(what) << QString(what);
+    }
+
+    void offlineCheckSaysTheSame()
+    {
+        QFETCH(QString, what);
+        EngineCapabilities caps = FakeDrone::capabilities();
+        if (what == "mode")
+            caps.transmitModes = {"sequential"};
+        if (what == "protocol")
+            caps.protocols = {105};
+        FakeDrone drone;
+        drone.noSpeed = what == "speed";
+        drone.manifests[1] = manifestOf(caps);
+        QVERIFY(drone.start());
+
+        QString more;
+        if (what == "mode" || what == "exact rates")
+            more = R"(,"transmit_mode":"interleaved")";
+        if (what == "exact rates")
+            more += R"(,"exact_rates":true)";
+        const QString stream = what == "speed"
+            ? streamOf(1, "{}",
+                       R"(,"rate":{"value":50,"unit":"line_percent"})")
+            : streamOf(1, R"({"packets_per_sec":1000})");
+        const auto scenario =
+            scenarioOf({portOf(drone.address(), "1", {stream}, more)});
+        QVERIFY(scenario);
+        const double limit = what == "limit" ? 1000 : 0;
+
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+        RunOptions options = runOptions();
+        options.maxBitsPerSec = limit;
+        options.isCancelled = [] { return true; };
+        const RunResult result = runner.run(*scenario, options);
+
+        const PortFit fit = checkFit(scenario->ports.at(0), 0, scenario->seed,
+                                     what == "speed" ? 0 : 1000, caps, limit);
+
+        QJsonArray offline;
+        for (const ValidationIssue &issue : fit.issues)
+            offline.append(QJsonObject{
+                {"code", issue.code}, {"field", issue.field},
+                {"reason", issue.reason},
+                {"recommendation", issue.recommendation}});
+        QCOMPARE(offline, result.issues);
+        QCOMPARE(offline.isEmpty(), what == "nothing");
+        QCOMPARE(fit.streams.stream_size(), 1);
+    }
+
+    void manyStreamsKeepTheirReport_data()
+    {
+        QTest::addColumn<int>("streams");
+        QTest::addColumn<bool>("signedOnes");
+        QTest::addColumn<int>("others");    // guids on the port of somebody else
+
+        QTest::newRow("more than one part") << 2500 << true << 1000;
+        QTest::newRow("thousands of others") << 3 << true << 5000;
+        QTest::newRow("no signature") << 3 << false << 5000;
+    }
+
+    void manyStreamsKeepTheirReport()
+    {
+        QFETCH(int, streams);
+        QFETCH(bool, signedOnes);
+        QFETCH(int, others);
+        FakeDrone sender, receiver;
+        QStringList list;
+        QList<quint32> own;
+        for (int i = 1; i <= streams; i++) {
+            list << streamOf(i, "{}", QString(), signedOnes ? i : -1);
+            own << quint32(i);
+        }
+        list << streamOf(streams + 1, "{}", QString(), // the guid of another
+                         signedOnes ? 1 : -1);
+        sender.statGuids = own;
+        for (int i = 0; i < others; i++)
+            sender.statGuids << quint32(100000 + i);
+        receiver.statGuids = sender.statGuids;
+        QVERIFY(sender.start());
+        QVERIFY(receiver.start());
+        const auto scenario = scenarioOf(
+            {portOf(sender.address(), "1", list, R"(,"stream_stats":true)"),
+             receivingPort(receiver.address(), "2")});
+        QVERIFY(scenario);
+        // All the stats of a port would not fit
+        ScenarioRunner runner({{sender.address(), DroneAuth()},
+                               {receiver.address(), DroneAuth()}}, 65536);
+        RunOptions options = runOptions();
+        options.ownStreamsOnly = true;
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QVERIFY2(result.code == RunCode::Ok, qPrintable(result.error.message));
+        const QList<quint32> expected = signedOnes ? own : QList<quint32>();
+        const QJsonArray ports = result.report.value("ports").toArray();
+        QCOMPARE(ports.size(), 2);
+        for (int i = 0; i < 2; i++) {
+            QList<quint32> reported;
+            const QJsonArray stats =
+                ports.at(i).toObject().value("stream_stats").toArray();
+            for (const QJsonValue &entry : stats)
+                reported << quint32(entry.toObject().value("guid").toInt());
+            QCOMPARE(reported, expected);
+        }
+        for (const FakeDrone *drone : {&sender, &receiver}) {
+            QCOMPARE(drone->askedGuids.isEmpty(), !signedOnes);
+            for (const QList<quint32> &asked : drone->askedGuids) {
+                // an empty list would ask for all
+                QVERIFY(!asked.isEmpty());
+                QVERIFY(asked.size() <= kGuidsPerCall);
+            }
+        }
     }
 
     // What ostinato-cli and the Controller share (runner/droneinfo.h)

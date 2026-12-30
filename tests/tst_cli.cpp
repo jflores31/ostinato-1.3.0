@@ -853,7 +853,11 @@ private slots:
 
         const QStringList args{"run", "--drone", drone.address(), "--port",
                                "eth-fake0", "--streams", ostm};
-        CLI_COMPARE(runCli(args), "4 port_has_streams");
+        const Run refused = runCli(args);
+        CLI_COMPARE(refused, "4 port_has_streams");
+        QCOMPARE(refused.doc.value("error").toObject().value("message")
+                     .toString(),
+                 "the port has streams: --replace-streams deletes them");
         QVERIFY(drone.changes.isEmpty());
 
         CLI_COMPARE(runCli(args + QStringList{"--replace-streams"}), "0 ok");

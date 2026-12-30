@@ -34,8 +34,10 @@ public:
     // that others have access to. false: why in *error
     bool open(const QString &folder, QString *error);
     QSqlDatabase database() const;
+    QString folder() const { return folder_; }
 
 private:
+    QString folder_;
     QString connection_;
 };
 

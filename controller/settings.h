@@ -27,12 +27,21 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <chrono>
 #include <optional>
 
+// What a job may ask and keep
+struct JobLimits
+{
+    int maxRateMbps = 1000;         // on the wire, of each port; 0: no limit
+    int maxDurationSec = 3600;      // of a job; 0: no limit
+    qint64 maxStorageBytes = 2147483648;    // of the files of the jobs
+};
+
 struct Settings
 {
     QHostAddress address{QHostAddress::LocalHost};
     quint16 port = 7880;
     std::optional<QSslConfiguration> tls;
     QString folder;     // of the database and the audit logs
+    JobLimits jobs;
 };
 
 // The defaults for what 'file' does not say, all of them if it is not there.

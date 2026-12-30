@@ -155,6 +155,7 @@
           "401": { "$ref": "#/components/responses/Error" },
           "403": { "$ref": "#/components/responses/Error" },
           "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
           "503": { "$ref": "#/components/responses/Error" }
         }
       }
@@ -231,13 +232,292 @@
           "404": { "$ref": "#/components/responses/Error" }
         }
       }
+    },
+    "/api/v1/scenarios/validate": {
+      "post": {
+        "summary": "Checks a scenario without asking any drone (role viewer; override_limits, admin)",
+        "parameters": [
+          { "$ref": "#/components/parameters/TimeoutSec" },
+          { "$ref": "#/components/parameters/ReplaceStreams" },
+          { "$ref": "#/components/parameters/OverrideLimits" }
+        ],
+        "requestBody": { "$ref": "#/components/requestBodies/Scenario" },
+        "responses": {
+          "200": {
+            "description": "It can be a job",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "warnings": { "$ref": "#/components/schemas/Warnings" } } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/jobs": {
+      "get": {
+        "summary": "The jobs, newest first, without their issues and warnings (role viewer)",
+        "parameters": [
+          { "$ref": "#/components/parameters/Limit" },
+          { "$ref": "#/components/parameters/Before" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Some of them",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "jobs": { "type": "array", "items": { "$ref": "#/components/schemas/Job" } } } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "post": {
+        "summary": "Makes a job, a draft, of a scenario (role operator; override_limits, admin)",
+        "parameters": [
+          { "$ref": "#/components/parameters/TimeoutSec" },
+          { "$ref": "#/components/parameters/ReplaceStreams" },
+          { "$ref": "#/components/parameters/OverrideLimits" },
+          { "$ref": "#/components/parameters/IdempotencyKey" }
+        ],
+        "requestBody": { "$ref": "#/components/requestBodies/Scenario" },
+        "responses": {
+          "201": {
+            "description": "The job",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Job" }
+              }
+            }
+          },
+          "200": {
+            "description": "The one already made with that Idempotency-Key",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Job" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" },
+          "507": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}": {
+      "get": {
+        "summary": "One job (role viewer)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Job" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "summary": "Removes it with its files (role admin)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "204": { "description": "Removed" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}/start": {
+      "post": {
+        "summary": "Starts a draft; of one that runs, does nothing (role operator; of one with override_limits, admin)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "202": {
+            "description": "The job",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Job" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "429": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" },
+          "507": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}/stop": {
+      "post": {
+        "summary": "Asks a job to stop; a draft is cancelled, an ended one is left (role operator)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "202": {
+            "description": "The job",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Job" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}/stats": {
+      "get": {
+        "summary": "The last counters of a job that sends (role viewer)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "ports is null without them",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "id": { "type": "string" }, "state": { "$ref": "#/components/schemas/JobState" }, "ports": { "type": [ "array", "null" ], "items": { "type": "object" } } } }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}/artifacts": {
+      "get": {
+        "summary": "The files of a job (role viewer)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Name, bytes and SHA-256 of each",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "id": { "type": "string" }, "artifacts": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "bytes": { "type": "integer" }, "sha256": { "type": "string" } } } } } }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/reports/{id}": {
+      "get": {
+        "summary": "What the job of that id sent; without stream_stats if too large (role viewer)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "The report",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "ports": { "type": "array", "items": { "type": "object" } }, "warnings": { "type": "string" } } }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
     }
   },
   "components": {
     "securitySchemes": {
       "key": { "type": "http", "scheme": "bearer" }
     },
+    "requestBodies": {
+      "Scenario": {
+        "required": true,
+        "description": "The document of docs/next/SCENARIO_FORMAT.md, 1 MiB at most",
+        "content": { "application/json": { "schema": { "type": "object" } } }
+      }
+    },
     "parameters": {
+      "JobId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Of a job",
+        "schema": { "type": "string" }
+      },
+      "TimeoutSec": {
+        "name": "timeout_sec",
+        "in": "query",
+        "description": "The transmission is stopped then; 300, or Limits/MaxDuration if less",
+        "schema": { "type": "integer", "minimum": 1, "maximum": 1000000 }
+      },
+      "ReplaceStreams": {
+        "name": "replace_streams",
+        "in": "query",
+        "description": "Deletes the streams the ports have, whoever made them",
+        "schema": { "type": "boolean" }
+      },
+      "OverrideLimits": {
+        "name": "override_limits",
+        "in": "query",
+        "description": "Without the limits of rate and duration (role admin)",
+        "schema": { "type": "boolean" }
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "description": "How many, 100 by default",
+        "schema": { "type": "integer", "minimum": 1, "maximum": 100 }
+      },
+      "Before": {
+        "name": "before",
+        "in": "query",
+        "description": "Those older than this job",
+        "schema": { "type": "string" }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "The same key, value, body and options give the same job",
+        "schema": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" }
+      },
       "AgentId": {
         "name": "id",
         "in": "path",
@@ -246,6 +526,39 @@
       }
     },
     "schemas": {
+      "JobState": { "enum": [ "draft", "validating", "reserving", "preparing", "running", "stopping", "completed", "failed", "cancelled", "lost" ] },
+      "Job": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "state": { "$ref": "#/components/schemas/JobState" },
+          "created_at": { "type": [ "string", "null" ], "description": "UTC" },
+          "created_by": { "type": "string", "description": "Id of the key" },
+          "started_at": { "type": [ "string", "null" ], "description": "UTC" },
+          "ended_at": { "type": [ "string", "null" ], "description": "UTC" },
+          "scenario_sha256": { "type": "string" },
+          "options": {
+            "type": "object",
+            "properties": {
+              "timeout_sec": { "type": "integer" },
+              "replace_streams": { "type": "boolean" },
+              "override_limits": { "type": "boolean" }
+            }
+          },
+          "stop_requested": { "type": "boolean" },
+          "error": {
+            "type": [ "object", "null" ],
+            "properties": {
+              "code": { "type": "string" },
+              "message": { "type": "string" },
+              "agent": { "type": "string" },
+              "port": { "type": "string" }
+            }
+          },
+          "issues": { "type": "array", "items": { "type": "object" } },
+          "warnings": { "$ref": "#/components/schemas/Warnings" }
+        }
+      },
       "Agent": {
         "type": "object",
         "properties": {
@@ -294,7 +607,8 @@
             "properties": {
               "code": { "type": "string" },
               "message": { "type": "string" },
-              "issues": { "type": "array" }
+              "issues": { "type": "array" },
+              "job": { "type": "string", "description": "port_in_use: the other" }
             }
           }
         }

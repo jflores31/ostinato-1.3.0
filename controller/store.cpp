@@ -184,6 +184,18 @@ const char *const kTables[] = {
     "CREATE TABLE IF NOT EXISTS agents (id TEXT PRIMARY KEY, "
     "address TEXT NOT NULL UNIQUE, token TEXT NOT NULL, pin TEXT NOT NULL, "
     "created INTEGER NOT NULL)",
+    // state: 'draft', 'running' or how it ended; the phase of one that runs is
+    // in memory. options, issues, warnings, files and targets (its ports, for
+    // the log) are JSON; asked is what the request said, to compare a repeated
+    // one; bytes is that of its files
+    "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, "
+    "created INTEGER NOT NULL, created_by TEXT NOT NULL, state TEXT NOT NULL, "
+    "sha256 TEXT NOT NULL, options TEXT NOT NULL, asked TEXT NOT NULL, "
+    "targets TEXT NOT NULL, issues TEXT NOT NULL, warnings TEXT NOT NULL, "
+    "files TEXT NOT NULL, bytes INTEGER NOT NULL, idempotency_key TEXT, "
+    "started INTEGER, started_by TEXT, ended INTEGER, "
+    "stop_requested INTEGER NOT NULL DEFAULT 0, error TEXT, "
+    "UNIQUE (created_by, idempotency_key))",
 };
 
 } // namespace
@@ -206,6 +218,7 @@ bool Store::open(const QString &folder, QString *error)
         return false;
     };
     const QString path = folder + "/controller.db";
+    folder_ = folder;
 
     const QFileInfo info(folder);
     if (info.exists()) {

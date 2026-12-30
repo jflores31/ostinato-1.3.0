@@ -196,6 +196,7 @@ client/dashboardwidget.{h,cpp}          gráficas en vivo, con QPainter (OST-534
 | OST-503 | alto | `qt-cpp-review` + `ecc:security-review` | **el brief** |
 | OST-504a | **crítico** | `qt-cpp-review` + `ecc:security-review` | **el brief**; prueba en vivo |
 | OST-504b | alto | `qt-cpp-review` + `ecc:security-review` | **el brief** |
+| OST-504c | alto | `qt-cpp-review` + `ecc:security-review` | **el brief** |
 | OST-505b | alto | `qt-cpp-review` + `ecc:security-review` | **el brief** |
 | OST-506 | medio | `ecc:python-review` | — |
 | OST-510a | alto | `ecc:architecture-decision-records` | **el ADR-0007** |
@@ -542,6 +543,8 @@ std::optional<ApiKey> ApiKeys::authenticate(QByteArrayView bearer) const;   // c
 
 ### OST-504a: escenarios, reservas y trabajos (AUT-001, AUT-005)
 
+> **Manda el brief** (`docs/ai/implementation-briefs/OST-504a-trabajos.md`, aprobado el 2026-12-25), con seis cambios frente a lo que sigue: las reservas sueltas pasan a OST-504c, un trabajo exige un drone con reservas, el tope de velocidad se calcula sobre el escenario (`policyIssues()` no existe), el escenario tiene 1 MiB como mucho, el puerto de otro se sabe al arrancar y no hay orden fijo al reservar.
+
 **Archivos:** crear `controller/jobmanager.{h,cpp}`; modificar `store.*`, `httpapi.*`, `openapi.json`, `controller/settings.*`.
 
 **Rutas:** `POST /scenarios/validate` (viewer); `POST /ports/{id}/leases`, `DELETE /leases/{id}`, `POST /jobs`, `POST /jobs/{id}/start`, `POST /jobs/{id}/stop` (operator); `GET /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/stats`, `GET /jobs/{id}/artifacts`, `GET /reports/{id}` (viewer; en JSON, y en CSV desde OST-534a); `DELETE /jobs/{id}` (admin). El id de un puerto en la API es `<agente>:<número>`.
@@ -560,6 +563,18 @@ std::optional<ApiKey> ApiKeys::authenticate(QByteArrayView bearer) const;   // c
 **Tests rojos:** `twoJobsSamePortSecondGets409`, `controllerDeathStopsTraffic` (se mata el proceso; `FakeDrone`, con la `LeaseTable` de verdad, para al caducar), `restartMarksRunningJobsLost`, `unsupportedFeatureIs422`, `limitsNeedAdmin`, `idempotentCreate_data`, `stopTwice`, `pathInIdIs404_data` (`..`, `%2e%2e`, NUL), `storageFullRefusesJobs`, `operatorSeesNoTokens`, `leaseSecretNeverReturned`, `otherOperatorCannotRelease`.
 
 **Commit:** `feat: scenarios, leases and jobs in the REST API`
+
+### OST-504c: reservas sueltas por la API (AUT-005)
+
+Sale de OST-504a. Va antes de OST-506, cuyo SDK las usa (Master Plan §31.4). Necesita su brief y la aprobación del usuario.
+
+**Rutas:** `POST /ports/{id}/leases`, `DELETE /leases/{id}` (operator).
+
+**Decisiones:** las de OST-504a sobre reservas por la API: id propio del Controller, el `lease_id` de drone no sale nunca, repetir el `POST` con la misma clave la renueva, solo la suelta quien la pidió o un `admin`, y un trabajo usa las que su creador ya tiene. Hace falta una conexión viva por reserva, y pasarla al trabajo y de vuelta sin que caduque.
+
+**A estudiar en el brief:** mirar la clave en la cabecera, en `watch()`, antes de recibir un cuerpo de más de 8 KiB. Quitaría los 200 MB que alguien sin clave puede hacer retener desde OST-504a. Sería un filtro previo: la comprobación que vale sigue en `answer()`.
+
+**Tests rojos:** `leaseSecretNeverReturned`, `otherOperatorCannotRelease`, y los de su brief.
 
 ### OST-504b: trabajos de TRex ASTF
 
