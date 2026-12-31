@@ -344,6 +344,7 @@ ost_add_test(tst_portcapture
 ost_add_test(tst_portgroup
     SOURCES
         fakedrone.h
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
         ${OST_PORT_LOG_SOURCES}
         ${PROJECT_SOURCE_DIR}/client/findreplace.h
         ${PROJECT_SOURCE_DIR}/client/findreplace.cpp
@@ -530,6 +531,7 @@ target_compile_definitions(tst_compatfixtures PRIVATE OST_COMPAT_DIR="${CMAKE_CU
 # test (tests/fakedrone.h)
 ost_add_test(tst_cli
     SOURCES fakedrone.h linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
     # pcapfileformat.h includes the uic header generated for libostprotogui
     INCLUDES ${PROJECT_SOURCE_DIR}/common ${PROJECT_SOURCE_DIR}/rpc
              ${PROJECT_SOURCE_DIR}/server
@@ -548,6 +550,7 @@ set_tests_properties(tst_cli PROPERTIES TIMEOUT 600)
 # Qt6::Widgets: that it links is what keeps them out of the runner
 ost_add_test(tst_scenariorunner
     SOURCES fakedrone.h linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
     LIBS ostrunner ostproto pbrpc ostversion Qt6::Network)
 target_compile_definitions(tst_scenariorunner PRIVATE
@@ -558,6 +561,7 @@ set_tests_properties(tst_scenariorunner PROPERTIES TIMEOUT 600)
 # ostinato-controller (controller/): its API in this process and the program run as one
 ost_add_test(tst_controller
     SOURCES fakedrone.h linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
     LIBS ostcontroller ostrunner ostproto pbrpc ostversion Qt6::Network Qt6::Sql)
 target_compile_definitions(tst_controller PRIVATE
@@ -570,6 +574,7 @@ set_tests_properties(tst_controller PROPERTIES TIMEOUT 600)
 # The jobs of the Controller against FakeDrone, without HTTP
 ost_add_test(tst_jobmanager
     SOURCES fakedrone.h linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
     INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
     LIBS ostcontroller ostrunner ostproto pbrpc ostversion Qt6::Network Qt6::Sql)
 target_compile_definitions(tst_jobmanager PRIVATE

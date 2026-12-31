@@ -131,6 +131,22 @@ qint64 nowMs()
     return QDeadlineTimer::current().deadline();
 }
 
+// A lease taken before the run, as the Controller lends it
+BorrowedLease borrowed(FakeDrone &drone, quint32 port, int ttlSec = 120)
+{
+    return {drone.address(), port, drone.lease(port), ttlSec};
+}
+
+// The ports whose lease the run gave back, in order
+QList<quint32> returnedPorts(const RunResult &result)
+{
+    QList<quint32> ports;
+    for (const ReturnedLease &lease : result.returned)
+        ports << lease.portId;
+    std::sort(ports.begin(), ports.end());
+    return ports;
+}
+
 class TestScenarioRunner : public QObject
 {
     Q_OBJECT
@@ -1252,6 +1268,371 @@ private slots:
         QVERIFY(!client.connectTo(address, DroneAuth(), 2000, &error));
         QCOMPARE(client.errorCode(), "unreachable");
         QVERIFY(client.presentedSha256().isEmpty());
+    }
+
+    // Before any port is looked at: that goes drone by drone, and a slow one
+    // would let the lease of the next one expire
+    void adoptedLeaseIsRenewedAtOnce()
+    {
+        FakeDrone one, other;
+        QMutex mutex;
+        QStringList heard;
+        const auto hear = [&](const QString &drone) {
+            return [&, drone](const QByteArray &method) {
+                QMutexLocker lock(&mutex);
+                if (method != "checkVersion")
+                    heard << drone + ' ' + method;
+            };
+        };
+        one.heard = hear("one");
+        other.heard = hear("other");
+        QVERIFY(one.start());
+        QVERIFY(other.start());
+        const auto scenario = scenarioOf({sendingPort(one.address(), "1"),
+                                          sendingPort(other.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{one.address(), DroneAuth()},
+                               {other.address(), DroneAuth()}});
+        RunOptions options = runOptions();
+        // Not the order of the ports
+        options.borrowed = {borrowed(other, 1), borrowed(one, 1)};
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.code, RunCode::Ok);
+        QCOMPARE(heard.mid(0, 2),
+                 QStringList({"other acquireLease", "one acquireLease"}));
+        for (FakeDrone *drone : {&one, &other}) {
+            QCOMPARE(drone->leaseCalls, QStringList({"renew", "renew"}));
+            QVERIFY(drone->leasedPorts.isEmpty());
+        }
+        QCOMPARE(result.returned.size(), 2);
+    }
+
+    // A drone that stops answering is waited for once, not once per lease
+    void severalLeasesOneMuteDrone_data()
+    {
+        QTest::addColumn<bool>("atTheStop");
+        QTest::newRow("at the stop") << true;
+        QTest::newRow("while they are given back") << false;
+    }
+
+    void severalLeasesOneMuteDrone()
+    {
+        QFETCH(bool, atTheStop);
+        const int kWaitMs = 2000;
+        FakeDrone mute, other;
+        if (atTheStop)
+            mute.txPolls = other.txPolls = -1;
+        mute.portIds = {1, 2, 3};
+        pcapPorts(mute, mute.portIds);
+        pcapPorts(other, {1});
+        QVERIFY(mute.start());
+        QVERIFY(other.start());
+        const auto scenario = scenarioOf({sendingPort(mute.address(), "1"),
+                                          sendingPort(mute.address(), "2"),
+                                          sendingPort(mute.address(), "3"),
+                                          sendingPort(other.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{mute.address(), DroneAuth()},
+                               {other.address(), DroneAuth()}});
+        qint64 asked = -1;
+        RunOptions options = runOptions();
+        options.callTimeoutMs = kWaitMs;
+        options.borrowed = {borrowed(mute, 1), borrowed(mute, 2),
+                            borrowed(mute, 3)};
+        options.progress = [&](const QJsonObject &) {
+            if (asked >= 0)
+                return;
+            asked = nowMs();
+            mute.change([&] {
+                mute.silent["acquireLease"] = -1;
+                if (atTheStop)
+                    mute.silent["stopTransmit"] = -1;
+            });
+        };
+        options.isCancelled = [&] { return atTheStop && asked >= 0; };
+
+        const RunResult result = runner.run(*scenario, options);
+        const qint64 ended = nowMs();
+
+        QVERIFY(asked >= 0);
+        QVERIFY(result.returned.isEmpty());
+        QCOMPARE(mute.calls("acquireLease"), 4); // 3 adoptions and one more
+        if (atTheStop) {
+            QCOMPARE(result.error.code, QString("connection_lost"));
+            QCOMPARE(other.stopCalls.value(0), QList<quint32>({1}));
+            const qint64 took = other.stoppedAt.at(0) - asked;
+            QVERIFY2(took < 2 * kWaitMs - 200,
+                     qPrintable(QString::number(took)));
+            QVERIFY(mute.stopCalls.isEmpty());
+        } else {
+            // The settle of the counters and one wait
+            QCOMPARE(result.code, RunCode::Ok);
+            QVERIFY2(ended - asked < 3 * kWaitMs,
+                     qPrintable(QString::number(ended - asked)));
+            QVERIFY(result.report.value("warnings").toString()
+                        .contains("not released"));
+        }
+    }
+
+    // Whoever leased the other port copied the text of the lent lease
+    void ownerTextIsNotEnough()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({sendingPort(drone.address(), "1"),
+                                          sendingPort(drone.address(), "2")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+        RunOptions options = runOptions();
+        options.borrowed = {borrowed(drone, 1)};
+        QVERIFY(!drone.lease(2).isEmpty()); // the same owner, not lent
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.error.code, QString("port_leased"));
+        QCOMPARE(result.error.details.value("port").toString(), QString("2"));
+        QCOMPARE(drone.changes, QStringList());
+        QCOMPARE(returnedPorts(result), QList<quint32>({1}));
+    }
+
+    // Its expiry is what is left to stop it
+    void portStillSendingIsNotGivenBack_data()
+    {
+        QTest::addColumn<bool>("before");
+        QTest::newRow("the stop is ignored") << false;
+        QTest::newRow("before the run") << true;
+    }
+
+    void portStillSendingIsNotGivenBack()
+    {
+        QFETCH(bool, before);
+        FakeDrone drone;
+        drone.txPolls = -1;
+        drone.ignoresStop = true;
+        if (before)
+            drone.busyPorts = {1};
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({sendingPort(drone.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+        RunOptions options = runOptions();
+        options.timeoutMs = 1000;
+        options.borrowed = {borrowed(drone, 1)};
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.error.code,
+                 QString(before ? "port_busy" : "timeout"));
+        QVERIFY(result.returned.isEmpty());
+        QCOMPARE(drone.askedTtlMs, 30000u); // never given back with its own
+        QVERIFY(!drone.leaseCalls.contains("release"));
+        QVERIFY(drone.isLeased(1));
+    }
+
+    void lostLeaseSendsNothing_data()
+    {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<QString>("code");
+        QTest::newRow("taken away") << "taken" << "lease_expired";
+        QTest::newRow("drone without leases") << "old" << "leases_unsupported";
+        QTest::newRow("agent not in the scenario")
+            << "stranger" << "unknown_agent";
+        QTest::newRow("cancelled before") << "cancelled" << "cancelled";
+    }
+
+    void lostLeaseSendsNothing()
+    {
+        QFETCH(QString, how);
+        QFETCH(QString, code);
+        FakeDrone drone, stranger;
+        drone.grantsLeases = how != "old";
+        QVERIFY(drone.start());
+        QVERIFY(stranger.start());
+        const auto scenario = scenarioOf({sendingPort(drone.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()},
+                               {stranger.address(), DroneAuth()}});
+        RunOptions options = runOptions();
+        options.borrowed = {borrowed(how == "stranger" ? stranger : drone, 1),
+                            borrowed(drone, 2)}; // it never gets to this one
+        if (how == "taken")
+            drone.breakLease(1);
+        options.isCancelled = [&] { return how == "cancelled"; };
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.error.code, code);
+        QVERIFY(result.returned.isEmpty());
+        QCOMPARE(result.borrowedAsked, how == "taken" ? 1 : 0);
+        QCOMPARE(drone.changes, QStringList());
+        QCOMPARE(drone.calls("getPortConfig"), 0);
+        QCOMPARE(stranger.connections(), 0);
+        QVERIFY(!drone.leaseCalls.contains("acquire"));
+    }
+
+    void adoptedLeaseGoesBack_data()
+    {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<QString>("code");
+        QTest::newRow("finished") << "finished" << QString();
+        QTest::newRow("cancelled") << "cancelled" << "cancelled";
+        QTest::newRow("failed") << "failed" << "build_failed";
+    }
+
+    void adoptedLeaseGoesBack()
+    {
+        QFETCH(QString, how);
+        QFETCH(QString, code);
+        FakeDrone drone;
+        if (how == "cancelled")
+            drone.txPolls = -1;
+        if (how == "failed")
+            drone.buildError = "fake failure";
+        drone.slowMs["acquireLease"] = 1000; // the term counts from before
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({sendingPort(drone.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+        bool progressed = false;
+        RunOptions options = runOptions();
+        options.progress = [&](const QJsonObject &) { progressed = true; };
+        options.isCancelled = [&] { return how == "cancelled" && progressed; };
+        options.borrowed = {borrowed(drone, 1)};
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.error.code, code);
+        QCOMPARE(result.returned.size(), 1);
+        QCOMPARE(result.returned.at(0).agent, drone.address());
+        QCOMPARE(result.returned.at(0).portId, 1u);
+        const qint64 left = result.returned.at(0).expires.remainingTime();
+        QVERIFY2(left > 20000 && left <= 29000,
+                 qPrintable(QString::number(left)));
+        QCOMPARE(drone.askedTtlMs, 120000u); // the last renewal
+        QVERIFY(!drone.leaseCalls.contains("acquire"));
+        QVERIFY(!drone.leaseCalls.contains("release"));
+        QVERIFY(drone.isLeased(1));
+    }
+
+    // Only the port nobody lent is asked for, and released
+    void adoptedAndOwnLeases_data()
+    {
+        QTest::addColumn<bool>("receives");
+        QTest::newRow("the lent one sends") << false;
+        QTest::newRow("the lent one only receives") << true;
+    }
+
+    void adoptedAndOwnLeases()
+    {
+        QFETCH(bool, receives);
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({
+            receives ? receivingPort(drone.address(), "1")
+                     : sendingPort(drone.address(), "1"),
+            sendingPort(drone.address(), "2")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+        RunOptions options = runOptions();
+        options.borrowed = {borrowed(drone, 1)};
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.code, RunCode::Ok);
+        QCOMPARE(drone.leasedPorts, QList<quint32>({2}));
+        QCOMPARE(drone.leaseCalls,
+                 QStringList({"renew", "acquire", "renew", "release"}));
+        QCOMPARE(returnedPorts(result), QList<quint32>({1}));
+        QVERIFY(drone.isLeased(1));
+        QVERIFY(!drone.isLeased(2));
+    }
+
+    // The ports of the others are still ours and are stopped; that of the lost
+    // one may be somebody else's
+    void oneLostLeaseStillStopsTheOthers_data()
+    {
+        QTest::addColumn<bool>("renewalFinds");
+        QTest::newRow("found before the stop") << false;
+        QTest::newRow("found by a renewal") << true;
+    }
+
+    void oneLostLeaseStillStopsTheOthers()
+    {
+        QFETCH(bool, renewalFinds);
+        FakeDrone drone;
+        drone.txPolls = -1;
+        drone.portIds = {1, 2, 3};
+        pcapPorts(drone, drone.portIds);
+        if (renewalFinds)
+            drone.leaseTtlMs = 3000; // renewed each second
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({sendingPort(drone.address(), "1"),
+                                          sendingPort(drone.address(), "2"),
+                                          sendingPort(drone.address(), "3")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+        bool progressed = false;
+        RunOptions options = runOptions();
+        options.borrowed = {borrowed(drone, 1), borrowed(drone, 3)};
+        options.progress = [&](const QJsonObject &) {
+            if (!progressed)
+                drone.breakLease(1);
+            progressed = true;
+        };
+        options.isCancelled = [&] { return !renewalFinds && progressed; };
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.code, RunCode::Refused);
+        QCOMPARE(result.error.code, QString("lease_expired"));
+        QVERIFY(!drone.stopCalls.isEmpty());
+        for (const QList<quint32> &ports : std::as_const(drone.stopCalls))
+            QCOMPARE(ports, QList<quint32>({2, 3}));
+        QCOMPARE(returnedPorts(result), QList<quint32>({3}));
+        QVERIFY(!drone.isLeased(2)); // its own, released
+    }
+
+    void leaseIdIsNeverReported_data()
+    {
+        QTest::addColumn<QString>("how");
+        QTest::newRow("finished") << "finished";
+        QTest::newRow("lost") << "lost";
+        QTest::newRow("renewal refused") << "refused";
+        QTest::newRow("not given back") << "kept";
+    }
+
+    void leaseIdIsNeverReported()
+    {
+        QFETCH(QString, how);
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({sendingPort(drone.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+        QByteArray told;
+        RunOptions options = runOptions();
+        options.borrowed = {borrowed(drone, 1)};
+        options.progress = [&](const QJsonObject &progress) {
+            told += QJsonDocument(progress).toJson();
+            if (how == "lost")
+                drone.breakLease(1);
+            if (how == "kept")
+                drone.change([&] { drone.refuseRenew = true; });
+        };
+        if (how == "refused")
+            drone.refuseRenew = true;
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.code == RunCode::Ok,
+                 how == "finished" || how == "kept");
+        told += result.error.code.toUtf8() + result.error.message.toUtf8()
+            + QJsonDocument(result.error.details).toJson()
+            + QJsonDocument(result.report).toJson()
+            + QJsonDocument(result.issues).toJson();
+        QVERIFY2(!told.contains(FakeDrone::kFakeLeaseId), told.constData());
     }
 
 private:

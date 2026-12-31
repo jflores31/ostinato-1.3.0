@@ -19,13 +19,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #define _FAKE_DRONE_H
 
 // A drone for the tests of ostinato-cli: an RpcServer on 127.0.0.1 with two
-// ports that sends no traffic, only counts and records what it is asked
+// ports that sends no traffic, only counts and records what it is asked. Its
+// leases are those of drone (server/leasetable.*)
 
 #include "enginecapabilities.h"
+#include "leasetable.h"
 #include "rpcserver.h"
 #include "rpcservertest.h"
 
-#include <QDeadlineTimer>
+#include <QElapsedTimer>
+#include <QHash>
 #include <QJsonDocument>
 #include <QList>
 #include <QMap>
@@ -36,6 +39,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QTest>
 #include <QThread>
 
+#include <functional>
 #include <optional>
 
 namespace {
@@ -45,6 +49,12 @@ namespace {
 class FakeDrone : public VersionCheckService
 {
 public:
+    FakeDrone()
+    {
+        QObject::connect(&server_, &RpcServer::connectionClosed, &server_,
+                         [this](quint64 id) { table_.connectionClosed(id); });
+    }
+
     ~FakeDrone() override
     {
         // The connection threads use this service until they close
@@ -64,11 +74,31 @@ public:
     }
     bool reopen() { return server_.listen(QHostAddress::LocalHost, port_); }
     int connections() const { return server_.connectionCount(); }
-    // Whether the lease ran out: drone would then stop its ports
+    // Whether a lease ran out or was taken away: drone would then stop its
+    // ports
     bool leaseHasEnded()
     {
         QMutexLocker lock(&mutex_);
-        return leaseEnded();
+        expire();
+        return ended_;
+    }
+    // A lease somebody took before the run, on a connection that is not known
+    QByteArray lease(quint32 port, const QString &owner = "controller")
+    {
+        QMutexLocker lock(&mutex_);
+        return grant(table_.acquire({int(port)}, owner, ttl(), 0));
+    }
+    bool isLeased(quint32 port)
+    {
+        QMutexLocker lock(&mutex_);
+        expire();
+        return table_.holder(int(port)).has_value();
+    }
+    // Breaks the lease of this port, as "Break Lease..." does
+    void breakLease(quint32 port)
+    {
+        QMutexLocker lock(&mutex_);
+        breakLeases({int(port)});
     }
 
     // What a test changes while the drone is being asked goes through this
@@ -174,40 +204,56 @@ public:
         VersionCheckService::checkVersion(controller, &offered, response, done);
     }
 
-    // Grants for 'leaseTtlMs'; only a renewal starts the term again
+    // Grants for 'leaseTtlMs', whatever is asked; only a renewal and a slow
+    // build() start the term again
     void acquireLease(::google::protobuf::RpcController *controller,
                       const ::OstProto::LeaseRequest *request,
                       ::OstProto::LeaseReply *response,
                       ::google::protobuf::Closure *done) override
     {
+        if (!answers("acquireLease", controller, done))
+            return;
         QMutexLocker lock(&mutex_);
+        expire();
         QString refusal;
+        QByteArray id;
         askedTtlMs = request->ttl_ms();
         if (request->has_lease_id()) {
             leaseCalls << QStringLiteral("renew");
             if (refuseRenew)
                 static_cast<PbRpcController*>(controller)->SetFailed(
                     QStringLiteral("fake refusal"));
-            if (request->lease_id() != kFakeLeaseId || leaseEnded())
-                refusal = QStringLiteral("lease_expired");
+            id = QByteArray::fromStdString(request->lease_id());
+            refusal = table_.renew(leases_.value(id).first, ttl(),
+                                   connectionOf(controller)).code;
         } else {
             leaseCalls << QStringLiteral("acquire");
             leaseOwner = QString::fromStdString(request->owner());
-            for (const auto &id : request->port_id()) {
-                leasedPorts << id.id();
-                const QString holder = holders.value(id.id(), lateHolder);
+            QList<int> ports;
+            for (const auto &port : request->port_id()) {
+                ports << int(port.id());
+                leasedPorts << port.id();
+                const QString holder = holders.value(port.id(), lateHolder);
                 if (!holder.isEmpty()) {
                     refusal = QStringLiteral("port_leased");
                     response->set_notes(QStringLiteral("Port %1: leased by \"%2\"")
-                        .arg(QString::number(id.id()), holder).toStdString());
+                        .arg(QString::number(port.id()), holder).toStdString());
+                }
+            }
+            if (refusal.isEmpty()) {
+                const LeaseTable::Grant granted = table_.acquire(
+                    ports, leaseOwner, ttl(), connectionOf(controller));
+                refusal = granted.code;
+                response->set_notes(granted.error.toStdString());
+                if (refusal.isEmpty()) {
+                    table_.confirm(granted.id);
+                    id = grant(granted);
                 }
             }
         }
         if (refusal.isEmpty()) {
-            response->set_lease_id(kFakeLeaseId);
+            response->set_lease_id(id.constData(), size_t(id.size()));
             response->set_ttl_ms(leaseTtlMs);
-            leased_ = true;
-            term_.setRemainingTime(leaseTtlMs);
         } else {
             response->set_error_code(refusal.toStdString());
         }
@@ -227,6 +273,10 @@ public:
                     holders.remove(id.id());
             }
             if (takeAwayRefusal.isEmpty()) {
+                QList<int> ports;
+                for (const auto &id : request->port_id())
+                    ports << int(id.id());
+                breakLeases(ports);
                 ack(response, done);
                 return;
             }
@@ -237,11 +287,12 @@ public:
         }
         leaseCalls << QStringLiteral("release");
         changesAtRelease = changes;
-        if (leaseEnded()) {
+        expire();
+        const QByteArray id = QByteArray::fromStdString(request->lease_id());
+        if (!table_.release(leases_.take(id).first)) {
             refuseLost(response, done);
             return;
         }
-        leased_ = false;
         ack(response, done);
     }
 
@@ -273,6 +324,8 @@ public:
                        ::OstProto::PortIdList *response,
                        ::google::protobuf::Closure *done) override
     {
+        if (heard)
+            heard("getPortIdList");
         const QList<quint32> usual{firstPortId, firstPortId + 1};
         for (quint32 id : portIds.isEmpty() ? usual : std::as_const(portIds))
             response->add_port_id()->set_id(id);
@@ -346,9 +399,12 @@ public:
                 id.id() == 1 ? OstProto::LinkStateUp : OstProto::LinkStateDown);
             stats->mutable_state()->set_is_transmit_on(
                 transmitting || busyPorts.contains(id.id()));
-            if (holders.contains(id.id())) {
+            expire();
+            const auto lease = table_.holder(int(id.id()));
+            if (holders.contains(id.id()) || lease) {
                 stats->mutable_state()->set_lease_owner(
-                    holders.value(id.id()).toStdString());
+                    holders.value(id.id(), lease ? lease->owner : QString())
+                        .toStdString());
                 stats->mutable_state()->set_lease_ttl_ms(leaseTtlMs);
             }
             if (!transmitting) // as drone: no duration while it sends
@@ -478,8 +534,9 @@ public:
             return;
         takeAway("build");
         if (buildMs) {
+            table_.callStarted(connectionOf(controller));
             QThread::msleep(buildMs);
-            term_.setRemainingTime(leaseTtlMs); // as drone, at the end of a call
+            table_.callEnded(connectionOf(controller)); // as drone
         }
         if (dropAtBuild) // the reply goes, and the connection after it
             static_cast<PbRpcController*>(controller)->TriggerDisconnect();
@@ -500,9 +557,21 @@ public:
         if (!answers("startTransmit", controller, done))
             return;
         QMutexLocker lock(&mutex_);
-        if (leaseEnded()) {
-            refuseLost(response, done);
-            return;
+        expire();
+        for (const auto &id : request->port_id()) {
+            const LeaseTable::Access access =
+                table_.access(int(id.id()), connectionOf(controller));
+            if (access == LeaseTable::Access::Lost) {
+                refuseLost(response, done);
+                return;
+            }
+            if (access == LeaseTable::Access::Leased) {
+                response->set_status(OstProto::Ack::kRpcError);
+                response->set_notes("Port 1: leased by \"ana\"");
+                response->set_error_code("port_leased");
+                done->Run();
+                return;
+            }
         }
         changes << QStringLiteral("startTransmit");
         startedPort = request->port_id_size() == 1
@@ -610,6 +679,8 @@ public:
     }
 
     // What a test sets
+    // Told each call with answers(), and getPortIdList
+    std::function<void(const QByteArray &)> heard;
     // By method: how many of the next calls get no answer (-1: all), and how
     // late the others are answered
     QMap<QByteArray, int> silent;
@@ -727,16 +798,54 @@ private:
         return true;
     }
 
-    bool leaseEnded() const
+    // As connectionOf() of server/myservice.cpp
+    static quint64 connectionOf(::google::protobuf::RpcController *controller)
     {
-        return leased_ && (taken_ || term_.hasExpired());
+        return static_cast<PbRpcController*>(controller)->peer().connectionId;
+    }
+
+    // The table takes no term under 5 s: its clock runs that much faster
+    int ttl() const { return qMax<int>(leaseTtlMs, LeaseTable::kMinTtlMs); }
+
+    // All of these with mutex_ locked
+
+    // The lease_id of the wire; the first one is kFakeLeaseId
+    QByteArray grant(const LeaseTable::Grant &granted)
+    {
+        QByteArray id = kFakeLeaseId;
+        if (granted_++)
+            id += '-' + QByteArray::number(granted_);
+        leases_.insert(id, {granted.id, granted.ports});
+        return id;
+    }
+
+    // Drone does it each second; here, before the table is asked
+    void expire()
+    {
+        const QList<LeaseTable::Broken> broken = table_.takeExpired();
+        for (const LeaseTable::Broken &lease : broken) {
+            ended_ = true;
+            table_.stopped(lease.ports);
+        }
+    }
+
+    void breakLeases(const QList<int> &ports)
+    {
+        const QList<LeaseTable::Broken> broken = table_.takeAway(ports);
+        for (const LeaseTable::Broken &lease : broken) {
+            ended_ = true;
+            table_.stopped(lease.ports);
+        }
     }
 
     void takeAway(const char *call)
     {
-        if (!leased_ || takeAwayAt != QLatin1String(call))
+        if (leases_.isEmpty() || takeAwayAt != QLatin1String(call))
             return;
-        taken_ = true;
+        QList<int> ports;
+        for (const auto &lease : std::as_const(leases_))
+            ports += lease.second;
+        breakLeases(ports);
         if (takeAwayStops)
             transmitting = false;
     }
@@ -747,6 +856,8 @@ private:
                  ::google::protobuf::Closure *done)
     {
         int ms = 0;
+        if (heard)
+            heard(method);
         {
             QMutexLocker lock(&mutex_);
             ++calls_[method];
@@ -769,9 +880,13 @@ private:
     QElapsedTimer clock_ = [] { QElapsedTimer t; t.start(); return t; }();
     quint16 port_{0};
     QList<QByteArray> tokensSent_;
-    bool leased_{false};
-    bool taken_{false};
-    QDeadlineTimer term_;
+    // By lease_id of the wire: that of the table, and its ports
+    QHash<QByteArray, std::pair<QByteArray, QList<int>>> leases_;
+    int granted_{0};
+    bool ended_{false};
+    LeaseTable table_{[this] {
+        return clock_.elapsed() * ttl() / qint64(qMax<quint32>(leaseTtlMs, 1));
+    }};
     QMutex mutex_;
     int pollsLeft_{0};
     RpcServer server_{false};

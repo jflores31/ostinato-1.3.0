@@ -302,15 +302,19 @@ RunCode checkIdle(Target &t, bool replaceStreams, RunResult &result)
     if (exit != RunCode::Ok)
         return exit;
     // Before the transmit, and also for a port that only receives: drone
-    // does not let us clear its stream statistics
-    if (t.before.state().has_lease_owner())
+    // does not let us clear its stream statistics. A borrowed lease is ours
+    // because drone renewed its lease_id, whatever the owner text says
+    if (t.before.state().has_lease_owner()
+            && !t.client->borrows(t.port.port_id().id()))
         return fail(result, RunCode::Refused, "port_leased",
                     QStringLiteral("the port is leased by \"%1\"").arg(
                         QString::fromStdString(t.before.state().lease_owner())
                             .left(200)));
-    if (t.before.state().is_transmit_on())
+    if (t.before.state().is_transmit_on()) {
+        t.client->keepLease(t.port.port_id().id()); // drone's expiry stops it
         return fail(result, RunCode::Refused, "port_busy",
                     "the port is transmitting");
+    }
     if (t.receive) // its streams stay
         return RunCode::Ok;
     QString error;
@@ -671,18 +675,19 @@ RunCode droneNamed(const Target &t, RunCode exit, RunResult &result)
     return named(drone, exit, result);
 }
 
-// One lease per drone, of the ports that send through it
+// One lease per drone, of the ports that send through it and have none
 RunCode acquireLeases(const QList<Target> &targets, const QString &owner,
                       RunResult &result)
 {
     for (const Target &t : targets) {
         DroneClient &client = *t.client;
-        if (t.receive || client.holdsLease()
+        if (t.receive || client.hasLease(t.port.port_id().id())
                 || !client.grantedFeature(kRpcFeatureLeases))
             continue;
         OstProto::PortIdList ports;
         for (const Target &other : targets)
-            if (other.client == t.client && !other.receive)
+            if (other.client == t.client && !other.receive
+                    && !client.hasLease(other.port.port_id().id()))
                 *ports.add_port_id() = other.port.port_id();
         QString error;
         if (!client.acquireLease(ports, owner, &error))
@@ -691,28 +696,37 @@ RunCode acquireLeases(const QList<Target> &targets, const QString &owner,
     return RunCode::Ok;
 }
 
-// The last check of a run: a lease that ended before it is released means
-// drone stopped the ports, so there are no results
-RunCode releaseLeases(const QList<Target> &targets, RunCode exit,
-                      QList<QJsonObject> *results, RunResult &result)
+// The drones of a run, by agent (empty with --streams)
+using Drones = QList<std::pair<QString, DroneClient *>>;
+
+// The last check of a run: a lease that ended before it is released or given
+// back means drone stopped the ports, so there are no results
+void releaseLeases(const Drones &drones, const RunOptions &options,
+                   RunCode exit, QList<QJsonObject> *results,
+                   RunResult &result)
 {
-    for (const Target &t : targets) {
-        if (!t.client->holdsLease())
+    for (const auto &[agent, client] : drones) {
+        if (!client->holdsLease())
             continue;
         QString error;
-        const bool released = t.client->releaseLease(&error);
+        QList<std::pair<quint32, QDeadlineTimer>> back;
+        const bool released =
+            client->releaseLease(options.callTimeoutMs, &error, &back);
+        for (const auto &[portId, expires] : std::as_const(back))
+            result.returned.append({agent, portId, expires});
         if (released || (exit != RunCode::Ok && exit != RunCode::Timeout
                          && exit != RunCode::Cancelled))
             continue;
-        if (t.client->errorCode() == "lease_expired") {
+        if (client->errorCode() == "lease_expired") {
             results->clear();
-            exit = droneNamed(t, droneFailure(*t.client, result, error),
+            Target drone;
+            drone.agent = agent;
+            exit = droneNamed(drone, droneFailure(*client, result, error),
                               result);
         } else {
             addWarning(result.report, "the lease was not released: " + error);
         }
     }
-    return exit;
 }
 
 bool isOn(const Target &t)
@@ -720,10 +734,11 @@ bool isOn(const Target &t)
     return t.stats.state().is_transmit_on();
 }
 
-// One renewal and one stopTransmit for the ports of each drone, those of its
-// external engines in a call of their own after all the others: their stop
-// waits for the process, so it always has the time of a call. A leased port is
-// stopped only once drone confirms the lease: it may be somebody else's by now.
+// One renewal of the leases and one stopTransmit for the ports of each drone,
+// those of its external engines in a call of their own after all the others:
+// their stop waits for the process, so it always has the time of a call. A
+// leased port is stopped only once drone confirms its lease: it may be somebody
+// else's by now.
 // A drone that left a call unanswered is not waited for again: its lease is
 // left to expire. Without one (1.3.0) nothing else would stop it: it is asked
 // once more, the last. A failure of one does not keep the others from being asked
@@ -769,16 +784,40 @@ RunCode stopPorts(const QList<Target *> &ports, const RunOptions &options,
             }
             RunResult failed;
             QString error;
-            const RunCode stopped =
-                client.holdsLease() && !client.renewLease(timeoutMs, &error)
-                    ? droneFailure(client, failed, error)
-                    : ackCall(client,
-                              &OstProto::OstService::Stub::stopTransmit, ids,
-                              failed, turn == External
-                                  ? DroneClient::kCallTimeoutMs : timeoutMs);
+            QSet<quint32> refused;
+            RunCode stopped = RunCode::Ok;
+            if (client.holdsLease()
+                    && !client.renewLease(timeoutMs, &error, &refused))
+                stopped = droneFailure(client, failed, error);
+            OstProto::PortIdList confirmed;
+            if (stopped == RunCode::Ok || !isMute(&client))
+                for (const OstProto::PortId &id : ids.port_id())
+                    if (!refused.contains(id.id()))
+                        *confirmed.add_port_id() = id;
+            RunCode sent = RunCode::Ok;
+            if (confirmed.port_id_size()) {
+                RunResult refusal;
+                sent = ackCall(client,
+                               &OstProto::OstService::Stub::stopTransmit,
+                               confirmed, refusal, turn == External
+                                   ? DroneClient::kCallTimeoutMs : timeoutMs);
+                if (sent != RunCode::Ok && stopped == RunCode::Ok) {
+                    stopped = sent;
+                    failed = refusal;
+                }
+            }
             if (stopped == RunCode::Ok)
                 continue;
-            client.keepLease();
+            // What was not stopped is left to the expiry of its lease
+            if (isMute(&client)) {
+                client.keepLease();
+            } else {
+                for (quint32 port : std::as_const(refused))
+                    client.keepLease(port);
+                if (sent != RunCode::Ok)
+                    for (const OstProto::PortId &id : confirmed.port_id())
+                        client.keepLease(id.id());
+            }
             if (exit != RunCode::Ok) // the first failure is the one told
                 continue;
             exit = ids.port_id_size() == 1 ? named(*t, stopped, failed)
@@ -967,7 +1006,7 @@ RunCode transmit(QList<Target> &targets, const RunOptions &options,
         // Released, those ports would go on sending with no owner
         for (const Target &t : targets)
             if (isOn(t))
-                t.client->keepLease();
+                t.client->keepLease(t.port.port_id().id());
         return fail(result,
                     cancelled ? RunCode::Cancelled : RunCode::Timeout,
                     cancelled ? "cancelled" : "timeout", message);
@@ -1203,6 +1242,62 @@ RunCode fitTarget(Target &t, const ScenarioPort &wanted, qsizetype index,
     return RunCode::Ok;
 }
 
+RunCode connectAgent(DroneClient &client, const QString &agent,
+                     const DroneAuth &auth, RunResult &result,
+                     quint32 maxMessageBytes)
+{
+    DroneAddress address; // checked when the scenario was read
+    parseAgentAddress(agent, &address.host, &address.port);
+    return connectDrone(client, address, auth, result, maxMessageBytes);
+}
+
+// The leases lent to the run, renewed before anything else is asked: the ports
+// are checked drone by drone, and a slow one would let the next one's expire
+RunCode adoptLeases(const Scenario &scenario,
+                    const QHash<QString, DroneAuth> &auths,
+                    const RunOptions &options, quint32 maxMessageBytes,
+                    Agents &agents, RunResult &result)
+{
+    for (const BorrowedLease &lease : options.borrowed) {
+        RunCode exit = askCancel(options, result);
+        if (exit != RunCode::Ok)
+            return exit;
+        const bool inScenario = std::any_of(
+            scenario.ports.cbegin(), scenario.ports.cend(),
+            [&](const ScenarioPort &port) {
+                return port.agent == lease.agent;
+            });
+        if (!inScenario || !auths.contains(lease.agent)) {
+            fail(result, RunCode::Input, "unknown_agent",
+                 "the agent is not known");
+            result.error.details["agent"] = lease.agent.left(200);
+            return RunCode::Input;
+        }
+        const auto [agent, added] = agents.try_emplace(lease.agent);
+        Target t;
+        t.agent = lease.agent;
+        t.wanted = QString::number(lease.portId);
+        t.client = &agent->second;
+        if (added)
+            exit = connectAgent(*t.client, t.agent, auths.value(t.agent),
+                                result, maxMessageBytes);
+        QString error;
+        if (exit == RunCode::Ok
+                && !t.client->grantedFeature(kRpcFeatureLeases))
+            exit = fail(result, RunCode::Refused, "leases_unsupported",
+                        "drone has no port leases");
+        if (exit == RunCode::Ok) {
+            result.borrowedAsked++;
+            if (!t.client->adoptLease(lease.id, lease.portId, lease.ttlSec,
+                                      options.callTimeoutMs, &error))
+                exit = droneFailure(*t.client, result, error);
+        }
+        if (exit != RunCode::Ok)
+            return named(t, exit, result);
+    }
+    return RunCode::Ok;
+}
+
 // Connects to the agents and checks every port; nothing is changed. A run also
 // needs the ports to be free
 RunCode checkScenario(const Scenario &scenario,
@@ -1230,10 +1325,9 @@ RunCode checkScenario(const Scenario &scenario,
         t.client = &agent->second;
         RunCode exit = RunCode::Ok;
         if (added) {
-            DroneAddress address; // checked when the scenario was read
-            parseAgentAddress(wanted.agent, &address.host, &address.port);
-            exit = connectDrone(*t.client, address, auths.value(wanted.agent),
-                                result, maxMessageBytes);
+            exit = connectAgent(*t.client, wanted.agent,
+                                auths.value(wanted.agent), result,
+                                maxMessageBytes);
             if (exit != RunCode::Ok)
                 return named(t, exit, result);
         }
@@ -1358,8 +1452,11 @@ RunResult ScenarioRunner::run(const Scenario &scenario,
     Agents agents;
     QList<Target> targets;
     tell(options, RunPhase::Validating);
-    RunCode exit = checkScenario(scenario, agents_, true, options,
-                                 maxMessageBytes_, agents, &targets, result);
+    RunCode exit = adoptLeases(scenario, agents_, options, maxMessageBytes_,
+                               agents, result);
+    if (exit == RunCode::Ok)
+        exit = checkScenario(scenario, agents_, true, options,
+                             maxMessageBytes_, agents, &targets, result);
     if (exit == RunCode::Ok)
         exit = requireLeases(targets, options, result);
     if (exit == RunCode::Ok) {
@@ -1384,7 +1481,17 @@ RunResult ScenarioRunner::run(const Scenario &scenario,
                 && exit != RunCode::Cancelled)
             stopStarted(targets, options);
     }
-    releaseLeases(targets, exit, &results, result);
+    // In the order of the ports, then those where no port was checked
+    Drones drones;
+    const auto add = [&drones](const QString &agent, DroneClient *client) {
+        if (!drones.contains({agent, client}))
+            drones.append({agent, client});
+    };
+    for (const Target &t : targets)
+        add(t.agent, t.client);
+    for (auto &[agent, client] : agents)
+        add(agent, &client);
+    releaseLeases(drones, options, exit, &results, result);
     if (!results.isEmpty()) {
         QJsonArray ports;
         for (const QJsonObject &entry : results)
@@ -1440,7 +1547,7 @@ RunResult runStreams(const DroneAddress &address, const DroneAuth &auth,
                 && exit != RunCode::Cancelled && client.holdsLease())
             stopStarted(targets, options);
     }
-    releaseLeases(targets, exit, &results, result);
+    releaseLeases({{QString(), &client}}, options, exit, &results, result);
     if (!results.isEmpty()) {
         const QJsonObject &entry = results.at(0);
         for (auto it = entry.begin(); it != entry.end(); ++it)

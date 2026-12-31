@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "rpcframe.h"
 #include "scenario.h"
 
+#include <QDeadlineTimer>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -39,11 +40,31 @@ struct RunError {
     QJsonObject details;    // more members of "error": agent, port...
 };
 
+// A lease of one port that drone granted before the run, for the run to go on
+// with: it renews it and gives it back
+struct BorrowedLease {
+    QString agent;          // as the scenario writes it
+    quint32 portId = 0;
+    QByteArray id;          // drone's lease_id: never in a message or report
+    int ttlSec = 0;         // what it is given back with
+};
+
+// One drone has again with its term; the others ended or were left to expire
+struct ReturnedLease {
+    QString agent;
+    quint32 portId = 0;
+    QDeadlineTimer expires; // counted from before drone was asked
+};
+
 struct RunResult {
     RunCode code = RunCode::Ok;
     RunError error;         // unless Ok
     QJsonArray issues;      // of an invalid document
     QJsonObject report;     // "warnings", and the results if there are any
+    QList<ReturnedLease> returned;  // of RunOptions::borrowed
+    // How many of 'borrowed', in order, drone was asked for. The others are as
+    // they were: the run ended before
+    qsizetype borrowedAsked = 0;
 };
 
 // Where a run is, in this order; Stopping only when something has to be stopped
@@ -66,14 +87,17 @@ struct RunOptions {
     // nothing would stop its traffic if this side died
     bool requireLease = false;
     // The wait for getStats, startTransmit, renewLease and stopTransmit from the
-    // start of the transmission until all is stopped. The stop of an external
-    // engine gets kCallTimeoutMs whatever this says: it waits for the process
+    // start of the transmission until all is stopped, and for the renewals of
+    // 'borrowed' before and after. The stop of an external engine gets
+    // kCallTimeoutMs whatever this says: it waits for the process
     int callTimeoutMs = DroneClient::kCallTimeoutMs;
     // Asked of each port by a scenario, on the wire; 0: no limit
     double maxBitsPerSec = 0;
     // Ask the stream stats of the scenario's own signatures, kGuidsPerCall a
     // call, so that no reply grows with the traffic of others
     bool ownStreamsOnly = false;
+    // Renewed in this order before any port is checked. run() only
+    QList<BorrowedLease> borrowed;
 };
 
 constexpr int kGuidsPerCall = 1000;

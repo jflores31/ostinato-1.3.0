@@ -94,12 +94,45 @@ Tres partes, tres commits, en este orden: **A**, la puerta de entrada (la clave 
 - **Con la lista vacía, las llamadas a drone son las mismas y en el mismo orden que hoy.** Lo comprueban los tests de `tst_cli` y los de reservas de `tst_scenariorunner`, sin tocarlos.
 - `FakeDrone` usa la `LeaseTable` de verdad, con la conexión de cada llamada, como `connectionOf()` de `server/myservice.cpp`; sus mandos de hoy (`holders`, `takeAwayAt`, `leaseTtlMs`...) siguen igual hacia fuera.
 
+#### Precisiones para el encargo B2, el Controller (Opus)
+**Pedir y renovar**
+- **Se reserva en dos pasos, en la misma conexión: con 30 s, y luego se renueva con `ttl_sec`.** Si la respuesta al primero se pierde, nadie sabe el `lease_id` y nadie puede soltarla: así el puerto queda cogido 30 s y no 5 minutos. El `error` de ese `failed` lo dice.
+- **Una renovación sin respuesta puede haber llegado:** `expires` pasa a ser lo que venza antes, lo de antes o lo que daría la renovación contado desde antes de pedirla. Al pasar de 300 s a 5 s, creer lo de antes la daría por viva cuando drone ya la soltó.
+- Los plazos son los de un latido: 4 s para conectar y 5 s por llamada. La respuesta de drone, 1 MiB como mucho.
+- El token se toma del registro en cada petición. Con el token rechazado no se conecta: `POST` es 409 `agent_refused_token`, y un `DELETE` deja la reserva en `releasing` con ese error hasta que venza.
+- `{id}` de la ruta es el `id` que da `GET /ports`. Se parte por los últimos dos puntos, y el número va sin ceros delante. Lo que no sea eso, 404.
+
+**La cola**
+- **Un `POST` se niega con 16 peticiones en marcha; soltar no se niega nunca:** pasa a `releasing` en el acto y espera su turno. Al acabar una petición se atienden las que esperan.
+- Soltar una `pending`: se suelta al saber su `lease_id`; si drone la negó, desaparece. Otro `DELETE` sobre una `releasing` sin petición en marcha lo intenta de nuevo.
+- `POST` de su clave sobre una `releasing`: 409 `lease_not_ready`. De otra clave, siempre `port_reserved`.
+- **La tabla no pasa de 256, contando las `failed` y `lost` que aún se ven.** Si está llena, sale la más vieja de esas; el 429 es solo cuando las 256 están vivas. Si no, quien falle 60 veces por minuto dejaría sin sitio a los demás.
+
+**Con los trabajos**
+- `JobManager` recibe el `LeaseManager`, que vive más que él. En `start()`: con los puertos ya sabidos, le pregunta si puede usarlos (respuesta de error, o las reservas en el orden de vencimiento) después de `port_in_use` y antes de `job_started`; y las marca como prestadas cuando el trabajo ya está en `running_`. Todo en el hilo principal, sin nada entre medias.
+- Una `active` que ya venció, aunque el repaso no haya pasado, cuenta como perdida: el puerto va como sin reserva.
+- Mientras está prestada no la toca el repaso, y un `POST` no cambia su `ttl_sec`.
+- `ended()` devuelve cada una: las de `RunResult::returned`, `active` con su vencimiento. **Las que el trabajo no llegó a pedir** (`RunResult::borrowedAsked` dice cuántas pidió, en el orden de la lista) siguen como estaban, con el vencimiento de antes: están vivas en drone, y darlas por perdidas dejaría el puerto cogido sin que nadie pudiera soltarlo. Las demás, `lost`: puede haber algo enviando, y solo su vencimiento lo para. Un trabajo cortado o que acaba con una excepción no devuelve ninguna.
+
+**Al cerrar:** `main.cpp` reparte los mismos 10 s: primero los trabajos, y con lo que quede el `LeaseManager` suelta las `active`. Un `POST` mientras se cierra, 503 `closing`. Cada una deja su `lease_ended`: `released`, o `lost` con el código `closing`. Si el Controller muere de golpe, el registro se queda sin ese final: no hay nada en disco de lo que sacarlo.
+
+**El hilo de una petición no toca la tabla, el registro ni la base de datos:** recibe una copia de lo que necesita y deja su resultado, que lee el hilo principal cuando ha acabado, como `JobManager::Job`.
+
 ### C. Las ráfagas en el límite de drone
 - `rateProblem()` recibe también cuántas tramas van juntas. Con `Safety/MaxRate`, lo que ocupan no puede pasar de lo que el límite deja en un segundo; con `Safety/MaxPacketRate`, tampoco su número. Con el 1 % de margen de siempre.
 - En secuencial, la ráfaga de cada stream; en intercalado, las de todos juntas. El error sale por el mismo camino, y dice el stream, lo que pide y la clave que lo impide.
 - **Cuenta la ráfaga mayor, no la media:** con longitudes distintas, una ráfaga puede llevar solo las largas. drone tiene las tramas hechas, así que cuenta sus bytes.
 - **En intercalado, la última ráfaga de una vuelta y la primera de la siguiente pueden salir seguidas:** cuentan juntas.
 - Sin límites en `drone.ini`, nada cambia.
+
+#### Precisiones para el encargo C, drone (Opus)
+- **No se cuentan ráfagas: se cuenta lo que se acumula.** Cada trama suma lo que ocupa, y el tiempo hasta la siguiente resta a la velocidad del límite, sin bajar de cero. Si lo acumulado pasa de un segundo al límite, se rechaza. Da lo mismo con una ráfaga sola, y ve además las que salen casi seguidas: las de varios streams a un microsegundo, la última de una vuelta con la primera de la siguiente, y dos streams secuenciales pegados. Y no rechaza dos ráfagas del mismo turno que salen lejos una de otra.
+- Lo mismo con el número de tramas para `Safety/MaxPacketRate`.
+- **Una trama sola pasa siempre:** el tope es un segundo al límite, con el 1 % de margen, o la trama mayor si es más. Con `MaxPacketRate=0.5` nada se enviaría si no.
+- **Un juego de tramas que se repite no se recorre entero:** repetido, lo acumulado se estabiliza a la segunda vuelta, porque la media ya cabe en el límite. Bastan cuatro números por juego: cuánto cambia, con cuánto acaba, su máximo y su máximo si empieza con algo acumulado. Así no se guarda ninguna trama ni se recorre dos veces la lista.
+- El tiempo entre tramas es el que recibe el hilo que envía, cortado a microsegundos (`listUsecs()`), y el del final del juego.
+- Va después de `rateProblem()`, que no cambia: lo que va a tope ya se ha rechazado. En secuencial dice el stream; en intercalado, el puerto.
+- El cálculo va en `server/safetypolicy.*`, con sus tests en `tst_safetypolicy` sin puertos; los de las listas, donde los de hoy (`tst_pcapbackend`).
 
 ## Alcance permitido
 - **A:** `controller/httpapi.{h,cpp}`, `controller/settings.h` (solo el crédito), `controller/jobmanager.cpp` (solo el orden de `start()`), `controller/openapi.json`, `tests/tst_controller.cpp`
@@ -124,7 +157,7 @@ Tres partes, tres commits, en este orden: **A**, la puerta de entrada (la clave 
 - **B, API:** `leaseIsAskedAndReleased`, `sameKeyRenews`, `otherKeyGets409`, `otherOperatorCannotRelease`, `adminReleases`, `refusedByDroneSaysWhy_data`, `forgottenLeaseEnds`, `failedRenewalKeepsItUntilItExpires`, `leaseSecretNeverReturned` (respuestas, registro, stderr), `muteDroneDoesNotDelayTheApi`, `releaseWhilePending`, `capsOfLeases_data` (también las 60 por minuto), `releaseUnansweredStaysVisible`, `closingReleasesThem`, `agentWithLeaseIsNotDeleted`, `auditFailureAsksNothing`, y `routesMatchOpenApi` en verde.
 - **B, trabajos:** `jobUsesTheLeaseOfItsStarter_data` (un puerto; uno reservado y otro no; uno que solo recibe), `leaseGoesBackAfterTheJob_data` (acabado, parado, fallido), `otherKeysJobGets409`, `lostLeaseSendsNothing`, `startDuringARenewalIs409`, `shortLeaseOutlivesASlowDrone` (el primer drone lento y una reserva de 5 s en el segundo), `ownerTextIsNotEnough`, `portStillSendingIsNotGivenBack`, `leaseInUseIsNotReleased`, `controllerDeathEndsTheAdoptedLease`.
 - **B, runner:** `adoptedLeaseIsRenewedAtOnce`, `severalLeasesOneMuteDrone` (la parada sigue en 10 s). `FakeDrone` pasa a tener varias reservas con su id y su conexión, **con la `LeaseTable` de verdad** en vez de imitarla. Los tests de `tst_cli` y los de reservas de `tst_scenariorunner`, sin tocar.
-- **C:** `longBurstIsRefused_data` (secuencial, intercalado con dos, por bits, por tramas, una de justo un segundo que pasa, sin límites).
+- **C:** `longBurstIsRefused_data` (secuencial, intercalado con dos, por bits, por tramas, una de justo un segundo que pasa, sin límites). Más dos casos que halló la sesión principal en el límite del Controller y que lo acumulado tiene que ver solo: `packetsOfManyStreamsGoTogether` (cientos de streams de un paquete en intercalado, todos en el instante 0 de cada vuelta) y `longRangeOfLengthsIsRefused` (un `Decrement` de 16384 a 64 a 15 por segundo: la media cabe y el primer minuto va casi al doble), cada uno con su caso que sí pasa.
 - Las cinco configuraciones y `git diff --check`.
 
 ## Lo que mido yo después

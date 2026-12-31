@@ -25,11 +25,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "rpcsynccall.h"
 
 #include <QByteArray>
+#include <QDeadlineTimer>
+#include <QList>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 
 #include <memory>
 #include <optional>
+#include <utility>
 
 struct DroneAddress
 {
@@ -49,6 +53,8 @@ class DroneClient
 public:
     static constexpr int kCallTimeoutMs = 20000;
     static constexpr int kBuildTimeoutMs = 300000; // long lists of streams
+
+    DroneClient();
 
     // TCP, TLS and checkVersion; timeoutMs is for the connection. A message of
     // drone over maxMessageBytes loses the connection before it is read
@@ -81,19 +87,33 @@ public:
         return false;
     }
 
-    // One lease of ports (kRpcFeatureLeases), renewed by itself whenever an
-    // event loop runs, so also while another drone is waited for
+    // Leases of ports (kRpcFeatureLeases), renewed by themselves whenever an
+    // event loop runs, so also while another drone is waited for.
+    // A new one, of these ports
     bool acquireLease(const OstProto::PortIdList &ports, const QString &owner,
                       QString *error);
-    bool holdsLease() const { return bool(lease_); }
-    bool leaseLost() const { return lease_ && lease_->lost; }
-    void setLeaseLost();    // an Ack said so
-    // Renews and waits: false if drone did not confirm it
-    bool renewLease(int timeoutMs, QString *error);
+    // Goes on with one taken before, of this port: renewed from this
+    // connection with 30 s, and releaseLease() gives it back with ttlSec
+    bool adoptLease(const QByteArray &leaseId, quint32 portId, int ttlSec,
+                    int timeoutMs, QString *error);
+    bool holdsLease() const { return !leases_.isEmpty(); }
+    bool hasLease(quint32 portId) const;    // lost or not
+    bool borrows(quint32 portId) const;     // an adopted one, not lost
+    bool leaseLost() const;                 // any of them
+    void setLeaseLost();                    // an Ack said so
+    // Renews them all and waits, timeoutMs for all of them: false if drone did
+    // not confirm one, whose ports go to *refused. After one that gets no reply
+    // (connection_lost) the rest are not asked: none is confirmed
+    bool renewLease(int timeoutMs, QString *error,
+                    QSet<quint32> *refused = nullptr);
     // Not given back: drone's expiry stops what may still be sending
-    void keepLease();
-    // False if it had ended before (lease_expired) or drone did not answer
-    bool releaseLease(QString *error);
+    void keepLease();                       // all of them
+    void keepLease(quint32 portId);
+    // Releases those of acquireLease() and gives back those of adoptLease()
+    // with their term, within timeoutMs, putting port and expiry in *back.
+    // False if drone did not take one: lease_expired if one had ended before
+    bool releaseLease(int timeoutMs, QString *error,
+                      QList<std::pair<quint32, QDeadlineTimer>> *back);
     // The error.code of a refusal by lease, empty for any other text of drone
     static QString leaseCode(const std::string &code);
 
@@ -112,13 +132,20 @@ private:
     struct Lease
     {
         std::string id;
+        QList<quint32> ports;
+        std::optional<quint32> backMs;  // adopted: the term it goes back with
         bool lost{false};
         bool renewing{false};   // no second one waits behind a long call
         bool kept{false};
     };
     struct Renewal;
 
-    OstProto::LeaseRequest renewalRequest() const;
+    static OstProto::LeaseRequest renewalRequest(const Lease &lease,
+                                                 quint32 ttlMs);
+    // One renewal that waits
+    bool renew(Lease &lease, quint32 ttlMs, int timeoutMs,
+               OstProto::LeaseReply *reply, QString *error);
+    void addLease(std::shared_ptr<Lease> lease, quint32 grantedMs);
     void renewInBackground();
     bool refuseLease(const std::string &code, const QString &notes,
                      QString *error);
@@ -130,7 +157,7 @@ private:
     QString errorCode_;
     QByteArray presented_;
     std::optional<quint32> retryAfter_;
-    std::shared_ptr<Lease> lease_;
+    QList<std::shared_ptr<Lease>> leases_;
     QTimer renewTimer_;
 };
 

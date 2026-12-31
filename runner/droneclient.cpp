@@ -27,6 +27,7 @@ namespace {
 
 const quint32 kLeaseTtlMs = 30000;     // asked: drone says what it grants
 const quint32 kMinRenewMs = 100;       // whatever drone says
+const QString kConnectionLost = QStringLiteral("connection_lost");
 const QString kLeaseExpired = QStringLiteral("lease_expired");
 const QString kLeaseExpiredText =
     QStringLiteral("the lease expired or was taken away");
@@ -90,81 +91,210 @@ bool DroneClient::acquireLease(const OstProto::PortIdList &ports,
     if (reply.has_error_code() || reply.lease_id().empty())
         return refuseLease(reply.error_code(),
                            QString::fromStdString(reply.notes()), error);
-    lease_ = std::make_shared<Lease>();
-    lease_->id = reply.lease_id();
-    QObject::connect(&renewTimer_, &QTimer::timeout, &renewTimer_,
-                     [this]() { renewInBackground(); });
-    renewTimer_.start(int(qMax(reply.ttl_ms() / 3, kMinRenewMs)));
+    auto lease = std::make_shared<Lease>();
+    lease->id = reply.lease_id();
+    for (const auto &port : ports.port_id())
+        lease->ports.append(port.id());
+    addLease(std::move(lease), reply.ttl_ms());
     return true;
 }
 
-OstProto::LeaseRequest DroneClient::renewalRequest() const
+bool DroneClient::adoptLease(const QByteArray &leaseId, quint32 portId,
+                             int ttlSec, int timeoutMs, QString *error)
+{
+    auto lease = std::make_shared<Lease>();
+    lease->id = leaseId.toStdString();
+    lease->ports = {portId};
+    lease->backMs = quint32(ttlSec) * 1000;
+    OstProto::LeaseReply reply;
+    if (!renew(*lease, kLeaseTtlMs, timeoutMs, &reply, error))
+        return false;
+    addLease(std::move(lease), reply.ttl_ms());
+    return true;
+}
+
+// One timer renews them all, as often as the shortest one asks
+void DroneClient::addLease(std::shared_ptr<Lease> lease, quint32 grantedMs)
+{
+    leases_.append(std::move(lease));
+    const int every = int(qMax(grantedMs / 3, kMinRenewMs));
+    if (!renewTimer_.isActive() || every < renewTimer_.interval())
+        renewTimer_.start(every);
+}
+
+bool DroneClient::hasLease(quint32 portId) const
+{
+    for (const auto &lease : leases_)
+        if (lease->ports.contains(portId))
+            return true;
+    return false;
+}
+
+bool DroneClient::borrows(quint32 portId) const
+{
+    for (const auto &lease : leases_)
+        if (lease->backMs && !lease->lost && lease->ports.contains(portId))
+            return true;
+    return false;
+}
+
+bool DroneClient::leaseLost() const
+{
+    for (const auto &lease : leases_)
+        if (lease->lost)
+            return true;
+    return false;
+}
+
+OstProto::LeaseRequest DroneClient::renewalRequest(const Lease &lease,
+                                                   quint32 ttlMs)
 {
     OstProto::LeaseRequest request;
-    request.set_lease_id(lease_->id);
-    request.set_ttl_ms(kLeaseTtlMs);
+    request.set_lease_id(lease.id);
+    request.set_ttl_ms(ttlMs);
     return request;
+}
+
+bool DroneClient::renew(Lease &lease, quint32 ttlMs, int timeoutMs,
+                        OstProto::LeaseReply *reply, QString *error)
+{
+    if (!call(&OstProto::OstService::Stub::acquireLease,
+              renewalRequest(lease, ttlMs), reply, error, timeoutMs))
+        return false;
+    if (!reply->has_error_code())
+        return true;
+    if (leaseCode(reply->error_code()) == kLeaseExpired)
+        lease.lost = true;
+    return refuseLease(reply->error_code(),
+                       QString::fromStdString(reply->notes()), error);
 }
 
 void DroneClient::renewInBackground()
 {
-    if (!lease_ || lease_->lost || lease_->renewing)
-        return;
-    lease_->renewing = true;
-    auto *renewal = new Renewal(lease_, renewalRequest());
-    stub_->acquireLease(
-        &renewal->controller,
-        static_cast<const OstProto::LeaseRequest*>(
-            renewal->controller.request()),
-        renewal->reply,
-        google::protobuf::NewCallback(renewal, &Renewal::finish));
+    for (const auto &lease : std::as_const(leases_)) {
+        if (lease->lost || lease->renewing)
+            continue;
+        lease->renewing = true;
+        auto *renewal =
+            new Renewal(lease, renewalRequest(*lease, kLeaseTtlMs));
+        stub_->acquireLease(
+            &renewal->controller,
+            static_cast<const OstProto::LeaseRequest*>(
+                renewal->controller.request()),
+            renewal->reply,
+            google::protobuf::NewCallback(renewal, &Renewal::finish));
+    }
 }
 
 void DroneClient::setLeaseLost()
 {
-    if (lease_)
-        lease_->lost = true;
+    // Of several, the renewal before a stop or the release says which one
+    if (leases_.size() == 1)
+        leases_.first()->lost = true;
 }
 
-bool DroneClient::renewLease(int timeoutMs, QString *error)
+bool DroneClient::renewLease(int timeoutMs, QString *error,
+                             QSet<quint32> *refused)
 {
-    if (leaseLost())
-        return refuseLease("lease_expired", kLeaseExpiredText, error);
-    OstProto::LeaseReply reply;
-    if (!call(&OstProto::OstService::Stub::acquireLease, renewalRequest(),
-              &reply, error, timeoutMs))
-        return false;
-    if (!reply.has_error_code())
+    const QDeadlineTimer end(timeoutMs);    // a slow drone, many leases
+    QString code, text;                     // of the first one not confirmed
+    for (const auto &lease : std::as_const(leases_)) {
+        OstProto::LeaseReply reply;
+        QString why;
+        if (lease->lost)
+            refuseLease("lease_expired", kLeaseExpiredText, &why);
+        else if (renew(*lease, kLeaseTtlMs,
+                       int(qMax<qint64>(end.remainingTime(), 1)), &reply,
+                       &why))
+            continue;
+        const bool unanswered = errorCode_ == kConnectionLost;
+        if (code.isEmpty() || unanswered) {
+            code = errorCode_;
+            text = why;
+        }
+        if (refused)
+            for (quint32 port : std::as_const(lease->ports))
+                refused->insert(port);
+        if (unanswered)
+            break;
+    }
+    if (code.isEmpty())
         return true;
-    if (leaseCode(reply.error_code()) == kLeaseExpired)
-        lease_->lost = true;
-    return refuseLease(reply.error_code(),
-                       QString::fromStdString(reply.notes()), error);
+    errorCode_ = code;
+    *error = text;
+    return false;
 }
 
 void DroneClient::keepLease()
 {
-    if (lease_)
-        lease_->kept = true;
+    for (const auto &lease : std::as_const(leases_))
+        lease->kept = true;
 }
 
-bool DroneClient::releaseLease(QString *error)
+void DroneClient::keepLease(quint32 portId)
+{
+    for (const auto &lease : std::as_const(leases_))
+        if (lease->ports.contains(portId))
+            lease->kept = true;
+}
+
+bool DroneClient::releaseLease(int timeoutMs, QString *error,
+                               QList<std::pair<quint32, QDeadlineTimer>> *back)
 {
     renewTimer_.stop();
-    const std::shared_ptr<Lease> lease = std::move(lease_);
-    if (!lease || lease->kept)
+    const auto leases = std::exchange(leases_, {});
+    const QDeadlineTimer end(timeoutMs);
+    // A mute drone is not asked to take back what was lent: it expires there
+    const bool mute = errorCode_ == kConnectionLost;
+    bool unanswered = false;    // here: none after it is asked
+    QString code, text;         // of the failure told: an ended lease first
+    for (const auto &lease : leases) {
+        QString why;
+        bool taken;
+        if (lease->kept) {
+            continue;
+        } else if (lease->lost) {
+            taken = refuseLease("lease_expired", kLeaseExpiredText, &why);
+        } else if (unanswered || (mute && lease->backMs)) {
+            continue;
+        } else if (lease->backMs) {
+            const QDeadlineTimer asked = QDeadlineTimer::current();
+            OstProto::LeaseReply reply;
+            taken = renew(*lease, *lease->backMs,
+                          int(qMax<qint64>(end.remainingTime(), 1)), &reply,
+                          &why);
+            if (taken)
+                for (quint32 port : std::as_const(lease->ports))
+                    back->append({port, asked + qint64(reply.ttl_ms())});
+        } else {
+            OstProto::LeaseRequest request;
+            request.set_lease_id(lease->id);
+            OstProto::Ack ack;
+            taken = call(&OstProto::OstService::Stub::releaseLease, request,
+                         &ack, &why)
+                && (ack.status() == OstProto::Ack::kRpcSuccess
+                    || refuseLease(ack.error_code(),
+                                   QString::fromStdString(ack.notes()), &why));
+        }
+        if (taken)
+            continue;
+        unanswered = errorCode_ == kConnectionLost;
+        if (code.isEmpty() || errorCode_ == kLeaseExpired) {
+            code = errorCode_;
+            text = why;
+        }
+    }
+    if (code.isEmpty())
         return true;
-    if (lease->lost)
-        return refuseLease("lease_expired", kLeaseExpiredText, error);
-    OstProto::LeaseRequest request;
-    request.set_lease_id(lease->id);
-    OstProto::Ack ack;
-    if (!call(&OstProto::OstService::Stub::releaseLease, request, &ack, error))
-        return false;
-    if (ack.status() == OstProto::Ack::kRpcSuccess)
-        return true;
-    return refuseLease(ack.error_code(),
-                       QString::fromStdString(ack.notes()), error);
+    errorCode_ = code;
+    *error = text;
+    return false;
+}
+
+DroneClient::DroneClient()
+{
+    QObject::connect(&renewTimer_, &QTimer::timeout, &renewTimer_,
+                     [this]() { renewInBackground(); });
 }
 
 bool DroneClient::connectTo(const DroneAddress &address, const DroneAuth &auth,
