@@ -29,6 +29,7 @@ ostinato-cli schedule <scenario.json> [--speed Mbps]
 | `duration_sec` | entry | optional | seconds to send the stream for |
 
 - Protocols are written as protobuf does: `{"protocol_id": {"id": 100}, "[OstProto.mac]": {...}}`. Protobuf writes 64 bit integers as texts; an integer of 2^63 or more must be a text.
+- **Without `dst_mac_mode` and `src_mac_mode`, drone does not use the `dst_mac` and `src_mac` you write:** it looks the addresses up (`e_mm_resolve`, the default). To send yours, set both to `e_mm_fixed`. The example at the end does not.
 - **`core.is_enabled` is false when missing** and a disabled stream is not sent: a port with streams and none enabled is refused.
 - The streams of a port are sent in the order of the document: `run` numbers `stream_id` and `ordinal` again on the port. `stream_id` must still be unique within the port.
 - A key the format does not have is an error, so that a document of a newer version is not run by halves. Of a key written twice in one object, the last one counts.

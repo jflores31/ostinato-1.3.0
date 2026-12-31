@@ -24,6 +24,7 @@ Evidence tags: **[observed]** checked in this repository with a `path:line`; **[
 | launchers | executables | `launcher/CMakeLists.txt:5-6` | Windows only |
 | tests | one executable each | `tests/CMakeLists.txt:4-12` (`ost_add_test`) | run by CTest |
 | `captureimporttool` | executable | `tests/CMakeLists.txt` (last block) | compares the two PCAP importers and measures them; not a test, build tree only (OST-107) |
+| `ostinato_next` | Python package, standard library only | `sdk/python/` | client of the REST API (OST-506, AUT-002); `tst_sdk_python` runs it against `ostinato-controller` and `fakedronetool` (`FakeDrone` as a process) |
 
 The root `CMakeLists.txt:34-44,53` adds the subdirectories.
 

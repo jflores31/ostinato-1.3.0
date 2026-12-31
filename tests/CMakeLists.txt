@@ -699,6 +699,33 @@ if(Python3_Interpreter_FOUND)
     target_compile_definitions(tst_trexstl PRIVATE OST_PYTHON3="${Python3_EXECUTABLE}")
 endif()
 
+# Not a test: FakeDrone as a process, for tst_sdk_python
+add_executable(fakedronetool fakedronetool.cpp fakedrone.h linkstubs.cpp
+    ${PROJECT_SOURCE_DIR}/server/leasetable.cpp)
+target_include_directories(fakedronetool PRIVATE
+    ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server)
+target_link_libraries(fakedronetool PRIVATE
+    pbrpc ostproto ostversion Qt6::Network Qt6::Test)
+target_compile_definitions(fakedronetool PRIVATE
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
+add_dependencies(fakedronetool ostinato-controller)
+
+# The Python SDK of the Controller (sdk/python) against ostinato-controller and
+# fakedronetool, with the unittest of the standard library
+if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.10)
+    add_test(NAME tst_sdk_python
+        COMMAND ${CMAKE_COMMAND} -E env
+            OSTINATO_CONTROLLER=$<TARGET_FILE:ostinato-controller>
+            OSTINATO_FAKEDRONE=$<TARGET_FILE:fakedronetool>
+            ${Python3_EXECUTABLE} -B -W error -m unittest discover -s tests -v
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/sdk/python)
+    set_tests_properties(tst_sdk_python PROPERTIES TIMEOUT 300
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${QT6_INSTALL_PREFIX}/bin;DISPLAY=unset:;WAYLAND_DISPLAY=unset:")
+else()
+    message(WARNING "tst_sdk_python needs Python 3.10 or later: not registered")
+endif()
+
 # The ASTF side of the TRex engine: its profile and job, a run of its backend and the
 # script, with the same fake TRex client; without Python 3 the tests that run it are skipped
 ost_add_test(tst_trexastf

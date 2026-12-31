@@ -94,6 +94,10 @@ Every error has the same shape:
 - **500 `answer_too_large`:** no answer is over 768 KiB. 503 `audit_unavailable`: the audit log could not be written, and nothing was changed.
 - There is no CORS: a browser page is not a client of this API.
 
+### From Python
+
+[`sdk/python`](../../sdk/python/README.md) is a client of this API for Python 3.10 or later, with nothing else to install. It waits for a job, renews a lease while a `with` lasts, has a class for each kind of error and repeats only what can be repeated. It is in the source code, not in the distribution, and it does not listen to the live events.
+
 ## Agents
 
 An agent is a drone that the Controller knows, 64 at most. An `admin` adds it:
