@@ -65,11 +65,13 @@ While a port stops, up to those 5 s, drone answers nothing else about that port.
 | packets, stop or next | `STLTXSingleBurst` |
 | packets, only stream, "goto first" | `STLTXCont` |
 | bursts | `STLTXMultiBurst` at 100 % inside the burst, `ibg` = 1 / bursts per second |
-| next stream, "goto first" | `next` |
+| next stream, "goto first" | `next`, with `isg` = the gap of the stream before |
 | interleaved mode | one `STLTXCont` per stream, all at once |
 | rate 0 (top speed) | 100 % |
 | increment, decrement, random and list modifiers, with their mask | `STLVmFlowVar` and `STLVmWrMaskFlowVar` |
 | checksums of a frame with modifiers | `STLVmFixIpv4`, or `STLVmFixChecksumHw` with TCP or UDP |
+
+TRex leaves no gap of its own between the last packet of a stream and the first one of the next, so drone gives it as `isg`. With "goto first", the first stream waits the gap of the last one at the start too: with a burst every 10 s, the first one leaves after 10 s.
 
 Before it starts, drone compares the first 64 frames of each stream with what TRex would make of the job, except the random bits and the checksums that TRex computes. If they differ, the port does not start.
 
@@ -99,7 +101,7 @@ A transmission that breaks half way gives `PortStats.tx_error`: `ostinato-cli ru
 
 ### To check in the laboratory
 
-- Whether `ibg` counts from the first or from the last packet of a burst, and what `ibg` 0 does.
+- That `ibg` counts from the last packet of a burst, and that `isg` is added each time a stream starts, as the source of TRex says (`trex_stl_stream_node.h`, read on 2026-12-31), and what `ibg` 0 does.
 - Whether `obytes` includes the FCS.
 - Whether the traffic goes on when the client dies suddenly, that is, when the script is killed.
 - That the traffic stops when drone is killed in the middle of it: on Windows the GUI does that to its own drone when it closes.

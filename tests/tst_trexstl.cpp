@@ -103,29 +103,30 @@ namespace {
 // One stream of each mode, each field op and each kind of checksum
 const char *kJob = R"json({"streams": [
   {"packet": "00112233", "mode": "burst", "packets": 100, "pps": 1000.0,
-   "self_start": true, "next": 1,
+   "isg_us": 0, "self_start": true, "next": 1,
    "fields": [{"offset": 26, "size": 4, "op": "inc", "init": 1, "min": 1,
                "max": 10, "step": 1, "mask": 4294967295}],
    "checksum": {"kind": "l4", "l3": 14, "l4": 34, "type": "udp"}},
   {"packet": "44556677", "mode": "multi_burst", "packets_per_burst": 10,
-   "bursts": 5, "ibg_us": 1000.0, "self_start": false, "next": 2,
+   "bursts": 5, "ibg_us": 1000.0, "isg_us": 2500.5, "self_start": false,
+   "next": 2,
    "fields": [{"offset": 2, "size": 2, "op": "random", "min": 5, "max": 9,
                "mask": 4095},
               {"offset": 0, "size": 1, "op": "list", "values": [3, 1, 2],
                "mask": 255}],
    "checksum": {"kind": "ipv4", "l3": 14}},
   {"packet": "8899aabb", "mode": "continuous", "pps": 500.0,
-   "self_start": false, "next": null,
+   "isg_us": 1000.0, "self_start": false, "next": null,
    "fields": [{"offset": 1, "size": 1, "op": "dec", "init": 9, "min": 2,
                "max": 9, "step": 2, "mask": 240}],
    "checksum": {"kind": "l4", "l3": 14, "l4": 34, "type": "tcp"}},
   {"packet": "ccddeeff", "mode": "burst", "packets": 1, "pps": null,
-   "self_start": true, "next": null, "fields": [], "checksum": null}
+   "isg_us": 0, "self_start": true, "next": null, "fields": [], "checksum": null}
 ]})json";
 
 // What add_streams() gets for kJob
 const char *kStreams = R"json([
-  {"STLStream": {"name": "s0", "self_start": true, "next": "s1",
+  {"STLStream": {"name": "s0", "isg": 0, "self_start": true, "next": "s1",
     "packet": {"STLPktBuilder": {"pkt_buffer": "00112233", "vm": {"STLScVmRaw": [
       {"STLVmFlowVar": {"name": "v0", "size": 4, "op": "inc",
                         "init_value": 1, "min_value": 1, "max_value": 10,
@@ -135,7 +136,7 @@ const char *kStreams = R"json([
       {"STLVmFixChecksumHw": {"l3_offset": 14, "l4_offset": 34,
                               "l4_type": 11}}]}}},
     "mode": {"STLTXSingleBurst": {"total_pkts": 100, "pps": 1000.0}}}},
-  {"STLStream": {"name": "s1", "self_start": false, "next": "s2",
+  {"STLStream": {"name": "s1", "isg": 2500.5, "self_start": false, "next": "s2",
     "packet": {"STLPktBuilder": {"pkt_buffer": "44556677", "vm": {"STLScVmRaw": [
       {"STLVmFlowVar": {"name": "v0", "size": 2, "op": "random",
                         "min_value": 5, "max_value": 9}},
@@ -148,7 +149,7 @@ const char *kStreams = R"json([
       {"STLVmFixIpv4": {"offset": 14}}]}}},
     "mode": {"STLTXMultiBurst": {"pkts_per_burst": 10, "ibg": 1000.0,
                                  "count": 5, "percentage": 100}}}},
-  {"STLStream": {"name": "s2", "self_start": false, "next": null,
+  {"STLStream": {"name": "s2", "isg": 1000.0, "self_start": false, "next": null,
     "packet": {"STLPktBuilder": {"pkt_buffer": "8899aabb", "vm": {"STLScVmRaw": [
       {"STLVmFlowVar": {"name": "v0", "size": 1, "op": "dec",
                         "init_value": 9, "min_value": 2, "max_value": 9,
@@ -158,7 +159,7 @@ const char *kStreams = R"json([
       {"STLVmFixChecksumHw": {"l3_offset": 14, "l4_offset": 34,
                               "l4_type": 13}}]}}},
     "mode": {"STLTXCont": {"pps": 500.0}}}},
-  {"STLStream": {"name": "s3", "self_start": true, "next": null,
+  {"STLStream": {"name": "s3", "isg": 0, "self_start": true, "next": null,
     "packet": {"STLPktBuilder": {"pkt_buffer": "ccddeeff", "vm": null}},
     "mode": {"STLTXSingleBurst": {"total_pkts": 1, "percentage": 100}}}}
 ])json";
@@ -604,6 +605,14 @@ private slots:
             << Streams{packets(0, 10, 500, loop)} << sequential;
         QTest::newRow("bursts") << Streams{bursts(0, 1000, go),
             bursts(1, 0, go)} << sequential;
+        // TRex leaves no gap of its own from a stream to the next one: without
+        // isg these three go out at top speed
+        QTest::newRow("bursts for ever")
+            << Streams{bursts(0, 2, loop)} << sequential;
+        QTest::newRow("single packets for ever") << Streams{
+            packets(0, 1, 10, go), packets(1, 1, 4, loop)} << sequential;
+        QTest::newRow("bursts of many streams") << Streams{bursts(0, 1, go),
+            bursts(1, 2, go), bursts(2, 4, go)} << sequential;
         QTest::newRow("interleaved") << Streams{packets(1, 0, 0, stop),
             packets(0, 10, 500, go)} << interleaved;
 

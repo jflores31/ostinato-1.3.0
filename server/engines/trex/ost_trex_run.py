@@ -110,6 +110,7 @@ def make_stream(api, index, stream):
         packet=api.STLPktBuilder(pkt_buffer=bytes.fromhex(stream['packet']),
                                  vm=field_engine(api, stream)),
         mode=tx_mode(api, stream),
+        isg=stream['isg_us'],
         self_start=stream['self_start'],
         next=None if following is None else 's%d' % following)
 

@@ -322,6 +322,14 @@ QJsonValue rateOrNull(double rate)
                                            : QJsonValue(QJsonValue::Null);
 }
 
+// What drone waits after the last burst or packet of a stream; 0: top speed
+double gapUs(const StreamBase &stream)
+{
+    const double rate = stream.sendUnit() == StreamBase::e_su_bursts
+        ? stream.burstRate() : stream.packetRate();
+    return rate > 0 ? 1e6 / rate : 0;
+}
+
 QJsonObject makeJob(const QList<const StreamBase*> &streams,
                     OstProto::TransmitMode mode, JobProblem *problem)
 {
@@ -362,11 +370,10 @@ QJsonObject makeJob(const QList<const StreamBase*> &streams,
             json.insert("mode", "continuous");
             json.insert("pps", rateOrNull(stream.packetRate()));
         } else if (bursts) {
-            const double rate = stream.burstRate();
             json.insert("mode", "multi_burst");
             json.insert("packets_per_burst", qint64(stream.burstSize()));
             json.insert("bursts", qint64(stream.numBursts()));
-            json.insert("ibg_us", rate > 0 ? 1e6 / rate : 0.0);
+            json.insert("ibg_us", gapUs(stream));
         } else {
             json.insert("mode", "burst");
             json.insert("packets", qint64(stream.numPackets()));
@@ -378,6 +385,13 @@ QJsonObject makeJob(const QList<const StreamBase*> &streams,
             next = i + 1;
         else if (!forEver && loop)
             next = 0;
+        // TRex starts the next stream with the last packet of this one, and adds
+        // only the isg of that next one (trex_stl_stream_node.h): so it is the
+        // gap of the stream before, or a list goes out faster than asked. The
+        // first one of a loop waits it at the start too
+        const StreamBase *before = i > 0 ? sent.at(i - 1)
+                                 : loop  ? sent.last() : nullptr;
+        json.insert("isg_us", before && !forEver ? gapUs(*before) : 0);
         json.insert("self_start", interleaved || i == 0);
         json.insert("next", next);
         array.append(json);
