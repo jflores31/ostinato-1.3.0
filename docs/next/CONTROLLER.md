@@ -192,7 +192,7 @@ curl -H "Authorization: Bearer <key>" http://127.0.0.1:7880/api/v1/reports/<id>
 
 | | |
 |---|---|
-| `completed` | it sent all it had to |
+| `completed` | it ended by itself; `warnings` says if some frames could not be sent, or if none was |
 | `failed` | `error.code` says why |
 | `cancelled` | somebody stopped it |
 | `lost` | the Controller was closed or died before it ended, or its end could not be stored |

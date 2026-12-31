@@ -615,7 +615,7 @@ Sale de OST-504a. Va antes de OST-506, cuyo SDK las usa (Master Plan §31.4). Ne
 
 ### Cierre de 4B (Opus)
 - [x] `cmake --install` en una carpeta nueva; arrancar desde ahí el Controller, crear una clave y listar puertos. **Hecho (2026-12-31):** sin Qt en el `PATH`, con y sin TLS, contra `fakedronetool`: claves, puertos y un trabajo completo con los dos ejemplos del SDK, y el registro se verifica con la `ostinato-cli` instalada.
-- [ ] En vivo, **con tu aprobación**: un trabajo por la API en el loopback; matar el Controller a mitad y ver que drone para.
+- [ ] En vivo, **con tu aprobación**: un trabajo por la API en el loopback; matar el Controller a mitad y ver que drone para. **Primera ronda (2026-12-31): falló, y lo principal no llegó a comprobarse.** El guion no pedía `replace_streams`, así que solo corrió el primer trabajo; y su MAC de destino (`02:00:00:00:00:01`) hizo que el adaptador de loopback rechazara las 300 tramas. El trabajo salió `completed` sin decirlo: ahora `warnings` lo dice. Falta la segunda ronda.
 - [x] `ecc:security-review` de la entrega entera. Documentos al día. **Hecho (2026-12-31):** sin hallazgos nuevos. Contra el programa instalado, las 22 rutas de `openapi.json` rechazan a quien no trae clave o trae una falsa, y a `viewer` donde no llega; rutas, cabeceras y cuerpos hostiles reciben su error.
 - [ ] Permiso para push y PR.
 

@@ -157,6 +157,8 @@ class ExampleTest(Case):
                                 "--report", str(report))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("ports", json.loads(report.read_text()))
+        # Completed, but fakedronetool says that some frames did not go out
+        self.assertIn("could not be sent", done.stdout)
 
         # Port 2 is leased to somebody else at drone: the job fails
         failed = self.run_example(controller.url, self.document(drone, 2))

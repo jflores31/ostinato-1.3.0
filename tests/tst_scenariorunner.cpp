@@ -1865,6 +1865,7 @@ private slots:
     {
         FakeDrone drone;
         drone.txPolls = -1;
+        drone.failuresPerStart = 0;     // of port 1, which would be warned
         drone.statefulPort(2);
         drone.astfStats[2] = connections(5, 0, 5, "of the run before");
         QVERIFY(drone.start());

@@ -1532,6 +1532,34 @@ private slots:
         QVERIFY(run.out.contains("limit of Safety/MaxDuration"));
     }
 
+    void failedSendsAreWarned_data()
+    {
+        QTest::addColumn<int>("failures"); // of 103 attempts
+        QTest::newRow("none") << 0;
+        QTest::newRow("some") << 3;
+        QTest::newRow("all") << 103;
+    }
+
+    // The run ends well all the same: the warning is what tells
+    void failedSendsAreWarned()
+    {
+        QFETCH(int, failures);
+        QTemporaryDir dir;
+        FakeDrone drone;
+        drone.failuresPerStart = failures;
+        QVERIFY(drone.start());
+        const QString file = dir.filePath("s.json");
+        QVERIFY(writeScenario(file,
+                              {ethernetPort(drone.address(), "1", 800)}));
+
+        const Run run = runCli({"run", "--scenario", file});
+        CLI_COMPARE(run, "0 ok");
+        QCOMPARE(run.doc.value("warnings").toString(),
+                 failures ? drone.address() + QString(" port 1: %1 of 103 "
+                                "frames could not be sent").arg(failures)
+                          : QString());
+    }
+
     void rateIsReported_data()
     {
         QTest::addColumn<bool>("streams"); // --streams, not a scenario

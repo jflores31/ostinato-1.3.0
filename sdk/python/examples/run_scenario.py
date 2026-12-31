@@ -43,6 +43,8 @@ def main():
                 print(f"job {job_id} may still be running, stop failed: "
                       f"{error}", file=sys.stderr)
 
+    for warning in job["warnings"]:
+        print("warning:", warning)
     print("state:", job["state"])
     if job.get("error"):
         print("error:", job["error"])

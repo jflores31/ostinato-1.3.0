@@ -645,6 +645,20 @@ void warnOfConnections(const Target &t, RunResult &result)
                                       wrong));
 }
 
+// The same with the frames that the network card, or its driver, did not take
+void warnOfFailedSends(const Target &t, RunResult &result)
+{
+    const quint64 failed = t.stats.tx_failures() - t.before.tx_failures();
+    if (!t.stats.has_tx_failures() || !failed)
+        return;
+    addWarning(result.report,
+               (t.agent.isEmpty() ? QString() : t.agent + ' ')
+                   + QStringLiteral("port %1: %2 of %3 frames could not be sent")
+                         .arg(t.port.port_id().id())
+                         .arg(failed)
+                         .arg(t.stats.tx_attempts() - t.before.tx_attempts()));
+}
+
 // What a port that has stopped sent, or what one that only receives got
 RunCode portResult(Target &t, const std::optional<QList<quint32>> &own,
                    QJsonObject *entry, RunResult &result)
@@ -712,6 +726,7 @@ RunCode portResult(Target &t, const std::optional<QList<quint32>> &own,
     r["tx_failures"] = stats.has_tx_failures()
         ? QJsonValue(qint64(stats.tx_failures() - before.tx_failures()))
         : QJsonValue(QJsonValue::Null);
+    warnOfFailedSends(t, result);
     r["tx_seconds"] = stats.tx_duration() > 0 ? stats.tx_duration()
         : measured > 0 ? measured : t.seconds;
     r["rate"] = rateReport(t);
