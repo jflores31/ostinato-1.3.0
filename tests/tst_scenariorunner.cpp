@@ -896,6 +896,27 @@ private slots:
             << range("e_fl_dec", 64, 16384)
             << R"({"packets_per_sec":15,"num_packets":16321})" << one
             << 1968480.0 << 1968000.0 << none;
+        // Entries of the same weight go in the order they are written
+        const auto slow = [](int count) {
+            return QStringLiteral(R"({"packets_per_sec":50,"num_packets":%1})")
+                .arg(count);
+        };
+        using Entries = QList<std::pair<int, int>>;
+        const auto entries = [](int length, int count) {
+            return Entries(count, {length, 1});
+        };
+        QTest::newRow("a list of four seconds, the longest first")
+            << list(entries(1518, 100) + entries(64, 100)) << slow(200) << one
+            << 615200.0 << 615000.0 << none;
+        QTest::newRow("a list of four seconds, the longest last")
+            << list(entries(64, 100) + entries(1518, 100)) << slow(200) << one
+            << 615200.0 << 615000.0 << none;
+        QTest::newRow("a list cut where the longest are, and again")
+            << list(entries(1518, 30) + entries(64, 70)) << slow(1030) << one
+            << 615200.0 << 615000.0 << none;
+        QTest::newRow("a list of less than a second")
+            << list(entries(1518, 20) + entries(64, 20)) << slow(40) << one
+            << 324400.0 << 324000.0 << none;
         QTest::newRow("the first of a list")
             << list({{1518, 3}, {64, 2}, {65, 2}, {66, 2}}) << packets(1) << one
             << 12304000.0 << 12300000.0 << none;

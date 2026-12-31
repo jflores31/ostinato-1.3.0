@@ -1072,8 +1072,9 @@ RunCode checkFeatures(Target &t, RunResult &result)
 // least (AbstractPort::wireBytes()). Its lengths start over after 'sent' of them:
 // if the first ones are longer than all of them together, it is their mean.
 // Under 2% it does not count, as that of 10 frames of an imix, the usual number.
-// Of a range that takes more than a second to go through, the longest one: it
-// goes on with those for as long
+// If they take more than a second to start over, the stream can go on with the
+// longest for as long: those of a range in order count as the longest one, and
+// those of a list as the second with the most bytes
 double meanWireBytes(const OstProto::StreamCore &core, double sent,
                      double perSecond)
 {
@@ -1105,6 +1106,23 @@ double meanWireBytes(const OstProto::StreamCore &core, double sent,
         }
         mean = larger(all / lengths.size(),
                       ((sent - rest) / lengths.size() * all + first) / sent);
+        // Two whole lists and the rest have every second there is in 'sent'
+        const auto set =
+            qsizetype(qMin(sent, 2.0 * lengths.size() + rest));
+        const double second = std::ceil(qMax(perSecond, 1.0));
+        if (second >= qMin(set, lengths.size()))
+            break;
+        double bytes = 0;
+        for (qsizetype i = 0; i < set + qsizetype(second); i++) {
+            const auto wire = [&](qsizetype frame) {
+                return qMax<double>(lengths.at(frame % set % lengths.size()),
+                                    64);
+            };
+            bytes += wire(i);
+            if (i >= second)
+                bytes -= wire(i - qsizetype(second));
+            mean = qMax(mean, bytes / second); // less than it until i is there
+        }
         break;
     }
     default: {

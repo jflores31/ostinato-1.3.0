@@ -219,3 +219,9 @@ Los halló la sesión principal en `9e389ca`, con una simulación de lo que env�
 ## Aprobaciones
 - Revisión de Opus: aprobada (2026-12-25), con seis precisiones de la sesión principal comprobadas en el código
 - Aprobación del usuario: aprobada el 2026-12-25 («Si está bien»), con los seis cambios frente al plan. No incluye la prueba con un drone real, ni push ni PR
+
+## Las listas de longitudes en el límite de velocidad (2026-12-30)
+
+Lo halló una revisión automática de `ba37e95`. Con pesos iguales una lista sale en el orden en que está escrita (`StreamBase::lengthSequence()`), así que una de muchas entradas, las largas juntas, y pocos paquetes por segundo pasaba segundos por encima de la media, que es lo que contaba `meanWireBytes()`. Es el caso de los rangos en orden.
+
+Ahora, si la lista tarda más de un segundo en volver a empezar, cuenta el segundo con más bytes, también el que cae entre el final de una vuelta y el principio de la siguiente. No cuenta la más larga, como en los rangos: una lista reparte las entradas según su peso, y una trama larga entre mil cortas no llena un segundo. Tests: cuatro filas de `rateCountsWhatIsSent`.
