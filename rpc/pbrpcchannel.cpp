@@ -521,11 +521,12 @@ bool PbRpcChannel::headerAcceptable()
     // (a binary blob goes to the device of the controller, not to memory)
     if ((type == PB_MSG_TYPE_RESPONSE || type == PB_MSG_TYPE_ERROR
                 || type == PB_MSG_TYPE_NOTIFY)
-            && !rpcMessageLengthAcceptable(len, true))
+            && (!rpcMessageLengthAcceptable(len, true)
+                || len > maxMessageLength_))
     {
         qWarning("RPC message from %s:%u too large (%u bytes; limit %u "
                 "bytes)", qPrintable(mServerHost), mServerPort, len,
-                kMaxRpcMsgLen);
+                qMin(maxMessageLength_, kMaxRpcMsgLen));
         abortBadData();
         return false;
     }

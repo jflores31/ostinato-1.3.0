@@ -26,6 +26,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "../rpc/sharedprotobufmessage.h"
 #include "leasetable.h"
 #include "safetypolicy.h"
+#include "trafficbackend.h"
 
 #include <QByteArray>
 #include <QList>
@@ -115,6 +116,10 @@ public:
         ::google::protobuf::Closure* done);
     virtual void stopTransmit(::google::protobuf::RpcController* controller,
         const ::OstProto::PortIdList* request,
+        ::OstProto::Ack* response,
+        ::google::protobuf::Closure* done);
+    virtual void startAstf(::google::protobuf::RpcController* controller,
+        const ::OstProto::AstfRequest* request,
         ::OstProto::Ack* response,
         ::google::protobuf::Closure* done);
     virtual void startCapture(::google::protobuf::RpcController* controller,
@@ -299,9 +304,16 @@ private:
         ::google::protobuf::RpcController *controller);
 
     // These under the write lock of the port.
-    // false: the start could not be written, and why
+    // Once the engine of the port has prepared ('prepared'): logs the start
+    // and starts it. *cut: the transmit before was cut by the time limit, and
+    // that is not told yet; an engine that is not up yet goes to *starting
+    BackendResult startPrepared(int portId, BackendResult prepared,
+        ::google::protobuf::RpcController *controller,
+        QList<std::pair<int, int>> *starting, bool *cut,
+        const OstProto::AstfProfile *astf = nullptr);
+    // false: the start could not be written, and why. astf: of TCP connections
     bool logStart(int portId, ::google::protobuf::RpcController *controller,
-        QString *error);
+        const OstProto::AstfProfile *astf, QString *error);
     // Before a port is asked to stop: a transmit that is over already is
     // closed as it ended, else this is why it ends
     void logStopCause(int portId, const char *result,

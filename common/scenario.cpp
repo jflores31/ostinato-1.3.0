@@ -17,6 +17,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "scenario.h"
 
+#include "astfprofile.h"
 #include "packet.h"
 #include "streamrandom.h"
 
@@ -110,31 +111,43 @@ bool hasRoundedInteger(const QJsonValue &value)
     return false;
 }
 
-// The JSON of protobuf of a stream
-void readStream(const QJsonObject &object, const QString &at,
-                OstProto::Stream *stream, QList<ValidationIssue> *issues)
+// The JSON of protobuf of a message; 'code' and 'see' are what one that cannot
+// be read gets
+bool readMessage(const QJsonObject &object, const QString &at,
+                 const char *code, const char *see,
+                 google::protobuf::Message *message,
+                 QList<ValidationIssue> *issues)
 {
     if (hasRoundedInteger(object)) {
         add(issues, "invalid_value", at, "an integer of 2^63 or more",
             "write it as a text, between quotes");
-        return;
+        return false;
     }
     const auto status = google::protobuf::util::JsonStringToMessage(
         QJsonDocument(object).toJson(QJsonDocument::Compact).toStdString(),
-        stream);
+        message);
     if (!status.ok()) {
         // The positions are in the piece given to protobuf, not in the file.
         // simplified(): protobuf varies the spaces of its messages on purpose
         static const QRegularExpression position(
             ",? near \\d+:\\d+| \\(offset \\d+\\)");
-        add(issues, "invalid_stream", at,
+        add(issues, code, at,
             QString::fromUtf8(status.message().data(),
                               qsizetype(status.message().size()))
                 .simplified()
                 .remove(position),
-            "see the fields of OstProto::Stream");
-        return;
+            see);
+        return false;
     }
+    return true;
+}
+
+void readStream(const QJsonObject &object, const QString &at,
+                OstProto::Stream *stream, QList<ValidationIssue> *issues)
+{
+    if (!readMessage(object, at, "invalid_stream",
+                     "see the fields of OstProto::Stream", stream, issues))
+        return;
     if (!stream->IsInitialized()) { // protobuf lets a required field pass
         const QString missing =
             QString::fromStdString(stream->InitializationErrorString())
@@ -193,9 +206,12 @@ ScenarioPort readPort(const QJsonObject &object, const QString &at,
                       QList<ValidationIssue> *issues)
 {
     ScenarioPort port;
+    // With it the port has no streams, nor anything that is of them
+    const bool astf = object.contains("astf");
     checkKeys(object, at,
-              {"agent", "port", "transmit_mode", "exact_rates", "streams",
-               "stream_stats"},
+              astf ? QStringList{"agent", "port", "astf"}
+                   : QStringList{"agent", "port", "transmit_mode",
+                                 "exact_rates", "streams", "stream_stats"},
               issues);
     const QJsonValue agent = member(object, at, "agent", QJsonValue::String,
                                     true, issues);
@@ -209,6 +225,16 @@ ScenarioPort readPort(const QJsonObject &object, const QString &at,
     if (name.isString() && port.port.isEmpty())
         add(issues, "invalid_value", at + "port", "an empty text",
             "use the id or the name of the port");
+    if (astf) {
+        const QJsonValue profile = member(object, at, "astf",
+                                          QJsonValue::Object, true, issues);
+        port.astf.emplace();
+        if (profile.isObject())
+            readMessage(profile.toObject(), at + "astf", "invalid_value",
+                        "see the fields of OstProto::AstfProfile", &*port.astf,
+                        issues);
+        return port;
+    }
     const QJsonValue mode = member(object, at, "transmit_mode",
                                    QJsonValue::String, false, issues);
     if (mode.toString() == QLatin1String(kModes[1]))
@@ -535,18 +561,32 @@ QByteArray scenarioToJson(const Scenario &scenario)
 {
     google::protobuf::util::JsonPrintOptions options;
     options.preserve_proto_field_names = true;
+    const auto toJson = [&options](const google::protobuf::Message &message)
+        -> std::optional<QJsonObject> {
+        std::string text;
+        if (!google::protobuf::util::MessageToJsonString(message, &text,
+                                                         options).ok())
+            return std::nullopt;
+        return QJsonDocument::fromJson(QByteArray::fromStdString(text))
+            .object();
+    };
     QJsonArray ports;
     for (const ScenarioPort &port : scenario.ports) {
+        if (port.astf) {
+            const auto profile = toJson(*port.astf);
+            if (!profile)
+                return QByteArray();
+            ports.append(QJsonObject{{"agent", port.agent},
+                                     {"port", port.port},
+                                     {"astf", *profile}});
+            continue;
+        }
         QJsonArray streams;
         for (const ScenarioStream &entry : port.streams) {
-            std::string text;
-            if (!google::protobuf::util::MessageToJsonString(entry.stream,
-                                                             &text, options)
-                     .ok())
+            const auto stream = toJson(entry.stream);
+            if (!stream)
                 return QByteArray();
-            QJsonObject object{
-                {"stream", QJsonDocument::fromJson(
-                               QByteArray::fromStdString(text)).object()}};
+            QJsonObject object{{"stream", *stream}};
             if (entry.rate)
                 object["rate"] = QJsonObject{
                     {"value", entry.rate->value},
@@ -593,6 +633,12 @@ QList<ValidationIssue> validateScenario(const Scenario &scenario)
             add(&issues, "duplicate_port", at + "port",
                 "the port is in the document twice", "join its streams");
         ports.insert(key);
+        if (port.astf) {
+            for (const ValidationIssue &issue : validateAstf(*port.astf))
+                add(&issues, "out_of_range", at + "astf." + issue.field,
+                    issue.reason, "see the fields of OstProto::AstfProfile");
+            continue;
+        }
 
         QSet<quint32> ids;
         bool enabled = false;

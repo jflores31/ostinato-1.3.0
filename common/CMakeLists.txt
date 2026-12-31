@@ -88,6 +88,8 @@ add_library(ostproto STATIC
     scenario.h
     auditlog.h
     abstractprotocol.cpp
+    astfprofile.h
+    astfprofile.cpp
     auditlog.cpp
     crc32c.cpp
     enginecapabilities.cpp

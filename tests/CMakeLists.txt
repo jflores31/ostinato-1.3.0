@@ -344,6 +344,7 @@ ost_add_test(tst_portcapture
 ost_add_test(tst_portgroup
     SOURCES
         fakedrone.h
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
         ${OST_PORT_LOG_SOURCES}
         ${PROJECT_SOURCE_DIR}/client/findreplace.h
         ${PROJECT_SOURCE_DIR}/client/findreplace.cpp
@@ -530,6 +531,7 @@ target_compile_definitions(tst_compatfixtures PRIVATE OST_COMPAT_DIR="${CMAKE_CU
 # test (tests/fakedrone.h)
 ost_add_test(tst_cli
     SOURCES fakedrone.h linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
     # pcapfileformat.h includes the uic header generated for libostprotogui
     INCLUDES ${PROJECT_SOURCE_DIR}/common ${PROJECT_SOURCE_DIR}/rpc
              ${PROJECT_SOURCE_DIR}/server
@@ -543,6 +545,63 @@ add_dependencies(tst_cli ostinato-cli)
 # Each run waits for the counters of the ports to settle: 3 min in all, more
 # than the limit of the presets
 set_tests_properties(tst_cli PROPERTIES TIMEOUT 600)
+
+# The scenario runner (runner/) against FakeDrone. Without ostprotogui and
+# Qt6::Widgets: that it links is what keeps them out of the runner
+ost_add_test(tst_scenariorunner
+    SOURCES fakedrone.h linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
+    LIBS ostrunner ostproto pbrpc ostversion Qt6::Network)
+target_compile_definitions(tst_scenariorunner PRIVATE
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
+# Runs that wait, as those of tst_cli: over 1 min in all
+set_tests_properties(tst_scenariorunner PROPERTIES TIMEOUT 600)
+
+# ostinato-controller (controller/): its API in this process and the program run as one
+ost_add_test(tst_controller
+    SOURCES fakedrone.h linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
+    LIBS ostcontroller ostrunner ostproto pbrpc ostversion Qt6::Network Qt6::Sql)
+target_compile_definitions(tst_controller PRIVATE
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls"
+    OSTINATO_CONTROLLER="$<TARGET_FILE:ostinato-controller>")
+add_dependencies(tst_controller ostinato-controller)
+# Beats that wait for drones to be gone: more than the limit of the presets
+set_tests_properties(tst_controller PROPERTIES TIMEOUT 600)
+
+# The live events of the Controller (controller/jobevents.h), without HTTP
+ost_add_test(tst_jobevents
+    SOURCES linkstubs.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc
+    LIBS ostcontroller ostrunner ostproto pbrpc ostversion Qt6::Network Qt6::Sql)
+target_compile_definitions(tst_jobevents PRIVATE
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
+# Waits for listeners to be cut, and floods
+set_tests_properties(tst_jobevents PROPERTIES TIMEOUT 600)
+
+# The jobs of the Controller against FakeDrone, without HTTP
+ost_add_test(tst_jobmanager
+    SOURCES fakedrone.h linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
+    LIBS ostcontroller ostrunner ostproto pbrpc ostversion Qt6::Network Qt6::Sql)
+target_compile_definitions(tst_jobmanager PRIVATE
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
+# Runs that wait, as those of tst_scenariorunner
+set_tests_properties(tst_jobmanager PROPERTIES TIMEOUT 600)
+
+# The port leases of the Controller against FakeDrone, without HTTP
+ost_add_test(tst_leasemanager
+    SOURCES fakedrone.h linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
+    LIBS ostcontroller ostrunner ostproto pbrpc ostversion Qt6::Network Qt6::Sql)
+target_compile_definitions(tst_leasemanager PRIVATE
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
+# Terms of 5 s that run out, and drones that do not answer
+set_tests_properties(tst_leasemanager PROPERTIES TIMEOUT 600)
 
 # Not a test: a tshark that sleeps or fails, for tst_pdmlimport (FAKE_TSHARK_MODE)
 add_executable(faketshark faketshark.cpp)
@@ -622,6 +681,7 @@ ost_add_test(tst_trexstl
         ${PROJECT_SOURCE_DIR}/server/engines/engineport.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/enginescript.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/scriptbackend.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/trexastf.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/trexstl.cpp
         ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
         ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
@@ -639,14 +699,47 @@ if(Python3_Interpreter_FOUND)
     target_compile_definitions(tst_trexstl PRIVATE OST_PYTHON3="${Python3_EXECUTABLE}")
 endif()
 
-# The TRex ASTF adapter: its profile and job, its run and the ASTF side of the script,
-# with the same fake TRex client; without Python 3 the tests that run it are skipped
+# Not a test: FakeDrone as a process, for tst_sdk_python
+add_executable(fakedronetool fakedronetool.cpp fakedrone.h linkstubs.cpp
+    ${PROJECT_SOURCE_DIR}/server/leasetable.cpp)
+target_include_directories(fakedronetool PRIVATE
+    ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server)
+target_link_libraries(fakedronetool PRIVATE
+    pbrpc ostproto ostversion Qt6::Network Qt6::Test)
+target_compile_definitions(fakedronetool PRIVATE
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
+add_dependencies(fakedronetool ostinato-controller)
+
+# The Python SDK of the Controller (sdk/python) against ostinato-controller and
+# fakedronetool, with the unittest of the standard library
+if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.10)
+    add_test(NAME tst_sdk_python
+        COMMAND ${CMAKE_COMMAND} -E env
+            OSTINATO_CONTROLLER=$<TARGET_FILE:ostinato-controller>
+            OSTINATO_FAKEDRONE=$<TARGET_FILE:fakedronetool>
+            ${Python3_EXECUTABLE} -B -W error -m unittest discover -s tests -v
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/sdk/python)
+    set_tests_properties(tst_sdk_python PROPERTIES TIMEOUT 300
+        ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${QT6_INSTALL_PREFIX}/bin;DISPLAY=unset:;WAYLAND_DISPLAY=unset:")
+else()
+    message(WARNING "tst_sdk_python needs Python 3.10 or later: not registered")
+endif()
+
+# The ASTF side of the TRex engine: its profile and job, a run of its backend and the
+# script, with the same fake TRex client; without Python 3 the tests that run it are skipped
 ost_add_test(tst_trexastf
-    SOURCES ${PROJECT_SOURCE_DIR}/server/engines/trexastf.cpp
+    SOURCES linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/engineport.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/enginescript.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/scriptbackend.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/trexastf.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/trexstl.cpp
         ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+        ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
     INCLUDES ${PROJECT_SOURCE_DIR}/server
-    LIBS ostproto)
+    LIBS pbrpc ostproto ostversion ostpcap Qt6::Network)
 target_compile_definitions(tst_trexastf PRIVATE
     OST_TREX_SCRIPT="${PROJECT_SOURCE_DIR}/server/engines/trex/ost_trex_run.py"
     OST_TREX_FAKE="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/fake"
@@ -731,8 +824,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(OST_LIBNL REQUIRED IMPORTED_TARGET libnl-3.0 libnl-route-3.0)
 endif()
-foreach(test tst_txbench tst_myservice tst_pcapbackend tst_trexstl tst_moongen
-        tst_devicemanager)
+foreach(test tst_txbench tst_myservice tst_pcapbackend tst_trexstl tst_trexastf
+        tst_moongen tst_devicemanager)
     target_compile_definitions(${test} PRIVATE WIN32_LEAN_AND_MEAN)
     if(WIN32)
         target_compile_definitions(${test} PRIVATE NTDDI_VERSION=0x0A000000 _WIN32_WINNT=0x0A00)

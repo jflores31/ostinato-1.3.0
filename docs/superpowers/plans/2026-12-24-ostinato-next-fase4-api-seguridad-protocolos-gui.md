@@ -180,7 +180,7 @@ client/dashboardwidget.{h,cpp}          gráficas en vivo, con QPainter (OST-534
 
 - Cada entrega sale de la anterior ya terminada en este mismo worktree, así que se puede seguir aunque su PR aún no esté fusionado. Al fusionarse, se trae `origin/main` con un merge y se vuelve a comprobar.
 - **Un implementer cada vez**, así que las entregas van en serie. Si se elige 4D antes que 4B, OST-502a se adelanta a 4D.
-- **La Fase 3 (PR 6) aún no está fusionada.** El PR de 4A se abre contra `main` cuando lo esté.
+- La Fase 3 (PR 6) y 4A (PR 7) ya están fusionadas en `main`.
 
 | Tarea | Riesgo | Revisión de Opus, además de diff y salidas | Tu aprobación |
 |---|---|---|---|
@@ -196,6 +196,7 @@ client/dashboardwidget.{h,cpp}          gráficas en vivo, con QPainter (OST-534
 | OST-503 | alto | `qt-cpp-review` + `ecc:security-review` | **el brief** |
 | OST-504a | **crítico** | `qt-cpp-review` + `ecc:security-review` | **el brief**; prueba en vivo |
 | OST-504b | alto | `qt-cpp-review` + `ecc:security-review` | **el brief** |
+| OST-504c | alto | `qt-cpp-review` + `ecc:security-review` | **el brief** |
 | OST-505b | alto | `qt-cpp-review` + `ecc:security-review` | **el brief** |
 | OST-506 | medio | `ecc:python-review` | — |
 | OST-510a | alto | `ecc:architecture-decision-records` | **el ADR-0007** |
@@ -447,7 +448,7 @@ public:
 ### Cierre de 4A (Opus)
 - [x] `tst_txbench -median 7` frente a `f963b9a`. De paso, perfilar F-13 (copias en `frameValue`), que `FINDINGS-1.3.0.md` deja para esta fase: si pesa, tarea propia; si no, se cierra con el dato. **Hecho:** sin pérdidas (de -5,2 % a +0,8 %); F-13 no pesa (0,4 µs de 200), y lo que pesaba era un registro que nadie lee (F-41), ya corregido: listas de 3 a 13 veces más rápidas.
 - [x] En vivo, **con tu aprobación**: en el loopback, una reserva que caduca para el envío; un tope y un destino prohibido rechazan; el registro se verifica con la CLI. **Hecho (2026-12-25):** las tres cosas funcionan, y también el segundo token, la espera tras un token erróneo, drone lleno y un envío de 3 000 000 000 de ráfagas. Destapó F-43: lo que rechaza un tope no llegaba al registro si el cliente era la GUI o la CLI, ya corregido.
-- [ ] `SECURITY_MODEL.md`, `FINDINGS-1.3.0.md` y este plan al día. Pedirte permiso para push y PR.
+- [x] `SECURITY_MODEL.md`, `FINDINGS-1.3.0.md` y este plan al día. Pedirte permiso para push y PR. **Hecho (2026-12-25):** https://github.com/jflores31/ostinato-1.3.0/pull/7. **Fusionado en `main` el 2026-12-25** (`ff56f42`, sobre `ac19afb`), con la CI en verde en las cuatro pruebas y el permiso del usuario, dado en la sesión principal. Los dos arreglos de tests de `ac19afb` llegan a 4B al traer `main`.
 
 ---
 
@@ -483,6 +484,13 @@ public:
 
 **Tests:** los de `tst_cli`, **sin tocarlos**, son la prueba. Nuevos en `tst_scenariorunner`: `cancelStopsAndReleases`, `progressReportsEveryPort`, `twoRunsInTwoThreads`.
 
+**Hecho (2026-12-25).** Tres cosas distintas de lo escrito arriba:
+- `RunOptions::leases` no está todavía: lo añade OST-504a, que es quien lo usa.
+- `run --streams` tampoco se queda en la CLI: es la función `runStreams()`, con el mismo código que un escenario.
+- Un agente que no está en el mapa de `ScenarioRunner` no se conecta (`unknown_agent`), y se mira antes de la primera conexión: en la API, el documento lo escribe otro.
+
+Para OST-504a: no se pregunta por la cancelación durante las comprobaciones, la conexión ni la lectura final de contadores (unos 12 s como mucho), y cancelar antes de arrancar deja cambiados los puertos que ya se habían preparado.
+
 **Commit:** `refactor: scenario runner library shared by the CLI and the controller`
 
 ### OST-502b: `ostinato-controller`: servidor, claves y papeles (AUT-007, SEC-003)
@@ -502,13 +510,15 @@ std::optional<ApiKey> ApiKeys::authenticate(QByteArrayView bearer) const;   // c
 **Decisiones:**
 - **Una sola tabla de rutas** con método, patrón, papel mínimo, tamaño máximo y función. La autorización se hace ahí y no en cada función: una ruta sin papel no compila. El test recorre la tabla y la compara con `openapi.json`, en los dos sentidos.
 - `controller.ini`: `Server/Address` (`127.0.0.1`), `Server/Port` (`7880`), `Server/TlsCertificate` (PKCS#12, con las reglas de `loadRpcTlsCertificate()`). **Fuera de una dirección local sin TLS, no arranca.**
-- Límites, fijados a mano porque los de Qt vienen apagados o muy altos: 64 conexiones, 16 por dirección, 50 peticiones/s por dirección, cuerpo de 4 MiB, cabeceras de 16 KiB. Qt recibe el cuerpo antes de que se pueda mirar la clave: el peor caso son 64 × 4 MiB.
+- Límites, fijados a mano porque los de Qt vienen apagados o muy altos: 64 conexiones, 16 por dirección, 50 peticiones/s por dirección, cuerpo de 4 MiB, cabeceras de 16 KiB. Qt recibe el cuerpo antes de que se pueda mirar la clave. **Medido, el peor caso no son 64 × 4 MiB sino unos 800 MB**, así que el tope del cuerpo es el mayor que admita una ruta (hoy, ninguno), y un cuerpo a trozos recibe un 411.
 - **Peticiones a cuentagotas:** `QHttpServerConfiguration` solo tiene plazo para conexiones inactivas (15 s), no para una petición que llega byte a byte, y cuatro direcciones llenarían los 64 sitios. El test va primero. Si Qt no la corta, el Controller pone su plazo: 30 s para completar cada petición, contados por conexión en la subclase del servidor TCP que se le enlaza, y al pasarse la cierra. Aun así, muchas direcciones a la vez pueden llenar los sitios: `CONTROLLER.md` lo dice y recomienda un proxy delante.
-- La clave va solo en `Authorization: Bearer`. Nunca en la URL. Sin CORS: el navegador no es cliente de esta API. Los fallos de clave usan `AuthPause` y el registro, que aquí está siempre encendido.
+- La clave va solo en `Authorization: Bearer`. Nunca en la URL. Sin CORS: el navegador no es cliente de esta API. Los fallos de clave van al registro, que aquí está siempre encendido. **Sin `AuthPause`** (cambio aprobado en el brief): una clave de 256 bits no se adivina.
 - `key create` escribe la clave una vez, en la salida, y no se puede volver a ver.
 - SEC-003: el Controller se niega a correr como root, y `SAFETY.md` dice qué permiso mínimo pide drone con cada motor (en Linux, `cap_net_raw` en vez de root).
 
 **Tests rojos:** `everyRouteHasARole`, `routesMatchOpenApi`, `roleMatrix_data` (ruta × papel, más sin clave, caducada, anulada y mal formada), `remoteWithoutTlsRefusesToStart`, `rootRefused` (Linux), `bodyOverLimit413`, `floodGets429`, `dripFedRequestIsCut` (cabeceras y cuerpo), `slowButHonestUploadPasses`, `keyNeverInLogOrDatabase`, `newerSchemaNotOpened`, `databaseFileIsPrivate`. Y `cmake --install`: `make_sbom.py` acepta los DLL nuevos.
+
+**Al implementarla cambió** (detalle en el brief): sin límites por dirección cuando solo escucha en local, también aprobado; plazo y tope para los saludos TLS; se corta a quien no lee sus respuestas.
 
 **Commit:** `feat: ostinato-controller with API keys, roles and TLS`
 
@@ -527,9 +537,13 @@ std::optional<ApiKey> ApiKeys::authenticate(QByteArrayView bearer) const;   // c
 
 **Tests rojos:** `heartbeatMarksOffline`, `offlineAgentReleasesJobs`, `agentTokenNeverReturned`, `clearTextTokenToRemoteRefused`, `viewerCannotRegister`, `slowAgentDoesNotBlockOthers`, `rotateToken`.
 
+**Al implementarla cambió** (detalle en el brief, aprobado): se conecta en cada latido y se va, sin conexión fija; un token rechazado no se reintenta; `GET /ports` exige `agent_id`; en Windows, una carpeta de datos a la que llegan otros impide arrancar; `offlineAgentReleasesJobs` y el 409 de `DELETE` pasan a OST-504a.
+
 **Commit:** `feat: agent registry with heartbeat in the controller`
 
 ### OST-504a: escenarios, reservas y trabajos (AUT-001, AUT-005)
+
+> **Manda el brief** (`docs/ai/implementation-briefs/OST-504a-trabajos.md`, aprobado el 2026-12-25), con seis cambios frente a lo que sigue: las reservas sueltas pasan a OST-504c, un trabajo exige un drone con reservas, el tope de velocidad se calcula sobre el escenario (`policyIssues()` no existe), el escenario tiene 1 MiB como mucho, el puerto de otro se sabe al arrancar y no hay orden fijo al reservar.
 
 **Archivos:** crear `controller/jobmanager.{h,cpp}`; modificar `store.*`, `httpapi.*`, `openapi.json`, `controller/settings.*`.
 
@@ -544,10 +558,25 @@ std::optional<ApiKey> ApiKeys::authenticate(QByteArrayView bearer) const;   // c
 - `Idempotency-Key`: la misma clave con el mismo cuerpo devuelve el mismo trabajo; con otro cuerpo, 409. `start` y `stop` se pueden repetir.
 - **Al arrancar, lo que figuraba en marcha pasa a `lost`.** Drone ya lo paró al caducar la reserva.
 - Los archivos de un trabajo están en `jobs/<uuid>/` con nombres fijos: ninguna ruta de la API llega al disco.
+- Un trabajo no se fía solo del estado del agente: `online` con el error `auth_paused` puede durar mucho si otro programa insiste con un token malo. Mira también `checked_at`, o su propia conexión.
 
 **Tests rojos:** `twoJobsSamePortSecondGets409`, `controllerDeathStopsTraffic` (se mata el proceso; `FakeDrone`, con la `LeaseTable` de verdad, para al caducar), `restartMarksRunningJobsLost`, `unsupportedFeatureIs422`, `limitsNeedAdmin`, `idempotentCreate_data`, `stopTwice`, `pathInIdIs404_data` (`..`, `%2e%2e`, NUL), `storageFullRefusesJobs`, `operatorSeesNoTokens`, `leaseSecretNeverReturned`, `otherOperatorCannotRelease`.
 
 **Commit:** `feat: scenarios, leases and jobs in the REST API`
+
+### OST-504c: reservas sueltas por la API (AUT-005)
+
+> **Manda el brief** (`docs/ai/implementation-briefs/OST-504c-reservas-sueltas.md`, aprobado el 2026-12-30), con cuatro cambios frente a lo que sigue: las renueva quien las pidió, `GET /leases`, un crédito de comprobaciones por clave, y las ráfagas en el límite de drone. Va en tres commits.
+
+Sale de OST-504a. Va antes de OST-506, cuyo SDK las usa (Master Plan §31.4). Necesita su brief y la aprobación del usuario.
+
+**Rutas:** `POST /ports/{id}/leases`, `DELETE /leases/{id}` (operator).
+
+**Decisiones:** las de OST-504a sobre reservas por la API: id propio del Controller, el `lease_id` de drone no sale nunca, repetir el `POST` con la misma clave la renueva, solo la suelta quien la pidió o un `admin`, y un trabajo usa las que su creador ya tiene. Hace falta una conexión viva por reserva, y pasarla al trabajo y de vuelta sin que caduque.
+
+**A estudiar en el brief:** mirar la clave en la cabecera, en `watch()`, antes de recibir un cuerpo de más de 8 KiB. Quitaría los 200 MB que alguien sin clave puede hacer retener desde OST-504a. Sería un filtro previo: la comprobación que vale sigue en `answer()`.
+
+**Tests rojos:** `leaseSecretNeverReturned`, `otherOperatorCannotRelease`, y los de su brief.
 
 ### OST-504b: trabajos de TRex ASTF
 
@@ -585,9 +614,10 @@ std::optional<ApiKey> ApiKeys::authenticate(QByteArrayView bearer) const;   // c
 **Commit:** `feat: Python SDK for the REST API`
 
 ### Cierre de 4B (Opus)
-- [ ] `cmake --install` en una carpeta nueva; arrancar desde ahí el Controller, crear una clave y listar puertos.
-- [ ] En vivo, **con tu aprobación**: un trabajo por la API en el loopback; matar el Controller a mitad y ver que drone para.
-- [ ] `ecc:security-review` de la entrega entera. Documentos al día. Permiso para push y PR.
+- [x] `cmake --install` en una carpeta nueva; arrancar desde ahí el Controller, crear una clave y listar puertos. **Hecho (2026-12-31):** sin Qt en el `PATH`, con y sin TLS, contra `fakedronetool`: claves, puertos y un trabajo completo con los dos ejemplos del SDK, y el registro se verifica con la `ostinato-cli` instalada.
+- [x] En vivo, **con tu aprobación**: un trabajo por la API en el loopback; matar el Controller a mitad y ver que drone para. **Hecho en dos rondas (2026-12-31).** La primera falló: el guion no pedía `replace_streams`, así que solo corrió el primer trabajo; y su MAC de destino (`02:00:00:00:00:01`) hizo que el adaptador de loopback rechazara las 300 tramas. El trabajo salió `completed` sin decirlo: ahora `warnings` lo dice. La segunda, todo bien: 300 paquetes enviados sin fallos; el aviso, con 100 de 100 rechazados; un destino fuera de `Safety/AllowedTargets`, `build_failed`; una reserva renovada pasado su plazo; `stop` en 2,2 s; con el Controller muerto, drone paró solo a los 30,3 s (`lease_expired`); al arrancar otra vez, el trabajo quedó `lost` y otro se completó; y los tres registros se verifican, sin tokens ni claves.
+- [x] `ecc:security-review` de la entrega entera. Documentos al día. **Hecho (2026-12-31):** sin hallazgos nuevos. Contra el programa instalado, las 22 rutas de `openapi.json` rechazan a quien no trae clave o trae una falsa, y a `viewer` donde no llega; rutas, cabeceras y cuerpos hostiles reciben su error.
+- [ ] Permiso para push y PR.
 
 ---
 

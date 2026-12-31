@@ -1,0 +1,778 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Ostinato Controller",
+    "version": "1",
+    "license": { "name": "GPL-3.0-or-later" }
+  },
+  "security": [ { "key": [] } ],
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "summary": "Is the Controller up",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "It is up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": { "ok": { "type": "boolean" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {
+        "summary": "This document (role viewer)",
+        "responses": {
+          "200": {
+            "description": "The OpenAPI document",
+            "content": { "application/json": { "schema": { "type": "object" } } }
+          },
+          "401": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/agents": {
+      "get": {
+        "summary": "The drones the Controller knows (role viewer)",
+        "responses": {
+          "200": {
+            "description": "Every agent, with its state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "agents": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/Agent" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "post": {
+        "summary": "Adds a drone, without waiting for it (role admin)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [ "address" ],
+                "properties": {
+                  "address": {
+                    "type": "string",
+                    "description": "host or host:port, port 7878 by default"
+                  },
+                  "token": {
+                    "type": "string",
+                    "description": "Only for this computer, or with tls_pin"
+                  },
+                  "tls_pin": {
+                    "type": "string",
+                    "description": "SHA-256 of its certificate: turns TLS on"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The agent",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Agent" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/agents/{id}": {
+      "patch": {
+        "summary": "Changes its token or pin and tries it again (role admin)",
+        "parameters": [ { "$ref": "#/components/parameters/AgentId" } ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "description": "What is left out stays; null removes it",
+                "properties": {
+                  "token": { "type": [ "string", "null" ] },
+                  "tls_pin": { "type": [ "string", "null" ] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The agent",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Agent" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "summary": "Removes it (role admin)",
+        "parameters": [ { "$ref": "#/components/parameters/AgentId" } ],
+        "responses": {
+          "204": { "description": "Removed" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/capabilities": {
+      "get": {
+        "summary": "What drone says of itself and of each port (role viewer)",
+        "parameters": [ { "$ref": "#/components/parameters/AgentId" } ],
+        "responses": {
+          "200": {
+            "description": "The last it told",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "agent_id": { "type": "string" },
+                    "checked_at": { "type": [ "string", "null" ] },
+                    "agent": { "type": [ "object", "null" ] },
+                    "ports": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "string" },
+                          "capabilities": { "type": [ "object", "null" ] }
+                        }
+                      }
+                    },
+                    "warnings": { "$ref": "#/components/schemas/Warnings" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/ports": {
+      "get": {
+        "summary": "The ports of one agent (role viewer)",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The last it told",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "agent_id": { "type": "string" },
+                    "checked_at": { "type": [ "string", "null" ] },
+                    "ports": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/Port" }
+                    },
+                    "warnings": { "$ref": "#/components/schemas/Warnings" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/ports/{id}/leases": {
+      "post": {
+        "summary": "Leases a port, or renews the lease this key has of it, without waiting for drone: GET /leases says how it went (role operator)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Of a port, as GET /ports gives it",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "ttl_sec",
+            "in": "query",
+            "description": "How long drone holds it, unless this is asked again",
+            "schema": { "type": "integer", "minimum": 5, "maximum": 300, "default": 60 }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The lease",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Lease" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" },
+          "429": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/leases": {
+      "get": {
+        "summary": "The leases asked for through this Controller, those that failed or were lost for 5 minutes (role viewer)",
+        "responses": {
+          "200": {
+            "description": "All of them",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "leases": { "type": "array", "items": { "$ref": "#/components/schemas/Lease" } } } }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/leases/{id}": {
+      "delete": {
+        "summary": "Releases it, without waiting for drone; one that failed or was lost is only taken off the list (role operator: who asked for it, or an admin)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Of a lease",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The lease: releasing until drone says it is released, or until it expires",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Lease" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/scenarios/validate": {
+      "post": {
+        "summary": "Checks a scenario without asking any drone (role viewer; override_limits, admin)",
+        "parameters": [
+          { "$ref": "#/components/parameters/TimeoutSec" },
+          { "$ref": "#/components/parameters/ReplaceStreams" },
+          { "$ref": "#/components/parameters/OverrideLimits" }
+        ],
+        "requestBody": { "$ref": "#/components/requestBodies/Scenario" },
+        "responses": {
+          "200": {
+            "description": "It can be a job",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "warnings": { "$ref": "#/components/schemas/Warnings" } } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "429": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/jobs": {
+      "get": {
+        "summary": "The jobs, newest first, without their issues and warnings (role viewer)",
+        "parameters": [
+          { "$ref": "#/components/parameters/Limit" },
+          { "$ref": "#/components/parameters/Before" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Some of them",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "jobs": { "type": "array", "items": { "$ref": "#/components/schemas/Job" } } } }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "post": {
+        "summary": "Makes a job, a draft, of a scenario (role operator; override_limits, admin)",
+        "parameters": [
+          { "$ref": "#/components/parameters/TimeoutSec" },
+          { "$ref": "#/components/parameters/ReplaceStreams" },
+          { "$ref": "#/components/parameters/OverrideLimits" },
+          { "$ref": "#/components/parameters/IdempotencyKey" }
+        ],
+        "requestBody": { "$ref": "#/components/requestBodies/Scenario" },
+        "responses": {
+          "201": {
+            "description": "The job",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Job" }
+              }
+            }
+          },
+          "200": {
+            "description": "The one already made with that Idempotency-Key",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Job" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "429": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" },
+          "507": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}": {
+      "get": {
+        "summary": "One job (role viewer)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Job" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "summary": "Removes it with its files (role admin)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "204": { "description": "Removed" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}/start": {
+      "post": {
+        "summary": "Starts a draft; of one that runs, does nothing (role operator; of one with override_limits, admin)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "202": {
+            "description": "The job",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Job" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "429": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" },
+          "507": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}/stop": {
+      "post": {
+        "summary": "Asks a job to stop; a draft is cancelled, an ended one is left (role operator)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "202": {
+            "description": "The job",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Job" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}/stats": {
+      "get": {
+        "summary": "The last counters of a job that sends (role viewer)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "ports is null without them",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "id": { "type": "string" }, "state": { "$ref": "#/components/schemas/JobState" }, "ports": { "type": [ "array", "null" ], "items": { "type": "object" } } } }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}/events": {
+      "get": {
+        "summary": "Watches a job over a WebSocket (role viewer)",
+        "description": "The key goes in the Authorization header, never in the URL. Each message is a text frame with one JSON object, JobStateMessage or JobStatsMessage. The first one is the state of the job now; another state comes with each change. The counters are totals since the start and come about once a second; who has something not yet read gets none, the next ones say more. What the client sends is ignored, and a message over 1 KiB closes with 1009. A ping every 15 s: two unanswered cut the connection. Close codes and reasons: 1000 ended (the job is over), 1000 deleted, 1008 key_not_valid (revoked or expired), 1011 internal, 1001 closing (the Controller stops). A refused WebSocket gets the status and, in the first line only, the code of the error: HTTP/1.1 401 unauthorized, 404 not_found, 429 too_many_listeners (32 watch at most, and 8 from one address of another computer), 400 bad_request (also on any route that is not a WebSocket, where nothing runs). It has no headers and no JSON body, and the connection is closed. A WebSocket accepted when there is no room left is closed without its 101",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "101": { "description": "Switching to the WebSocket" },
+          "400": { "description": "bad_request, in the first line: a WebSocket where there is none" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "426": {
+            "description": "upgrade_required: asked without a WebSocket",
+            "headers": { "Upgrade": { "schema": { "const": "websocket" } } },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "429": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}/artifacts": {
+      "get": {
+        "summary": "The files of a job (role viewer)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Name, bytes and SHA-256 of each",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "id": { "type": "string" }, "artifacts": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "bytes": { "type": "integer" }, "sha256": { "type": "string" } } } } } }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/reports/{id}": {
+      "get": {
+        "summary": "What the job of that id sent; without stream_stats if too large (role viewer)",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "The report",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "ports": { "type": "array", "items": { "type": "object" } }, "warnings": { "type": "string" } } }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "key": { "type": "http", "scheme": "bearer" }
+    },
+    "requestBodies": {
+      "Scenario": {
+        "required": true,
+        "description": "The document of docs/next/SCENARIO_FORMAT.md, 1 MiB at most",
+        "content": { "application/json": { "schema": { "type": "object" } } }
+      }
+    },
+    "parameters": {
+      "JobId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Of a job",
+        "schema": { "type": "string" }
+      },
+      "TimeoutSec": {
+        "name": "timeout_sec",
+        "in": "query",
+        "description": "The transmission is stopped then; 300, or Limits/MaxDuration if less",
+        "schema": { "type": "integer", "minimum": 1, "maximum": 1000000 }
+      },
+      "ReplaceStreams": {
+        "name": "replace_streams",
+        "in": "query",
+        "description": "Deletes the streams the ports have, whoever made them",
+        "schema": { "type": "boolean" }
+      },
+      "OverrideLimits": {
+        "name": "override_limits",
+        "in": "query",
+        "description": "Without the limits of rate and duration (role admin)",
+        "schema": { "type": "boolean" }
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "description": "How many, 100 by default",
+        "schema": { "type": "integer", "minimum": 1, "maximum": 100 }
+      },
+      "Before": {
+        "name": "before",
+        "in": "query",
+        "description": "Those older than this job",
+        "schema": { "type": "string" }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "The same key, value, body and options give the same job",
+        "schema": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" }
+      },
+      "AgentId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      }
+    },
+    "schemas": {
+      "JobState": { "enum": [ "draft", "validating", "reserving", "preparing", "running", "stopping", "completed", "failed", "cancelled", "lost" ] },
+      "JobStateMessage": {
+        "type": "object",
+        "description": "A message of /api/v1/jobs/{id}/events",
+        "properties": {
+          "time": { "type": "string", "description": "UTC, when it was sent" },
+          "type": { "const": "state" },
+          "data": { "$ref": "#/components/schemas/Job" }
+        }
+      },
+      "JobStatsMessage": {
+        "type": "object",
+        "description": "A message of /api/v1/jobs/{id}/events; none over 768 KiB is sent",
+        "properties": {
+          "time": { "type": "string", "description": "UTC, when drone gave the counters" },
+          "type": { "const": "stats" },
+          "data": { "type": "object", "properties": { "ports": { "type": "array", "items": { "type": "object" } } } }
+        }
+      },
+      "Job": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "state": { "$ref": "#/components/schemas/JobState" },
+          "created_at": { "type": [ "string", "null" ], "description": "UTC" },
+          "created_by": { "type": "string", "description": "Id of the key" },
+          "started_at": { "type": [ "string", "null" ], "description": "UTC" },
+          "ended_at": { "type": [ "string", "null" ], "description": "UTC" },
+          "scenario_sha256": { "type": "string" },
+          "options": {
+            "type": "object",
+            "properties": {
+              "timeout_sec": { "type": "integer" },
+              "replace_streams": { "type": "boolean" },
+              "override_limits": { "type": "boolean" }
+            }
+          },
+          "stop_requested": { "type": "boolean" },
+          "error": {
+            "type": [ "object", "null" ],
+            "properties": {
+              "code": { "type": "string" },
+              "message": { "type": "string" },
+              "agent": { "type": "string" },
+              "port": { "type": "string" }
+            }
+          },
+          "issues": { "type": "array", "items": { "type": "object" } },
+          "warnings": { "$ref": "#/components/schemas/Warnings" }
+        }
+      },
+      "Agent": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "address": { "type": "string" },
+          "tls": { "type": "boolean" },
+          "has_token": { "type": "boolean" },
+          "state": { "enum": [ "connecting", "online", "offline" ] },
+          "checked_at": {
+            "type": [ "string", "null" ],
+            "description": "The last time it answered, UTC"
+          },
+          "error": {
+            "type": [ "object", "null" ],
+            "properties": { "code": { "type": "string" } }
+          }
+        }
+      },
+      "Port": {
+        "type": "object",
+        "description": "name, description and lease.owner: null if too large",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": [ "string", "null" ] },
+          "description": { "type": [ "string", "null" ] },
+          "speed_mbps": { "type": "number" },
+          "mtu": { "type": "integer" },
+          "transmit_mode": { "enum": [ "sequential", "interleaved" ] },
+          "link": { "enum": [ "up", "down", "unknown" ] },
+          "lease": {
+            "type": [ "object", "null" ],
+            "properties": {
+              "owner": { "type": [ "string", "null" ] },
+              "ttl_ms": { "type": "integer" }
+            }
+          },
+          "exact_interleaved_rates": { "type": "boolean" }
+        }
+      },
+      "Lease": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "port": { "type": "string", "description": "As GET /ports gives it" },
+          "by": { "type": "string", "description": "Id of the key" },
+          "state": { "enum": [ "pending", "active", "releasing", "failed", "lost" ] },
+          "ttl_sec": { "type": "integer" },
+          "expires": {
+            "type": [ "string", "null" ],
+            "description": "UTC: drone holds the port no longer than this unless it is renewed; null while drone has granted nothing, and while a job uses it"
+          },
+          "job": { "type": "string", "description": "Id of the job that uses it, which renews it; absent if none does" },
+          "error": {
+            "type": [ "object", "null" ],
+            "description": "Why it failed or was lost, or why its last request did",
+            "properties": {
+              "code": { "type": "string" },
+              "message": { "type": "string" }
+            }
+          }
+        }
+      },
+      "Warnings": { "type": "array", "items": { "type": "string" } },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": { "type": "string" },
+              "message": { "type": "string" },
+              "issues": { "type": "array" },
+              "job": { "type": "string", "description": "port_in_use: the other; lease_in_use: the one that uses it" }
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "The request was refused",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" }
+          }
+        }
+      }
+    }
+  }
+}

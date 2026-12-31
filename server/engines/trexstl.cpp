@@ -19,11 +19,14 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "abstractprotocol.h"
 #include "ip4.pb.h"
+#include "packetlistcount.h"    // kMaxGapNs
 #include "protocollistiterator.h"
 #include "settings.h"
 #include "streambase.h"
 #include "tcp.pb.h"
+#include "trexastf.h"
 #include "udp.pb.h"
+#include "../common/astfprofile.h"
 
 #include <QFileInfo>
 #include <QJsonArray>
@@ -32,6 +35,14 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <algorithm>
 #include <cmath>
+
+struct TrexServer
+{
+    QList<int> ids;     // of its ports in drone; written only while they are made
+    QMutex mutex;       // of the two below, never held while anything is waited
+    std::weak_ptr<EngineScript> astf;   // the last run of connections
+    int astfPort = -1;  // the port that has it
+};
 
 namespace {
 
@@ -322,6 +333,14 @@ QJsonValue rateOrNull(double rate)
                                            : QJsonValue(QJsonValue::Null);
 }
 
+// What drone waits after the last burst or packet of a stream; 0: top speed
+double gapUs(const StreamBase &stream)
+{
+    const double rate = stream.sendUnit() == StreamBase::e_su_bursts
+        ? stream.burstRate() : stream.packetRate();
+    return rate > 0 ? qMin(1e6 / rate, kMaxGapNs / 1000) : 0;
+}
+
 QJsonObject makeJob(const QList<const StreamBase*> &streams,
                     OstProto::TransmitMode mode, JobProblem *problem)
 {
@@ -362,11 +381,10 @@ QJsonObject makeJob(const QList<const StreamBase*> &streams,
             json.insert("mode", "continuous");
             json.insert("pps", rateOrNull(stream.packetRate()));
         } else if (bursts) {
-            const double rate = stream.burstRate();
             json.insert("mode", "multi_burst");
             json.insert("packets_per_burst", qint64(stream.burstSize()));
             json.insert("bursts", qint64(stream.numBursts()));
-            json.insert("ibg_us", rate > 0 ? 1e6 / rate : 0.0);
+            json.insert("ibg_us", gapUs(stream));
         } else {
             json.insert("mode", "burst");
             json.insert("packets", qint64(stream.numPackets()));
@@ -378,6 +396,13 @@ QJsonObject makeJob(const QList<const StreamBase*> &streams,
             next = i + 1;
         else if (!forEver && loop)
             next = 0;
+        // TRex starts the next stream with the last packet of this one, and adds
+        // only the isg of that next one (trex_stl_stream_node.h): so it is the
+        // gap of the stream before, or a list goes out faster than asked. The
+        // first one of a loop waits it at the start too
+        const StreamBase *before = i > 0 ? sent.at(i - 1)
+                                 : loop  ? sent.last() : nullptr;
+        json.insert("isg_us", before && !forEver ? gapUs(*before) : 0);
         json.insert("self_start", interleaved || i == 0);
         json.insert("next", next);
         array.append(json);
@@ -393,7 +418,8 @@ EngineCapabilities trexStlCapabilities()
     caps.engineId = "trex-stl";
     caps.engineVersion = "unknown";
     caps.platforms = {"linux-x86_64"};
-    caps.tx = caps.rx = caps.statelessStreams = true;
+    // Whether the server is in ASTF mode is only known once it is asked
+    caps.tx = caps.rx = caps.statelessStreams = caps.statefulTcp = true;
     caps.hardwareTimestamps = "none";
     caps.rateUnits = {"pps", "bursts_per_sec"};
     caps.transmitModes = {"sequential", "interleaved"};
@@ -420,9 +446,12 @@ QJsonObject trexStlJob(const QList<const StreamBase*> &streams,
 }
 
 TrexStlBackend::TrexStlBackend(EnginePort *port,
-                               const TrexSettings &settings, int trexPort)
-    : ScriptBackend(port), settings_(settings), trexPort_(trexPort)
+                               const TrexSettings &settings, int trexPort,
+                               std::shared_ptr<TrexServer> server)
+    : ScriptBackend(port), settings_(settings), trexPort_(trexPort),
+      server_(server ? std::move(server) : std::make_shared<TrexServer>())
 {
+    server_->ids.append(port->id());
 }
 
 EngineCapabilities TrexStlBackend::capabilities() const
@@ -442,7 +471,82 @@ QByteArray TrexStlBackend::makeJob(const QList<const StreamBase*> &streams,
 
 EngineScriptSpec TrexStlBackend::scriptSpec() const
 {
+    if (!otherCounters().isEmpty())     // ASTF: the whole server
+        return settings_.scriptSpec();
     return settings_.scriptSpec({"--port=" + QString::number(trexPort_)});
+}
+
+BackendResult TrexStlBackend::start()
+{
+    const BackendResult result = ScriptBackend::start();
+    if (result.ok && !otherCounters().isEmpty()) {
+        QMutexLocker lock(&server_->mutex);
+        server_->astf = lastRun();
+        server_->astfPort = port().id();
+    }
+    return result;
+}
+
+bool TrexStlBackend::isTransmitting() const
+{
+    const int busy = astfPort();
+    return (busy >= 0 && busy != port().id())
+        || ScriptBackend::isTransmitting();
+}
+
+BackendResult TrexStlBackend::prepareAstf(const OstProto::AstfProfile &profile)
+{
+    if (isTransmitting())
+        return {false, "the port is transmitting", {}};
+
+    const SafetyPolicy &safety = port().safetyPolicy();
+    const QString *limit = !safety.targets.isEmpty() ? &kSafetyAllowedTargetsKey
+        : safety.maxBitsPerSec > 0 ? &kSafetyMaxRateKey
+        : safety.maxPacketsPerSec > 0 ? &kSafetyMaxPacketRateKey : nullptr;
+    if (limit)
+        return refuseOther(QString("drone cannot see the traffic of TCP "
+            "connections, and %1 in drone.ini sets a limit").arg(*limit));
+    if (safety.maxTransmitSeconds
+            && profile.duration_sec() > safety.maxTransmitSeconds)
+        return refuseOther(QString("duration_sec is over %1 in drone.ini, "
+            "%2 s").arg(kSafetyMaxDurationKey,
+                        QString::number(safety.maxTransmitSeconds)));
+
+    QStringList problems;
+    for (const ValidationIssue &issue : validateAstf(profile))
+        problems.append(issue.field + ": " + issue.reason);
+    if (!problems.isEmpty())
+        return refuseOther(problems.join("; "));
+
+    prepareOther(QJsonDocument(trexAstfJob(profile))
+                     .toJson(QJsonDocument::Compact), trexAstfCounters());
+    return {};
+}
+
+QList<int> TrexStlBackend::astfPorts() const
+{
+    return server_->ids;
+}
+
+int TrexStlBackend::astfPort() const
+{
+    std::weak_ptr<EngineScript> last;
+    int id;
+    {
+        QMutexLocker lock(&server_->mutex);
+        last = server_->astf;
+        id = server_->astfPort;
+    }
+    // busy while its process lives, also one that stops or has failed
+    const std::shared_ptr<EngineScript> run = last.lock();
+    return run && run->isAlive() ? id : -1;
+}
+
+std::optional<OstProto::AstfStats> TrexStlBackend::astfStats() const
+{
+    if (otherCounters().isEmpty() || !lastRun())
+        return std::nullopt;
+    return trexAstfStats(*lastRun(), stopAskedOfRun());
 }
 
 QList<ScriptPort> createTrexPorts(const QSettings &settings,
@@ -484,10 +588,11 @@ QList<ScriptPort> createTrexPorts(const QSettings &settings,
                       "numbers from 0 to 255");
 
     QList<ScriptPort> ports;
+    const auto server = std::make_shared<TrexServer>();
     for (int number : numbers) {
         auto *port = new EnginePort(firstId + int(ports.size()),
                                     QStringLiteral("trex:%1").arg(number));
-        ports.append({port, new TrexStlBackend(port, trex, number)});
+        ports.append({port, new TrexStlBackend(port, trex, number, server)});
     }
     return ports;
 }

@@ -374,6 +374,9 @@ int AbstractPort::updatePacketListSequential()
     // 64 bits: a gap of over 2.147 s does not fit in the 'long' of Windows
     qint64  sec = 0;
     qint64  nsec = 0;
+    // For the limits: what piles up over the list, from stream to stream
+    const bool limited = safety_.limitsRate();
+    TrafficBacklog listSent;
 
     qDebug("In %s", __FUNCTION__);
 
@@ -496,10 +499,19 @@ int AbstractPort::updatePacketListSequential()
             double sentPackets = 0, sentBytes = 0, sentSeconds = 0;
             quint64 setRepeats = n ? n : 1; // of the current packet set
             qint64 setFirst = -1, setLast = 0;
+            TrafficBacklog setSent; // one run of the current packet set
             const auto addSetTime = [&] {
-                if (setFirst >= 0)
+                if (setFirst >= 0) {
+                    const qint64 delayUsec = listUsecs(delaySec, delayNsec);
                     sentSeconds += double(setRepeats) * packetSetSeconds(
-                        setFirst, setLast, listUsecs(delaySec, delayNsec));
+                        setFirst, setLast, delayUsec);
+                    if (limited) {
+                        setSent.append(safety_.wait(double(delayUsec) / 1e6));
+                        setSent.repeat(double(setRepeats));
+                        listSent.append(setSent);
+                        setSent = {};
+                    }
+                }
                 setFirst = -1;
             };
 
@@ -558,9 +570,17 @@ int AbstractPort::updatePacketListSequential()
                     goto _out_of_memory;
                 }
 
-                setLast = listUsecs(long(sec), long(nsec));
+                const qint64 at = listUsecs(long(sec), long(nsec));
+                if (limited) {
+                    if (setFirst >= 0)
+                        setSent.append(
+                            safety_.wait(double(at - setLast) / 1e6));
+                    setSent.append(
+                        TrafficBacklog::frame(double(wireBytes(len))));
+                }
+                setLast = at;
                 if (setFirst < 0)
-                    setFirst = setLast;
+                    setFirst = at;
                 sentPackets += double(setRepeats);
                 sentBytes += double(setRepeats) * double(wireBytes(len));
 
@@ -578,8 +598,11 @@ int AbstractPort::updatePacketListSequential()
 
             addSetTime();
             if (sentPackets > 0) {
-                const QString problem = safety_.rateProblem(
+                QString problem = safety_.rateProblem(
                     sentPackets, sentBytes, sentSeconds);
+                // Its bursts, with what the streams before it left piled up
+                if (problem.isEmpty())
+                    problem = safety_.togetherProblem(listSent);
                 if (!problem.isEmpty())
                     return refusePacketList(FrameValueAttrib::RateLimitError,
                         QString("stream %1 %2").arg(
@@ -633,6 +656,18 @@ int AbstractPort::updatePacketListSequential()
                      else
                          returnToQIdx = 0;
                      */
+
+                    // What the end of the list leaves piled up is there when
+                    // it starts over
+                    if (limited) {
+                        listSent.repeat(2);
+                        const QString problem =
+                            safety_.togetherProblem(listSent);
+                        if (!problem.isEmpty())
+                            return refusePacketList(
+                                FrameValueAttrib::RateLimitError,
+                                "the list, as it starts over, " + problem);
+                    }
 
                     // XXX: no list loop delay required since we don't create
                     // any implicit packet sets now
@@ -775,6 +810,8 @@ int AbstractPort::updatePacketListInterleaved()
     quint64 firstPktTxSec = 0;
     quint64 firstPktTxNsec = 0;
     double totalWireBytes = 0;  // for the limits
+    const bool limited = safety_.limitsRate();
+    TrafficBacklog turnSent;    // what piles up over a turn, for them too
 
     // Count total packets we are going to add, so that we can create
     // an explicit packet set first. A packet with no data is skipped, but its
@@ -852,6 +889,15 @@ int AbstractPort::updatePacketListInterleaved()
                 firstPktTxNsec = nsec;
             }
             totalWireBytes += double(wireBytes(len));
+            if (limited) {
+                if (totalPkts > 0)
+                    turnSent.append(safety_.wait(double(
+                        listUsecs(long(sec), long(nsec))
+                        - listUsecs(long(lastPktTxSec), long(lastPktTxNsec)))
+                        / 1e6));
+                turnSent.append(
+                    TrafficBacklog::frame(double(wireBytes(len))));
+            }
             lastPktTxSec = sec;
             lastPktTxNsec = nsec;
             totalPkts++;
@@ -889,6 +935,17 @@ int AbstractPort::updatePacketListInterleaved()
                     problem += ": turn on exact_interleaved_rates of the port";
             }
             return refusePacketList(FrameValueAttrib::RateLimitError, problem);
+        }
+
+        // The turn follows itself: its end may go out with its start
+        if (limited) {
+            turnSent.append(safety_.wait(double(
+                listUsecs(long(delaySec), long(delayNsec))) / 1e6));
+            turnSent.repeat(2);
+            const QString problem = safety_.togetherProblem(turnSent);
+            if (!problem.isEmpty())
+                return refusePacketList(FrameValueAttrib::RateLimitError,
+                                "the schedule of the port " + problem);
         }
 
         // XXX: For interleaved mode, we ALWAYS have a single packet set with

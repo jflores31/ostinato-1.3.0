@@ -17,47 +17,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "trexastf.h"
 
+#include "astfprofile.h"
+
 #include <QJsonArray>
-#include <QJsonDocument>
-#include <QRegularExpression>
 
 namespace {
 
-constexpr double kMinCps = 0.5, kMaxCps = 1e7, kMaxDurationSec = 86400;
-constexpr quint32 kMaxBytes = 1u << 30;
-constexpr int kCloseTimeoutSec = 10, kShownValue = 64;
-
-// of the lines of the script, in the order of AstfStats
-const QStringList kCounters{"attempted", "established", "closed", "errors"};
-
-struct Network { quint32 first, last; };
-
-// an IPv4 network that TRex can be given; nullopt for anything else
-std::optional<Network> parseNetwork(const QString &text)
-{
-    // no leading zeros, which some read as octal
-    static const QRegularExpression kCidr(QRegularExpression::anchoredPattern(
-        "(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})"
-        "\\.(0|[1-9][0-9]{0,2})/([1-9][0-9]?)"));
-    const QRegularExpressionMatch match = kCidr.match(text);
-    if (!match.hasMatch())
-        return std::nullopt;
-    quint32 address = 0;
-    for (int i = 1; i <= 4; i++) {
-        const quint32 octet = match.capturedView(i).toUInt();
-        if (octet > 255)
-            return std::nullopt;
-        address = address << 8 | octet;
-    }
-    const int prefix = match.capturedView(5).toInt();
-    if (prefix < 8 || prefix > 32)
-        return std::nullopt;
-    const quint32 hosts = quint32((quint64(1) << (32 - prefix)) - 1);
-    const quint32 top = address >> 24;
-    if ((address & hosts) || top < 1 || top > 223 || top == 127)
-        return std::nullopt;
-    return Network{address, address | hosts};
-}
+constexpr int kCloseTimeoutSec = 10;
 
 QString addressText(quint32 address)
 {
@@ -67,162 +33,59 @@ QString addressText(quint32 address)
 }
 
 // written from the numbers, never from the text that was received
-QJsonArray rangeOf(const QString &net)
+QJsonArray rangeOf(const std::string &net)
 {
-    const Network network = parseNetwork(net).value_or(Network{0, 0});
-    return {addressText(network.first), addressText(network.last)};
+    const auto [first, last] = parseAstfNetwork(QString::fromStdString(net))
+        .value_or(std::pair<quint32, quint32>{0, 0});
+    return {addressText(first), addressText(last)};
 }
 
 } // namespace
 
-QList<ValidationIssue> validateAstf(const AstfProfile &profile)
-{
-    QList<ValidationIssue> issues;
-    const auto refuse = [&](const char *field, const QString &reason) {
-        issues.append({QStringLiteral("out_of_range"), field, reason, {}});
-    };
-
-    const std::optional<Network> client = parseNetwork(profile.clientNet);
-    const std::optional<Network> server = parseNetwork(profile.serverNet);
-    const QString notNetwork = QStringLiteral("'%1' is not an IPv4 network "
-        "from /8 to /32 without host bits, from 1.x to 223.x and not 127.x");
-    if (!client)
-        refuse("clientNet",
-               notNetwork.arg(profile.clientNet.left(kShownValue)));
-    if (!server) {
-        refuse("serverNet",
-               notNetwork.arg(profile.serverNet.left(kShownValue)));
-    } else if (client && server->first <= client->last
-               && client->first <= server->last) {
-        refuse("serverNet", QStringLiteral("'%1' overlaps the network of the "
-               "clients").arg(profile.serverNet.left(kShownValue)));
-    }
-
-    // written so that NaN is refused
-    if (!(profile.connectionsPerSec >= kMinCps
-          && profile.connectionsPerSec <= kMaxCps))
-        refuse("connectionsPerSec", QStringLiteral("%1 is not from 0.5 to "
-               "10000000 connections per second")
-               .arg(profile.connectionsPerSec));
-    if (!(profile.durationSec > 0 && profile.durationSec <= kMaxDurationSec))
-        refuse("durationSec", QStringLiteral("%1 is not over 0 and up to "
-               "86400 seconds").arg(profile.durationSec));
-
-    const auto bytes = [&](const char *field, quint32 value) {
-        if (value < 1 || value > kMaxBytes)
-            refuse(field, QStringLiteral("%1 is not from 1 byte to 1 GiB")
-                   .arg(value));
-    };
-    bytes("requestBytes", profile.requestBytes);
-    bytes("responseBytes", profile.responseBytes);
-    if (profile.serverPort == 0)
-        refuse("serverPort", QStringLiteral("0 is not from 1 to 65535"));
-    return issues;
-}
-
-QJsonObject trexAstfJob(const AstfProfile &profile)
+QJsonObject trexAstfJob(const OstProto::AstfProfile &profile)
 {
     return {{"astf", QJsonObject{
-        {"client_range", rangeOf(profile.clientNet)},
-        {"server_range", rangeOf(profile.serverNet)},
-        {"cps", profile.connectionsPerSec},
-        {"duration", profile.durationSec},
+        {"client_range", rangeOf(profile.client_net())},
+        {"server_range", rangeOf(profile.server_net())},
+        {"cps", profile.connections_per_sec()},
+        {"duration", profile.duration_sec()},
         {"close_timeout", kCloseTimeoutSec},
-        {"request_bytes", qint64(profile.requestBytes)},
-        {"response_bytes", qint64(profile.responseBytes)},
-        {"port", profile.serverPort}}}};
+        {"request_bytes", qint64(profile.request_bytes())},
+        {"response_bytes", qint64(profile.response_bytes())},
+        {"port", qint64(profile.server_port())}}}};
 }
 
-TrexAstfRun::TrexAstfRun(const TrexSettings &settings) : settings_(settings) {}
-
-TrexAstfRun::~TrexAstfRun()
+QStringList trexAstfCounters()
 {
-    stop();     // the traffic must not outlive the run
+    // in the order of AstfStats
+    return {"attempted", "established", "closed", "errors"};
 }
 
-BackendResult TrexAstfRun::start(const AstfProfile &profile)
+OstProto::AstfStats trexAstfStats(const EngineScript &run, bool stopped)
 {
-    if (script_)
-        return {false, "TRex: this run was already started", {}};
-    const auto fail = [this](const QString &why) {
-        refused_ = JobState::Failed;
-        return BackendResult{false, why, {}};
-    };
-    QStringList problems;
-    for (const ValidationIssue &issue : validateAstf(profile))
-        problems.append(issue.field + ": " + issue.reason);
-    if (!problems.isEmpty())
-        return fail(problems.join("; "));
+    // Read before the counters: they are final once the run has completed
+    const bool ended = run.state() == JobState::Completed;
+    const QList<quint64> c = run.counters();
+    OstProto::AstfStats stats;
+    stats.set_attempted(c.value(0));
+    stats.set_established(c.value(1));
+    stats.set_closed(c.value(2));
+    stats.set_errors(c.value(3));
+    if (!ended)
+        return stats;
 
-    auto script = std::make_unique<EngineScript>(settings_.scriptSpec(),
-                                                 kCounters);
-    const QString why = script->start(
-        QJsonDocument(trexAstfJob(profile)).toJson(QJsonDocument::Compact));
-    if (!why.isEmpty())
-        return fail(why);
-    script_ = std::move(script);
-    return {};
-}
-
-bool TrexAstfRun::isStarting() const
-{
-    return script_ && script_->isStarting();
-}
-
-void TrexAstfRun::requestStop()
-{
-    if (!script_)
-        return;
-    script_->requestStop();
-    stopped_ = stopped_ || script_->stopRequested();
-}
-
-// Waits for the final counters. What broke is told by the call that stops
-BackendResult TrexAstfRun::stop()
-{
-    requestStop();
-    if (!script_ || !script_->stopRequested())
-        return {};
-    script_->waitForEnd();
-    const QString why = failure();
-    if (why.isEmpty())
-        return {};
-    return {false, why, {}};
-}
-
-JobState TrexAstfRun::state() const
-{
-    return script_ ? script_->state() : refused_;
-}
-
-AstfStats TrexAstfRun::stats() const
-{
-    if (!script_)
-        return {};
-    const QList<quint64> c = script_->counters();
-    return {c.value(0), c.value(1), c.value(2), c.value(3),
-            script_->seconds()};
-}
-
-QString TrexAstfRun::failure() const
-{
-    return script_ ? script_->failure() : QString();
-}
-
-QString TrexAstfRun::connectionErrors() const
-{
-    if (state() != JobState::Completed)
-        return {};
-    const AstfStats now = stats();
-    const quint64 missing = now.attempted > now.established
-        ? now.attempted - now.established : 0;
-    const QString said = script_->message();
+    const quint64 missing = stats.attempted() > stats.established()
+        ? stats.attempted() - stats.established() : 0;
+    QString notes = run.message();
     // what was not established when we stopped it is no error
-    if (!missing || (stopped_ && !now.errors))
-        return said;
-    QString text = QStringLiteral("%1 of %2 connections were not established")
-                       .arg(missing).arg(now.attempted);
-    if (!said.isEmpty())
-        text += " (" + said + ')';
-    return text;
+    if (missing && !(stopped && !stats.errors())) {
+        const QString said = notes;
+        notes = QStringLiteral("%1 of %2 connections were not established")
+                    .arg(missing).arg(stats.attempted());
+        if (!said.isEmpty())
+            notes += " (" + said + ')';
+    }
+    if (!notes.isEmpty())
+        stats.set_notes(notes.toStdString());
+    return stats;
 }

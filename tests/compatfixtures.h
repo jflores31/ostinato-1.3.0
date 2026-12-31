@@ -83,6 +83,7 @@ inline std::vector<std::string> compatFieldsAfterFixtures()
             "OstProto.PortStats.tx_window_pps_min",
             "OstProto.PortStats.tx_window_pps_max",
             "OstProto.PortStats.tx_error",
+            "OstProto.PortStats.astf",
             "OstProto.StreamCore.random_seed",
             "OstProto.StreamCore.random_algorithm",
             "OstProto.VariableField.repeat",

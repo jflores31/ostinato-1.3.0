@@ -1038,6 +1038,56 @@ private slots:
         QVERIFY(!QFile::exists(seenFile()));
     }
 
+    // The mean rate is under the limit; what leaves at once is not
+    void engineLongBurstRefused_data()
+    {
+        QTest::addColumn<bool>("interleaved");
+        QTest::addColumn<int>("size");  // packets per burst, or streams
+        QTest::addColumn<double>("pps");    // Safety/MaxPacketRate
+        QTest::addColumn<QString>("problem");   // empty: prepared
+
+        const QString over(" would send too much together: %1 packets, over "
+                           "the %2 packets that Safety/MaxPacketRate in "
+                           "drone.ini lets out in a second");
+        QTest::newRow("a long burst") << false << 600 << 500.
+            << "stream 1" + over.arg("600", "500");
+        QTest::newRow("a burst of one second") << false << 500 << 500.
+            << QString();
+        QTest::newRow("a frame of each stream at once") << true << 3 << 2.
+            << "the schedule of the port" + over.arg("3", "2");
+        QTest::newRow("two frames at once") << true << 2 << 2. << QString();
+    }
+
+    void engineLongBurstRefused()
+    {
+        QFETCH(bool, interleaved);
+        QFETCH(int, size);
+        QFETCH(double, pps);
+        QFETCH(QString, problem);
+
+        Engine engine(fakeSettings());
+        if (interleaved) {
+            for (int i = 0; i < size; i++) {
+                OstProto::Stream stream = frameStream(i);
+                stream.mutable_control()->set_packets_per_sec(0.1);
+                engine.add(stream);
+            }
+            OstProto::Port port;
+            port.set_transmit_mode(OstProto::kInterleavedTransmit);
+            engine.port.modify(port);
+        } else {
+            engine.add(bursts(0, quint32(size), 1, 0.1));
+        }
+        SafetyPolicy policy;
+        policy.maxPacketsPerSec = pps;
+        engine.port.setSafetyPolicy(policy);
+
+        const BackendResult result = engine.backend.prepare();
+
+        QCOMPARE(result.error, problem);
+        QCOMPARE(result.ok, problem.isEmpty());
+    }
+
     void nothingToSend()
     {
         QFile::remove(seenFile());

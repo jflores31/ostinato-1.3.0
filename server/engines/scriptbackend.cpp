@@ -45,7 +45,7 @@ EngineCounters countersOf(const QList<quint64> &values)
 
 // Why Safety/ of drone.ini refuses the streams; empty if it does not. drone
 // does not see what an engine sends, but its frames are of fixed length, so the
-// rates of the streams tell how much
+// rates of the streams tell how much, and their bursts what goes out at once
 QString safetyRefusal(const SafetyPolicy &safety,
                       const QList<const StreamBase*> &streams,
                       OstProto::TransmitMode mode)
@@ -58,22 +58,31 @@ QString safetyRefusal(const SafetyPolicy &safety,
     const bool interleaved = mode == OstProto::kInterleavedTransmit;
     bool loop = false;
     double packets = 0, bytes = 0;  // per second, of all the streams
+    TrafficBacklog atOnce;  // interleaved: a frame of each stream
     QByteArray frame(kMaxDronePktSize, 0);
     for (const StreamBase *stream : streamsToSend(streams, mode, &loop)) {
         const bool bursts = stream->sendUnit() == StreamBase::e_su_bursts;
         const double rate = interleavedUsableRate(
                 bursts ? stream->burstRate() : stream->packetRate())
             * (bursts ? double(stream->burstSize()) : 1);   // packets/s
-        const double streamBytes = rate * double(AbstractPort::wireBytes(
+        const double wireBytes = double(AbstractPort::wireBytes(
             stream->frameValue(reinterpret_cast<uchar*>(frame.data()),
                                int(frame.size()), 0)));
+        const double streamBytes = rate * wireBytes;
         packets += rate;
         bytes += streamBytes;
+        atOnce.append(TrafficBacklog::frame(wireBytes));
 
         // One at a time in sequential mode; a rate of 0 is top speed in both
         if (!interleaved || rate == 0) {
-            const QString problem = safety.rateProblem(rate, streamBytes,
-                                                       rate > 0 ? 1 : 0);
+            QString problem = safety.rateProblem(rate, streamBytes,
+                                                 rate > 0 ? 1 : 0);
+            // The frames of a burst go out together
+            if (problem.isEmpty() && !interleaved) {
+                TrafficBacklog burst = TrafficBacklog::frame(wireBytes);
+                burst.repeat(bursts ? double(stream->burstSize()) : 1);
+                problem = safety.togetherProblem(burst);
+            }
             if (!problem.isEmpty())
                 return QString("stream %1 %2")
                     .arg(QString::number(stream->id()), problem);
@@ -81,7 +90,9 @@ QString safetyRefusal(const SafetyPolicy &safety,
     }
 
     if (interleaved && packets > 0) {
-        const QString problem = safety.rateProblem(packets, bytes, 1);
+        QString problem = safety.rateProblem(packets, bytes, 1);
+        if (problem.isEmpty())
+            problem = safety.togetherProblem(atOnce);
         if (!problem.isEmpty())
             return "the schedule of the port " + problem;
     }
@@ -135,6 +146,7 @@ BackendResult ScriptBackend::prepare()
     stop();         // the script of a transmission that failed may still run
     retire();
     script_.clear();
+    otherCounters_.clear();     // after retire(), which reads it
     job_ = JobLifecycle();
     job_.moveTo(JobState::Validating);
 
@@ -179,9 +191,34 @@ BackendResult ScriptBackend::prepare()
     return {true, {}, packetListErrorText(errorFlags, 0)};
 }
 
+void ScriptBackend::prepareOther(const QByteArray &job,
+                                 const QStringList &counters)
+{
+    stop();
+    retire();
+    script_ = job;
+    otherCounters_ = counters;
+    job_ = JobLifecycle();
+    job_.moveTo(JobState::Validating);
+    job_.moveTo(JobState::Preparing);
+}
+
+BackendResult ScriptBackend::refuseOther(const QString &why)
+{
+    // With no run to keep, the state of the port says it
+    if (!run_) {
+        job_ = JobLifecycle();
+        job_.moveTo(JobState::Validating);
+        job_.moveTo(JobState::Failed, why);
+    }
+    return {false, why, {}};
+}
+
 BackendResult ScriptBackend::start()
 {
-    if (run_ || job_.state() != JobState::Preparing || port_->isDirty())
+    // The changes of the streams that are not applied do not stop another job
+    if (run_ || job_.state() != JobState::Preparing
+            || (otherCounters_.isEmpty() && port_->isDirty()))
         return {false, "the streams of the port are not prepared", {}};
 
     if (script_.isEmpty()) {    // nothing to send: done at once
@@ -198,7 +235,9 @@ BackendResult ScriptBackend::start()
             return store->add(port, program, pid);
         };
     }
-    auto run = std::make_shared<EngineScript>(spec, kCounters);
+    auto run = std::make_shared<EngineScript>(spec,
+        otherCounters_.isEmpty() ? kCounters : otherCounters_);
+    stopAskedOfRun_ = false;
     const QString why = run->start(script_);
     if (!why.isEmpty()) {
         job_.moveTo(JobState::Failed, why);
@@ -218,7 +257,12 @@ std::shared_ptr<EngineScript> ScriptBackend::sharedRun() const
 bool ScriptBackend::requestStop()
 {
     const std::shared_ptr<EngineScript> run = sharedRun();
-    return run && run->requestStop();
+    if (!run)
+        return false;
+    const bool sending = run->requestStop();
+    if (run->stopRequested())   // kept: waitForEnd() forgets it
+        stopAskedOfRun_ = true;
+    return sending;
 }
 
 // Waits for the final counters. What broke is told by the call that stops
@@ -260,7 +304,7 @@ bool ScriptBackend::isTransmitting() const
 EngineCounters ScriptBackend::counters() const
 {
     EngineCounters sum = total_;
-    if (run_) {
+    if (run_ && otherCounters_.isEmpty()) {
         const EngineCounters c = countersOf(run_->counters());
         sum = {sum.txPkts + c.txPkts, sum.txBytes + c.txBytes,
                sum.rxPkts + c.rxPkts, sum.rxBytes + c.rxBytes,
@@ -276,7 +320,8 @@ double ScriptBackend::lastDuration() const
 
 EngineCounters ScriptBackend::rates() const
 {
-    return run_ ? countersOf(run_->rates()) : EngineCounters();
+    return run_ && otherCounters_.isEmpty() ? countersOf(run_->rates())
+                                            : EngineCounters();
 }
 
 void ScriptBackend::retire()

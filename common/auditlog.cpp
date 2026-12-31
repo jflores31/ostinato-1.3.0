@@ -186,7 +186,7 @@ bool AuditLog::open(const QString &folder, QString *error)
     lock->setStaleLockTime(0);  // only that of a dead process is taken over
     if (!lock->tryLock())
         return failed(lockPath, lock->error() == QLockFile::LockFailedError
-            ? "another drone uses the folder; if none does, delete this file"
+            ? "another program uses the folder; if none does, delete this file"
             : "the folder cannot be written");
 #ifndef Q_OS_WIN
     QFile::setPermissions(lockPath, QFile::ReadOwner | QFile::WriteOwner);

@@ -103,29 +103,30 @@ namespace {
 // One stream of each mode, each field op and each kind of checksum
 const char *kJob = R"json({"streams": [
   {"packet": "00112233", "mode": "burst", "packets": 100, "pps": 1000.0,
-   "self_start": true, "next": 1,
+   "isg_us": 0, "self_start": true, "next": 1,
    "fields": [{"offset": 26, "size": 4, "op": "inc", "init": 1, "min": 1,
                "max": 10, "step": 1, "mask": 4294967295}],
    "checksum": {"kind": "l4", "l3": 14, "l4": 34, "type": "udp"}},
   {"packet": "44556677", "mode": "multi_burst", "packets_per_burst": 10,
-   "bursts": 5, "ibg_us": 1000.0, "self_start": false, "next": 2,
+   "bursts": 5, "ibg_us": 1000.0, "isg_us": 2500.5, "self_start": false,
+   "next": 2,
    "fields": [{"offset": 2, "size": 2, "op": "random", "min": 5, "max": 9,
                "mask": 4095},
               {"offset": 0, "size": 1, "op": "list", "values": [3, 1, 2],
                "mask": 255}],
    "checksum": {"kind": "ipv4", "l3": 14}},
   {"packet": "8899aabb", "mode": "continuous", "pps": 500.0,
-   "self_start": false, "next": null,
+   "isg_us": 1000.0, "self_start": false, "next": null,
    "fields": [{"offset": 1, "size": 1, "op": "dec", "init": 9, "min": 2,
                "max": 9, "step": 2, "mask": 240}],
    "checksum": {"kind": "l4", "l3": 14, "l4": 34, "type": "tcp"}},
   {"packet": "ccddeeff", "mode": "burst", "packets": 1, "pps": null,
-   "self_start": true, "next": null, "fields": [], "checksum": null}
+   "isg_us": 0, "self_start": true, "next": null, "fields": [], "checksum": null}
 ]})json";
 
 // What add_streams() gets for kJob
 const char *kStreams = R"json([
-  {"STLStream": {"name": "s0", "self_start": true, "next": "s1",
+  {"STLStream": {"name": "s0", "isg": 0, "self_start": true, "next": "s1",
     "packet": {"STLPktBuilder": {"pkt_buffer": "00112233", "vm": {"STLScVmRaw": [
       {"STLVmFlowVar": {"name": "v0", "size": 4, "op": "inc",
                         "init_value": 1, "min_value": 1, "max_value": 10,
@@ -135,7 +136,7 @@ const char *kStreams = R"json([
       {"STLVmFixChecksumHw": {"l3_offset": 14, "l4_offset": 34,
                               "l4_type": 11}}]}}},
     "mode": {"STLTXSingleBurst": {"total_pkts": 100, "pps": 1000.0}}}},
-  {"STLStream": {"name": "s1", "self_start": false, "next": "s2",
+  {"STLStream": {"name": "s1", "isg": 2500.5, "self_start": false, "next": "s2",
     "packet": {"STLPktBuilder": {"pkt_buffer": "44556677", "vm": {"STLScVmRaw": [
       {"STLVmFlowVar": {"name": "v0", "size": 2, "op": "random",
                         "min_value": 5, "max_value": 9}},
@@ -148,7 +149,7 @@ const char *kStreams = R"json([
       {"STLVmFixIpv4": {"offset": 14}}]}}},
     "mode": {"STLTXMultiBurst": {"pkts_per_burst": 10, "ibg": 1000.0,
                                  "count": 5, "percentage": 100}}}},
-  {"STLStream": {"name": "s2", "self_start": false, "next": null,
+  {"STLStream": {"name": "s2", "isg": 1000.0, "self_start": false, "next": null,
     "packet": {"STLPktBuilder": {"pkt_buffer": "8899aabb", "vm": {"STLScVmRaw": [
       {"STLVmFlowVar": {"name": "v0", "size": 1, "op": "dec",
                         "init_value": 9, "min_value": 2, "max_value": 9,
@@ -158,7 +159,7 @@ const char *kStreams = R"json([
       {"STLVmFixChecksumHw": {"l3_offset": 14, "l4_offset": 34,
                               "l4_type": 13}}]}}},
     "mode": {"STLTXCont": {"pps": 500.0}}}},
-  {"STLStream": {"name": "s3", "self_start": true, "next": null,
+  {"STLStream": {"name": "s3", "isg": 0, "self_start": true, "next": null,
     "packet": {"STLPktBuilder": {"pkt_buffer": "ccddeeff", "vm": null}},
     "mode": {"STLTXSingleBurst": {"total_pkts": 1, "percentage": 100}}}}
 ])json";
@@ -520,6 +521,58 @@ struct Starting
 #define NEEDS_PYTHON() QSKIP("no Python 3 interpreter")
 #endif
 
+OstProto::AstfProfile astfProfile()
+{
+    OstProto::AstfProfile profile;
+    profile.set_client_net("16.0.0.0/24");
+    profile.set_server_net("48.0.0.0/24");
+    profile.set_connections_per_sec(100);
+    profile.set_duration_sec(10);
+    profile.set_request_bytes(100);
+    profile.set_response_bytes(1000);
+    profile.set_server_port(80);
+    return profile;
+}
+
+// A client with the lease of a port, which startAstf needs
+struct Owner
+{
+    Owner(MyService &service, int port) : service(service), port(port)
+    {
+        controller.setPeer({1, "127.0.0.1", 50001});
+        OstProto::LeaseRequest request;
+        request.add_port_id()->set_id(quint32(port));
+        request.set_owner("ana");
+        OstProto::LeaseReply reply;
+        service.acquireLease(&controller, &request, &reply,
+                             google::protobuf::NewCallback(&nothing));
+        lease = reply.lease_id();
+    }
+    void release()
+    {
+        OstProto::LeaseRequest request;
+        request.set_lease_id(lease);
+        OstProto::Ack ack;
+        service.releaseLease(&controller, &request, &ack,
+                             google::protobuf::NewCallback(&nothing));
+    }
+    OstProto::Ack startAstf(const OstProto::AstfProfile &profile)
+    {
+        OstProto::AstfRequest request;
+        request.mutable_port_id()->set_id(quint32(port));
+        *request.mutable_profile() = profile;
+        OstProto::Ack ack;
+        service.startAstf(&controller, &request, &ack,
+                          google::protobuf::NewCallback(&nothing));
+        return ack;
+    }
+
+    MyService &service;
+    const int port;
+    PbRpcController controller{new OstProto::Void, new OstProto::Void};
+    std::string lease;
+};
+
 } // namespace
 
 Q_DECLARE_METATYPE(OstProto::Stream)
@@ -604,6 +657,17 @@ private slots:
             << Streams{packets(0, 10, 500, loop)} << sequential;
         QTest::newRow("bursts") << Streams{bursts(0, 1000, go),
             bursts(1, 0, go)} << sequential;
+        // TRex leaves no gap of its own from a stream to the next one: without
+        // isg these three go out at top speed
+        QTest::newRow("bursts for ever")
+            << Streams{bursts(0, 2, loop)} << sequential;
+        QTest::newRow("single packets for ever") << Streams{
+            packets(0, 1, 10, go), packets(1, 1, 4, loop)} << sequential;
+        QTest::newRow("bursts of many streams") << Streams{bursts(0, 1, go),
+            bursts(1, 2, go), bursts(2, 4, go)} << sequential;
+        // the longest gap of drone, though 1e6 / rate is infinite
+        QTest::newRow("almost no rate") << Streams{bursts(0, 1e-310, go),
+            bursts(1, 1, go)} << sequential;
         QTest::newRow("interleaved") << Streams{packets(1, 0, 0, stop),
             packets(0, 10, 500, go)} << interleaved;
 
@@ -1009,6 +1073,64 @@ private slots:
             QVERIFY(!engine.backend.start().ok);
             QVERIFY(!engine.backend.isStarting());
         }
+    }
+
+    // The mean rate is under the limit; what leaves at once is not
+    void engineLongBurstRefused_data()
+    {
+        QTest::addColumn<int>("streams");
+        QTest::addColumn<int>("burst"); // packets; 0: interleaved streams
+        QTest::addColumn<double>("pps");    // Safety/MaxPacketRate
+        QTest::addColumn<QString>("problem");   // empty: prepared
+
+        const QString over(" would send too much together: %1 packets, over "
+                           "the %2 packets that Safety/MaxPacketRate in "
+                           "drone.ini lets out in a second");
+        QTest::newRow("a long burst") << 1 << 600 << 500.
+            << "stream 1" + over.arg("600", "500");
+        QTest::newRow("a burst of one second") << 1 << 500 << 500.
+            << QString();
+        QTest::newRow("a frame of each stream at once") << 3 << 0 << 2.
+            << "the schedule of the port" + over.arg("3", "2");
+        QTest::newRow("two frames at once") << 2 << 0 << 2. << QString();
+    }
+
+    void engineLongBurstRefused()
+    {
+        QFETCH(int, streams);
+        QFETCH(int, burst);
+        QFETCH(double, pps);
+        QFETCH(QString, problem);
+
+        Engine engine(fakeSettings("fake-ok"));
+        for (int i = 0; i < streams; i++) {
+            OstProto::Stream stream = frameStream();
+            stream.mutable_stream_id()->set_id(quint32(i + 1));
+            stream.mutable_core()->set_ordinal(quint32(i));
+            OstProto::StreamControl *control = stream.mutable_control();
+            if (burst) {
+                control->set_unit(OstProto::StreamControl::e_su_bursts);
+                control->set_packets_per_burst(quint32(burst));
+                control->set_num_bursts(1);
+                control->set_bursts_per_sec(0.1);
+            } else {
+                control->set_packets_per_sec(0.1);
+            }
+            engine.add(stream);
+        }
+        if (!burst) {
+            OstProto::Port port;
+            port.set_transmit_mode(OstProto::kInterleavedTransmit);
+            engine.port.modify(port);
+        }
+        SafetyPolicy policy;
+        policy.maxPacketsPerSec = pps;
+        engine.port.setSafetyPolicy(policy);
+
+        const BackendResult result = engine.backend.prepare();
+
+        QCOMPARE(result.error, problem);
+        QCOMPARE(result.ok, problem.isEmpty());
     }
 
     void badStatsLine_data()
@@ -1667,6 +1789,152 @@ private slots:
         QCOMPARE(made.join(' '),
                 calls.isEmpty() ? QString() : "STLClient " + calls);
 #endif
+    }
+
+    void astfTakesTheOtherPort()
+    {
+        NEEDS_PYTHON();
+        writeDroneIni("fake-open", "0,1");
+        MyService service;
+        apply(service, 1, frameStream());
+        Owner owner(service, 0);
+        QVERIFY(PortManager::instance()->backend(1)->capabilities()
+                    .statefulTcp);
+
+        const OstProto::Ack started = owner.startAstf(astfProfile());
+        QVERIFY2(started.status() == OstProto::Ack::kRpcSuccess,
+                 started.notes().c_str());
+        QVERIFY(statsOf(service, 0).state().is_transmit_on());
+        QVERIFY(statsOf(service, 1).state().is_transmit_on());
+        QVERIFY(!statsOf(service, 1).has_astf());
+
+        const OstProto::Ack refused = startPorts(service, 2);
+        QCOMPARE(refused.status(), OstProto::Ack::kRpcError);
+
+        // through the port that does not have the job
+        OstProto::PortIdList other;
+        other.add_port_id()->set_id(1);
+        OstProto::Ack ack;
+        service.stopTransmit(nullptr, &other, &ack,
+                             google::protobuf::NewCallback(&nothing));
+        QVERIFY2(ack.status() == OstProto::Ack::kRpcSuccess,
+                 ack.notes().c_str());
+        QVERIFY(!statsOf(service, 0).state().is_transmit_on());
+        QVERIFY(!statsOf(service, 1).state().is_transmit_on());
+
+        OstProto::PortIdList stl = other;
+        service.startTransmit(nullptr, &stl, &ack,
+                              google::protobuf::NewCallback(&nothing));
+        QVERIFY2(ack.status() == OstProto::Ack::kRpcSuccess,
+                 ack.notes().c_str());
+        service.stopTransmit(nullptr, &stl, &ack,
+                             google::protobuf::NewCallback(&nothing));
+    }
+
+    void astfRunReports()
+    {
+        NEEDS_PYTHON();
+        writeDroneIni("fake-drops", "0,1");
+        MyService service;
+        apply(service, 0, frameStream());
+        Owner owner(service, 0);
+
+        const OstProto::Ack started = owner.startAstf(astfProfile());
+        QVERIFY2(started.status() == OstProto::Ack::kRpcSuccess,
+                 started.notes().c_str());
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !statsOf(service).state().is_transmit_on(), 20000);
+
+        const OstProto::PortStats stats = statsOf(service);
+        QCOMPARE(stats.astf().attempted(), 100u);
+        QCOMPARE(stats.astf().established(), 95u);
+        QCOMPARE(stats.astf().closed(), 95u);
+        QCOMPARE(stats.astf().errors(), 5u);
+        QCOMPARE(stats.astf().notes(), "5 of 100 connections were not "
+                 "established (client tcps_conndrops 5)");
+        QCOMPARE(stats.tx_pkts(), 0u);
+        QCOMPARE(stats.tx_bytes(), 0u);
+        QCOMPARE(stats.rx_pkts(), 0u);
+        QVERIFY(stats.tx_duration() > 0);
+        QVERIFY(!stats.has_tx_error());
+        QVERIFY(!statsOf(service, 1).has_astf());
+
+        owner.release();
+        QCOMPARE(startPorts(service, 1).status(), OstProto::Ack::kRpcSuccess);
+        QVERIFY(!statsOf(service).has_astf());
+        stopPorts(service, 1);
+        QVERIFY(statsOf(service).tx_pkts() > 0);    // the counts of the STL
+    }
+
+    void astfIsLimited_data()
+    {
+        QTest::addColumn<QString>("key");   // that refuses it; empty: none
+        QTest::addColumn<double>("maxBits");
+        QTest::addColumn<double>("maxPackets");
+        QTest::addColumn<int>("maxSeconds");
+        QTest::addColumn<bool>("targets");
+        QTest::newRow("targets") << kSafetyAllowedTargetsKey << 0.0 << 0.0
+                                 << 0 << true;
+        QTest::newRow("rate") << kSafetyMaxRateKey << 1e9 << 0.0 << 0 << false;
+        QTest::newRow("packet rate") << kSafetyMaxPacketRateKey << 0.0 << 1e6
+                                     << 0 << false;
+        QTest::newRow("duration") << kSafetyMaxDurationKey << 0.0 << 0.0 << 9
+                                  << false;
+        QTest::newRow("fits") << QString() << 0.0 << 0.0 << 10 << false;
+    }
+
+    void astfIsLimited()
+    {
+        QFETCH(QString, key);
+        QFETCH(double, maxBits);
+        QFETCH(double, maxPackets);
+        QFETCH(int, maxSeconds);
+        QFETCH(bool, targets);
+        SafetyPolicy policy;
+        policy.maxBitsPerSec = maxBits;
+        policy.maxPacketsPerSec = maxPackets;
+        policy.maxTransmitSeconds = maxSeconds;
+        if (targets)
+            policy.targets = {{QHostAddress("10.0.0.0"), 8}};
+        Engine engine(fakeSettings("fake-ok"));
+        engine.port.setSafetyPolicy(policy);
+
+        const BackendResult result =
+            engine.backend.prepareAstf(astfProfile());
+
+        QVERIFY2(result.ok == key.isEmpty(), qPrintable(result.error));
+        QVERIFY2(key.isEmpty() || result.error.contains(key),
+                 qPrintable(result.error));
+    }
+
+    void astfInvalidProfileRunsNothing()
+    {
+        NEEDS_PYTHON();
+        const QString log = logDir_.filePath("astf.log");
+        qputenv("OST_FAKE_TREX_LOG", QFile::encodeName(log));
+        Engine engine(fakeSettings("fake-ok"));
+        OstProto::AstfProfile profile = astfProfile();
+        profile.set_client_net("home");
+        profile.set_duration_sec(0);
+
+        const BackendResult result = engine.backend.prepareAstf(profile);
+
+        QVERIFY(!result.ok);
+        QVERIFY2(result.error.startsWith("client_net: "),
+                 qPrintable(result.error));
+        QVERIFY2(result.error.contains("; duration_sec: "),
+                 qPrintable(result.error));
+        QVERIFY(!engine.backend.start().ok);
+        QVERIFY(!engine.backend.astfStats());
+        QVERIFY(!QFile::exists(log));
+
+        // one that is refused leaves what the one before counted
+        QVERIFY(engine.backend.prepareAstf(astfProfile()).ok);
+        QVERIFY(engine.backend.start().ok);
+        QTRY_VERIFY_WITH_TIMEOUT(!engine.backend.isTransmitting(), 20000);
+        QVERIFY(!engine.backend.prepareAstf(profile).ok);
+        QCOMPARE(engine.backend.astfStats()->attempted(), 100u);
+        QCOMPARE(engine.backend.state(), JobState::Completed);
     }
 
     // All of them through MyService, as a client uses it

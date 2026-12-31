@@ -294,6 +294,8 @@ private slots:
     void steadyReplyDoesNotTimeOut();
     void oversizedMessageAborts_data();
     void oversizedMessageAborts();
+    void messageLimitCanBeLowered_data();
+    void messageLimitCanBeLowered();
     void binaryBlobIsNotLengthLimited();
     void unexpectedMessageAborts_data();
     void unexpectedMessageAborts();
@@ -1431,6 +1433,46 @@ void TestPbRpcChannel::oversizedMessageAborts()
     else {
         QCOMPARE(call.closure.runs, 0);
     }
+}
+
+void TestPbRpcChannel::messageLimitCanBeLowered_data()
+{
+    QTest::addColumn<quint32>("limit");
+    QTest::addColumn<qint64>("length");
+    QTest::addColumn<bool>("accepted");
+
+    QTest::newRow("atTheLimit") << 100u << qint64(100) << true;
+    QTest::newRow("overIt") << 100u << qint64(101) << false;
+    // It never raises the one of every client
+    QTest::newRow("raised") << 0xFFFFFFFFu << qint64(kMaxRpcMsgLen) + 1
+                            << false;
+}
+
+void TestPbRpcChannel::messageLimitCanBeLowered()
+{
+    QFETCH(quint32, limit);
+    QFETCH(qint64, length);
+    QFETCH(bool, accepted);
+
+    channel_->setMaxMessageLength(limit);
+    connectChannel();
+    QSignalSpy errors(channel_, &PbRpcChannel::error);
+    Call call;
+    call.start(channel_);
+    waitForRequest();
+
+    OstProto::VersionCompatibility reply;
+    reply.set_result(OstProto::VersionCompatibility::kCompatible);
+    reply.set_notes(std::string(96, 'n'));      // 100 bytes in all
+    const QByteArray body = QByteArray::fromStdString(
+        reply.SerializeAsString());
+    QCOMPARE(body.size(), qsizetype(100));
+    peer_->write(frame(PB_MSG_TYPE_RESPONSE, checkVersionId(),
+                       accepted ? body : QByteArray(), length));
+
+    QTRY_COMPARE_WITH_TIMEOUT(call.closure.runs, 1, 5000);
+    QCOMPARE(call.controller.ConnectionLost(), !accepted);
+    QCOMPARE(errors.count(), accepted ? 0 : 1);
 }
 
 void TestPbRpcChannel::binaryBlobIsNotLengthLimited()

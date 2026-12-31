@@ -69,6 +69,7 @@ qt_add_executable(drone
     engines/moongen.cpp
     engines/scriptbackend.cpp
     engines/trexstl.cpp
+    engines/trexastf.cpp
 )
 target_include_directories(drone PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(drone PRIVATE

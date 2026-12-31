@@ -241,7 +241,7 @@ def _component(rel, qt_name):
     if rel.count('/') == 1 and rel.startswith('bin/') and MSVC_FILES.match(name):
         return 'msvc'
     if rel in ('COPYING', 'Ostinato.exe', 'Drone.exe', 'bin/ostinato.exe', 'bin/drone.exe',
-               'bin/ostinato-cli.exe'):
+               'bin/ostinato-cli.exe', 'bin/ostinato-controller.exe'):
         return 'own'
     if rel == 'THIRD-PARTY-NOTICES.txt':
         return 'notices'

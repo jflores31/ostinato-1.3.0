@@ -51,10 +51,16 @@ struct ScenarioPort {
     QString port;  // port name or id
     OstProto::TransmitMode mode = OstProto::kSequentialTransmit;
     QList<ScenarioStream> streams;
+    // TCP connections in place of the streams: such a port has none, and
+    // neither its mode nor its stream statistics are touched
+    std::optional<OstProto::AstfProfile> astf;
     bool streamStats = false; // turn them on, and report them
     bool exactRates = false;  // only of an interleaved port
 
-    bool receiveOnly() const { return streamStats && streams.isEmpty(); }
+    bool receiveOnly() const
+    {
+        return streamStats && streams.isEmpty() && !astf;
+    }
 };
 
 struct Scenario {

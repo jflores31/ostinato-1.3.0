@@ -21,13 +21,15 @@ ostinato-cli schedule <scenario.json> [--speed Mbps]
 | `port` | port | required | a text: the id if it is a number, otherwise the exact name |
 | `transmit_mode` | port | optional | `sequential` (default) or `interleaved` |
 | `exact_rates` | port | optional | `true`, only with `interleaved`: each stream goes out within 1 % of its rate (see [Exact rates](#exact-rates)) |
-| `streams` | port | required | 1 to 100000 entries; with `stream_stats` `true` it may be missing or `[]` (see [Ports that receive](#ports-that-receive)) |
+| `streams` | port | required, without `astf` | 1 to 100000 entries; with `stream_stats` `true` it may be missing or `[]` (see [Ports that receive](#ports-that-receive)) |
 | `stream_stats` | port | optional | `true`: turn **Stream Statistics** on in the port and report them |
+| `astf` | port | optional | TCP connections, in place of `streams` (see [TCP connections](#tcp-connections)) |
 | `stream` | entry | required | the protobuf JSON of `OstProto::Stream`, with the field names of `common/protocol.proto`; `stream_id` is required |
 | `rate` | entry | optional | `{"value": number, "unit": unit}`; it replaces the rate of the stream |
 | `duration_sec` | entry | optional | seconds to send the stream for |
 
 - Protocols are written as protobuf does: `{"protocol_id": {"id": 100}, "[OstProto.mac]": {...}}`. Protobuf writes 64 bit integers as texts; an integer of 2^63 or more must be a text.
+- **Without `dst_mac_mode` and `src_mac_mode`, drone does not use the `dst_mac` and `src_mac` you write:** it looks the addresses up (`e_mm_resolve`, the default). To send yours, set both to `e_mm_fixed`. The example at the end does not.
 - **`core.is_enabled` is false when missing** and a disabled stream is not sent: a port with streams and none enabled is refused.
 - The streams of a port are sent in the order of the document: `run` numbers `stream_id` and `ordinal` again on the port. `stream_id` must still be unique within the port.
 - A key the format does not have is an error, so that a document of a newer version is not run by halves. Of a key written twice in one object, the last one counts.
@@ -48,6 +50,24 @@ A port with `stream_stats` `true` and no streams only receives. At least one por
 - Its result has `agent`, `port`, `role` `"receive"`, `rx_pkts` and `rx_bytes` (of the port, any traffic included) and `stream_stats`. The stream statistics are read until their received counts stop growing, 10 readings 1.2 s apart at most.
 - If drone cannot turn the statistics on, in this port or in one that sends, the run ends with exit code 4 and `error.code` `no_stream_stats` before any port is started.
 - A port that sends may also have `stream_stats` `true`. Its statistics start at its own start, so what reached it earlier from another port is not counted: to measure loss, use a port that only receives.
+
+## TCP connections
+
+```json
+{"agent": "127.0.0.1:7878", "port": "trex:0",
+ "astf": {"client_net": "16.0.0.0/24", "server_net": "48.0.0.0/24",
+          "connections_per_sec": 100, "duration_sec": 10,
+          "request_bytes": 100, "response_bytes": 1000, "server_port": 80}}
+```
+
+A port with `astf` opens TCP connections with TRex in place of sending streams. The seven members are required, and [ENGINE_ADAPTERS.md](ENGINE_ADAPTERS.md#trex-stateful-astf) says what each one takes and what the connections do. **No real TRex server has run it.**
+
+- It needs a port whose engine has `stateful_tcp` (`ostinato-cli ports` shows it): on any other, `unsupported_feature`.
+- `streams`, `transmit_mode`, `exact_rates` and `stream_stats` do not go with it: they are `unknown_key`.
+- `run` changes nothing of the port, which keeps its streams, with or without `--replace-streams`.
+- **The connections take the whole TRex server:** drone refuses them (`port_leased`) if somebody has a lease of another of its ports, also the run itself, for another port of the document.
+- Its result has `agent`, `port`, `role` `"transmit"`, `tx_seconds`, which counts the time that the connections take to close, and `astf`: `attempted`, `established`, `closed`, `errors` and `notes`, what went wrong with them. It has no packets and no `rate`: drone does not see them.
+- **Connections that fail do not fail the run**, because in a test of a firewall they may be what was expected: the exit code is 0. `warnings` says it if none was established, TRex counted errors or `notes` is not empty (some connections missing, or cut at the end).
 
 ## Rate units
 
@@ -146,6 +166,7 @@ These are fields of the stream (`common/protocol.proto`). They need a drone that
 - `--token-file`, `--tls` and `--pin` are used for every agent: a scenario cannot yet span drones with different tokens or certificates.
 - **The token does not go where only the document says.** With a token (`--token-file` or `OSTINATO_DRONE_TOKEN`), each agent must be on this machine (`localhost`, `127.0.0.0/8`, `::1`), be named with `--allow-agent` (one per agent, port 7878 by default), or prove the certificate of `--tls --pin`. Otherwise the CLI connects to none and ends with exit code 2, `error.code` `agent_not_allowed` and the agents in `error.agents`. `validate` without `--online` lists the agents of a document without connecting. Without `--tls` the token travels in clear text to the agents you allow.
 - The result has `ports`, one object per port of the document. One that sends has `agent`, `port`, `role` `"transmit"`, `transmit_mode`, `streams`, `tx_pkts`, `tx_bytes`, `tx_attempts`, `tx_failures`, `tx_seconds`, `rate` and `stream_stats`; one that only receives, what [Ports that receive](#ports-that-receive) says. `run --streams` gives `rate` too, without `role`. An error about one port names it in `error.agent` and `error.port`.
+- **Frames that could not be sent do not fail the run:** the exit code is 0, a job of the Controller is `completed`, and `warnings` says how many there were. If none leaves, look at the adapter: the loopback one of Npcap reads the first 4 bytes of a frame as the address family, and refuses all of those whose destination MAC starts with `02:00:00:00`. Use `00:00:00:00:00:00` there.
 - `tx_seconds` is the duration drone gives for the transmit; without it (1.3.0, or a port that did not stop), that of its stream statistics or the clock of the CLI.
 - `rate` compares what was asked with what drone sent (definitions in [ARCHITECTURE.md](ARCHITECTURE.md#achieved-rate)); it is `null` if drone does not give the duration:
 
@@ -234,8 +255,9 @@ A document with problems gives exit code 2, `error.code` `invalid_scenario` and 
 | `invalid_stream` | protobuf does not take `stream` |
 | `duplicate_stream_id` | two streams of a port with one id |
 | `duplicate_port` | the same agent and port twice |
-| `out_of_range` | `line_percent` without speed, a count out of range, a frame length the engine of the port cannot send |
+| `out_of_range` | `line_percent` without speed, a count out of range, a frame length the engine of the port cannot send, a member of `astf` that is missing or out of its limits |
 | `unsupported_feature` | a duration on an interleaved port, or something the engine of the port does not support |
+| `rate_unknown` | only from `ostinato-controller`: TCP connections with a limit of rate |
 
 ## Examples
 
