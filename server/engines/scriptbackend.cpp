@@ -45,7 +45,7 @@ EngineCounters countersOf(const QList<quint64> &values)
 
 // Why Safety/ of drone.ini refuses the streams; empty if it does not. drone
 // does not see what an engine sends, but its frames are of fixed length, so the
-// rates of the streams tell how much
+// rates of the streams tell how much, and their bursts what goes out at once
 QString safetyRefusal(const SafetyPolicy &safety,
                       const QList<const StreamBase*> &streams,
                       OstProto::TransmitMode mode)
@@ -58,22 +58,31 @@ QString safetyRefusal(const SafetyPolicy &safety,
     const bool interleaved = mode == OstProto::kInterleavedTransmit;
     bool loop = false;
     double packets = 0, bytes = 0;  // per second, of all the streams
+    TrafficBacklog atOnce;  // interleaved: a frame of each stream
     QByteArray frame(kMaxDronePktSize, 0);
     for (const StreamBase *stream : streamsToSend(streams, mode, &loop)) {
         const bool bursts = stream->sendUnit() == StreamBase::e_su_bursts;
         const double rate = interleavedUsableRate(
                 bursts ? stream->burstRate() : stream->packetRate())
             * (bursts ? double(stream->burstSize()) : 1);   // packets/s
-        const double streamBytes = rate * double(AbstractPort::wireBytes(
+        const double wireBytes = double(AbstractPort::wireBytes(
             stream->frameValue(reinterpret_cast<uchar*>(frame.data()),
                                int(frame.size()), 0)));
+        const double streamBytes = rate * wireBytes;
         packets += rate;
         bytes += streamBytes;
+        atOnce.append(TrafficBacklog::frame(wireBytes));
 
         // One at a time in sequential mode; a rate of 0 is top speed in both
         if (!interleaved || rate == 0) {
-            const QString problem = safety.rateProblem(rate, streamBytes,
-                                                       rate > 0 ? 1 : 0);
+            QString problem = safety.rateProblem(rate, streamBytes,
+                                                 rate > 0 ? 1 : 0);
+            // The frames of a burst go out together
+            if (problem.isEmpty() && !interleaved) {
+                TrafficBacklog burst = TrafficBacklog::frame(wireBytes);
+                burst.repeat(bursts ? double(stream->burstSize()) : 1);
+                problem = safety.togetherProblem(burst);
+            }
             if (!problem.isEmpty())
                 return QString("stream %1 %2")
                     .arg(QString::number(stream->id()), problem);
@@ -81,7 +90,9 @@ QString safetyRefusal(const SafetyPolicy &safety,
     }
 
     if (interleaved && packets > 0) {
-        const QString problem = safety.rateProblem(packets, bytes, 1);
+        QString problem = safety.rateProblem(packets, bytes, 1);
+        if (problem.isEmpty())
+            problem = safety.togetherProblem(atOnce);
         if (!problem.isEmpty())
             return "the schedule of the port " + problem;
     }

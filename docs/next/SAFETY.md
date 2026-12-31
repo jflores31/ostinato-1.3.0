@@ -75,7 +75,9 @@ AllowNonIp=false
 - The gaps between packets are whole microseconds, so a high rate comes out faster than asked: bursts of 1 packet at 150 000 a second go at 166 667. The limit counts what comes out.
 - There is 1 % of margin, for a stream that asks for just the limit.
 - A stream at top speed does not start with a limit of rate, whatever the interface can do.
-- It is an average. The frames of a burst go out together, and after a pause of the system drone catches up. **Nothing limits how long a burst is:** a very long one, now and then, passes (F-44). Set `Safety/MaxDuration` too.
+- **It is an average, and what goes out together has a limit too:** what the limit lets out in one second, or one frame if that is more. drone adds up the frames that go close together, whichever stream they are of, and takes off what the limit lets out in the time between them. So a long burst does not start, nor many streams of an interleaved port that send at the same moment, nor lengths that go up or down in order and are the longest ones for a while. The error says `would send too much together`: make the bursts smaller and more frequent.
+- The frames of a burst that fits still go out at top speed, and after a pause of the system drone catches up. Of an external engine (TRex, MoonGen) drone looks at each burst alone and, in interleaved mode, at one frame of each stream.
+- The count starts at 0 with each transmission: who stops and starts again and again can let out up to one second of the limit each time.
 
 ### The destinations
 

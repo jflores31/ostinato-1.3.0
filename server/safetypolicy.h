@@ -27,6 +27,31 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 class QSettings;
 
+// What piles up when frames come faster than a limit lets out: a frame adds
+// what it takes, the time up to the next one takes it off at the limit, and it
+// never goes under 0. These four numbers say it of a stretch of a packet list,
+// so that a repeated one is not walked again
+struct Backlog {
+    double change = 0;  // what it would change by, if it could go under 0
+    double end = 0;     // what it ends with, from 0
+    double peak = 0;    // its most, from 0
+    double rise = 0;    // the most it goes up over what there was at first
+
+    void append(const Backlog &next);
+    void repeat(double times);  // 1 or more
+};
+
+// The two of a stretch: the bytes on the line, for MaxRate, and the frames,
+// for MaxPacketRate. Waits are made by SafetyPolicy::wait()
+struct TrafficBacklog {
+    Backlog bytes, frames;
+    double largestFrame = 0;    // bytes on the line
+
+    static TrafficBacklog frame(double wireBytes);
+    void append(const TrafficBacklog &next);
+    void repeat(double times);
+};
+
 // Limits of what drone sends, set in drone.ini by whoever runs it (ADR-0006,
 // decision 8). No client changes them.
 struct SafetyPolicy {
@@ -40,11 +65,21 @@ struct SafetyPolicy {
     static std::optional<SafetyPolicy> fromSettings(const QSettings &settings,
                                                     QString *error);
 
+    bool limitsRate() const { return maxBitsPerSec || maxPacketsPerSec; }
+
     // Empty if the rate is allowed: 'packets' of 'wireBytes' in all, in
     // 'seconds'. Else the rest of a sentence: the caller puts "stream 3 " or
-    // "the schedule of the port " before it
+    // "the schedule of the port " before it. This is the mean rate: what goes
+    // out at once is for togetherProblem()
     QString rateProblem(double packets, double wireBytes,
                         double seconds) const;
+
+    // 'seconds' with nothing sent, for a TrafficBacklog of these limits
+    TrafficBacklog wait(double seconds) const;
+
+    // As rateProblem(), of the bursts: empty if no more piles up in 'sent'
+    // than a limit lets out in a second, or one frame
+    QString togetherProblem(const TrafficBacklog &sent) const;
 };
 
 // The folder of Audit/Folder in drone.ini, a relative one being next to that

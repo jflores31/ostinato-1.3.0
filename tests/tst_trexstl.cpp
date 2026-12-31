@@ -1011,6 +1011,64 @@ private slots:
         }
     }
 
+    // The mean rate is under the limit; what leaves at once is not
+    void engineLongBurstRefused_data()
+    {
+        QTest::addColumn<int>("streams");
+        QTest::addColumn<int>("burst"); // packets; 0: interleaved streams
+        QTest::addColumn<double>("pps");    // Safety/MaxPacketRate
+        QTest::addColumn<QString>("problem");   // empty: prepared
+
+        const QString over(" would send too much together: %1 packets, over "
+                           "the %2 packets that Safety/MaxPacketRate in "
+                           "drone.ini lets out in a second");
+        QTest::newRow("a long burst") << 1 << 600 << 500.
+            << "stream 1" + over.arg("600", "500");
+        QTest::newRow("a burst of one second") << 1 << 500 << 500.
+            << QString();
+        QTest::newRow("a frame of each stream at once") << 3 << 0 << 2.
+            << "the schedule of the port" + over.arg("3", "2");
+        QTest::newRow("two frames at once") << 2 << 0 << 2. << QString();
+    }
+
+    void engineLongBurstRefused()
+    {
+        QFETCH(int, streams);
+        QFETCH(int, burst);
+        QFETCH(double, pps);
+        QFETCH(QString, problem);
+
+        Engine engine(fakeSettings("fake-ok"));
+        for (int i = 0; i < streams; i++) {
+            OstProto::Stream stream = frameStream();
+            stream.mutable_stream_id()->set_id(quint32(i + 1));
+            stream.mutable_core()->set_ordinal(quint32(i));
+            OstProto::StreamControl *control = stream.mutable_control();
+            if (burst) {
+                control->set_unit(OstProto::StreamControl::e_su_bursts);
+                control->set_packets_per_burst(quint32(burst));
+                control->set_num_bursts(1);
+                control->set_bursts_per_sec(0.1);
+            } else {
+                control->set_packets_per_sec(0.1);
+            }
+            engine.add(stream);
+        }
+        if (!burst) {
+            OstProto::Port port;
+            port.set_transmit_mode(OstProto::kInterleavedTransmit);
+            engine.port.modify(port);
+        }
+        SafetyPolicy policy;
+        policy.maxPacketsPerSec = pps;
+        engine.port.setSafetyPolicy(policy);
+
+        const BackendResult result = engine.backend.prepare();
+
+        QCOMPARE(result.error, problem);
+        QCOMPARE(result.ok, problem.isEmpty());
+    }
+
     void badStatsLine_data()
     {
         QTest::addColumn<QByteArray>("line");

@@ -532,6 +532,124 @@ private slots:
         }
     }
 
+    // Lists whose mean rate is under the limit and that send too much at once
+    void longBurstIsRefused_data()
+    {
+        QTest::addColumn<Setup>("setup");
+        QTest::addColumn<double>("mbits");
+        QTest::addColumn<double>("pps");
+        QTest::addColumn<QString>("problem");   // empty: the list is built
+
+        const auto row = [](const char *name, Setup setup, double mbits,
+                            double pps, const QString &problem) {
+            QTest::newRow(name) << setup << mbits << pps << problem;
+        };
+        const auto burst = [](quint32 size, int frameLen = 64) {
+            return Setup([=](BenchPort &port) {
+                // Every 1000 s: its mean rate is next to nothing
+                addRateStream(port, 0.001, frameLen, size);
+            });
+        };
+        // Bursts of 'size', 'rate' of them per second
+        const auto interleaved = [](const QList<std::pair<quint32, double>>
+                                        &streams) {
+            return Setup([=](BenchPort &port) {
+                setInterleaved(port);
+                for (const auto &[size, rate] : streams)
+                    addRateStream(port, rate, 64, size);
+            });
+        };
+        const auto packets = [](int streams) {
+            return Setup([=](BenchPort &port) {
+                setInterleaved(port);
+                for (int i = 0; i < streams; i++)
+                    addRateStream(port, 0.1);
+            });
+        };
+        // One burst of 320 frames of 1270 bytes on the line: 406400 bytes
+        const auto big = [] {
+            OstProto::Stream proto = varied(1, 1, 1, 320);
+            proto.mutable_core()->set_frame_len(1250);
+            return proto;
+        };
+        // Two bursts of 500 frames, the second one of the longer half of the
+        // lengths: 166750 and 416750 bytes, every 1/1.7 s
+        const auto heavyLast = [](bool startsOver) {
+            OstProto::Stream proto = varied(1000, 1.7, 2, 500);
+            if (startsOver)
+                proto.mutable_control()->set_next(
+                    OstProto::StreamControl::e_nw_goto_id);
+            return proto;
+        };
+        const auto range = [] {
+            OstProto::Stream proto = varied(1, 15, 16321);
+            proto.mutable_core()->set_len_mode(OstProto::StreamCore::e_fl_dec);
+            proto.mutable_core()->set_frame_len_min(64);
+            proto.mutable_core()->set_frame_len_max(16384);
+            return Setup([=](BenchPort &port) { addProto(port, proto); });
+        };
+        const auto protos = [](const QList<OstProto::Stream> &streams) {
+            return Setup([=](BenchPort &port) {
+                for (const OstProto::Stream &proto : streams)
+                    addProto(port, proto);
+            });
+        };
+        const QString packetsOver("would send too much together: %1 packets, "
+                                  "over the %2 packets that "
+                                  "Safety/MaxPacketRate in drone.ini lets out "
+                                  "in a second");
+        const QString bitsOver("would send too much together: %1 Mbit, over "
+                               "the %2 Mbit that Safety/MaxRate in drone.ini "
+                               "lets out in a second");
+        const QString stream("stream %1 ");
+        const QString schedule("the schedule of the port ");
+
+        row("sequential, packets", burst(2000), 0, 1000,
+            stream.arg(1) + packetsOver.arg("2000", "1000"));
+        row("sequential, bits", burst(200, 1250), 1, 0,
+            stream.arg(1) + bitsOver.arg("2.032", "1"));
+        row("a burst of one second", burst(1000), 0, 1000, QString());
+        row("2% over one second", burst(1020), 0, 1000,
+            stream.arg(1) + packetsOver.arg("1020", "1000"));
+        row("interleaved, two streams of bursts",
+            interleaved({{600, 0.1}, {600, 0.1}}), 0, 1000,
+            schedule + packetsOver.arg("1200", "1000"));
+        row("interleaved, bursts far apart",
+            interleaved({{600, 1}, {10, 0.5}}), 0, 1000, QString());
+        // Bursts of 600 at 0 and 9.9 s of a turn of 10 s: the last one is
+        // still going out when the next turn starts
+        row("interleaved, the end of a turn and its start",
+            interleaved({{1, 10}, {600, 1 / 9.85}}), 0, 1000,
+            schedule + packetsOver.arg("1101", "1000"));
+        row("two streams, one after the other",
+            protos({heavyLast(false), big()}), 4, 0,
+            stream.arg(2) + bitsOver.arg("4.2087306", "4"));
+        row("the same streams, the other way round",
+            protos({big(), heavyLast(false)}), 4, 0, QString());
+        row("the list as it starts over",
+            protos({big(), heavyLast(true)}), 4, 0,
+            "the list, as it starts over, "
+            + bitsOver.arg("4.2087306", "4"));
+        row("packetsOfManyStreamsGoTogether", packets(300), 0, 100,
+            schedule + packetsOver.arg("300", "100"));
+        row("packetsOfManyStreamsGoTogether, within the limit", packets(300),
+            0, 300, QString());
+        row("longRangeOfLengthsIsRefused", range(), 1, 0,
+            stream.arg(1) + bitsOver.arg("255.2892563", "1"));
+        row("longRangeOfLengthsIsRefused, over its longest", range(), 2, 0,
+            QString());
+        row("no limits, sequential", burst(2000), 0, 0, QString());
+        row("no limits, interleaved",
+            interleaved({{600, 0.1}, {600, 0.1}}), 0, 0, QString());
+        row("no limits, starting over",
+            protos({big(), heavyLast(true)}), 0, 0, QString());
+    }
+
+    void longBurstIsRefused()
+    {
+        rateOverLimitRefused();
+    }
+
     void modifierLeavingTheRangeRefused_data()
     {
         QTest::addColumn<bool>("interleaved");

@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QDir>
 #include <QFileInfo>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 
@@ -82,6 +83,18 @@ bool readGroup(
         }
     }
     return true;
+}
+
+// A limit with its 1% of margin: the gaps are cut to microseconds, which only
+// speeds up
+double withMargin(double limit)
+{
+    return limit * 101 / 100;
+}
+
+QString number(double value)
+{
+    return QString::number(value, 'g', 10);
 }
 
 } // namespace
@@ -161,10 +174,78 @@ std::optional<QString> auditFolderFromSettings(const QSettings &settings,
     return folder;
 }
 
+void Backlog::append(const Backlog &next)
+{
+    // In this order: each one is read before it is changed
+    peak = std::max({peak, end + next.rise, next.peak});
+    rise = std::max(rise, change + next.rise);
+    end = std::max(end + next.change, next.end);
+    change += next.change;
+}
+
+void Backlog::repeat(double times)
+{
+    // What each time after the first one starts higher than the one before
+    const double grows = std::max(change, 0.0);
+    if (times > 1)
+        peak = std::max(peak, end + (times - 2) * grows + rise);
+    end += (times - 1) * grows;
+    rise += (times - 1) * grows;
+    change *= times;
+}
+
+TrafficBacklog TrafficBacklog::frame(double wireBytes)
+{
+    return {{wireBytes, wireBytes, wireBytes, wireBytes}, {1, 1, 1, 1},
+            wireBytes};
+}
+
+void TrafficBacklog::append(const TrafficBacklog &next)
+{
+    bytes.append(next.bytes);
+    frames.append(next.frames);
+    largestFrame = std::max(largestFrame, next.largestFrame);
+}
+
+void TrafficBacklog::repeat(double times)
+{
+    bytes.repeat(times);
+    frames.repeat(times);
+}
+
+TrafficBacklog SafetyPolicy::wait(double seconds) const
+{
+    const auto less = [seconds](double perSec) {
+        return Backlog{-perSec * seconds, 0, 0, 0};
+    };
+    return {less(withMargin(maxBitsPerSec / 8)),
+            less(withMargin(maxPacketsPerSec)), 0};
+}
+
+QString SafetyPolicy::togetherProblem(const TrafficBacklog &sent) const
+{
+    // What a second of the limit lets out, and one frame always
+    if (maxBitsPerSec
+            && sent.bytes.peak > std::max(withMargin(maxBitsPerSec / 8),
+                                          sent.largestFrame))
+        return QString("would send too much together: %1 Mbit, over the %2 "
+                       "Mbit that %3 in drone.ini lets out in a second")
+            .arg(number(sent.bytes.peak * 8 / 1e6),
+                 number(maxBitsPerSec / 1e6), kSafetyMaxRateKey);
+    if (maxPacketsPerSec
+            && sent.frames.peak > std::max(withMargin(maxPacketsPerSec), 1.0))
+        return QString("would send too much together: %1 packets, over the "
+                       "%2 packets that %3 in drone.ini lets out in a second")
+            .arg(number(sent.frames.peak), number(maxPacketsPerSec),
+                 kSafetyMaxPacketRateKey);
+
+    return QString();
+}
+
 QString SafetyPolicy::rateProblem(double packets, double wireBytes,
                                   double seconds) const
 {
-    if (!maxBitsPerSec && !maxPacketsPerSec)
+    if (!limitsRate())
         return QString();
 
     if (!std::isfinite(seconds) || seconds <= 0)
@@ -172,12 +253,9 @@ QString SafetyPolicy::rateProblem(double packets, double wireBytes,
                        "give it a rate")
             .arg(maxBitsPerSec ? kSafetyMaxRateKey : kSafetyMaxPacketRateKey);
 
-    // 1% of margin: the gaps are cut to microseconds, which only speeds up
+    // 1% of margin, as in withMargin()
     const auto over = [](double rate, double limit) {
         return limit && !(rate * 100 <= limit * 101);
-    };
-    const auto number = [](double value) {
-        return QString::number(value, 'g', 10);
     };
     const double bitsPerSec = wireBytes * 8 / seconds;
     const double packetsPerSec = packets / seconds;

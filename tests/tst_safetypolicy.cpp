@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "txpacket.h"
 
 #include <QHostAddress>
+#include <QRandomGenerator>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QtEndian>
@@ -170,7 +171,30 @@ TargetCheck check(const SafetyPolicy &policy, const QByteArray &frame,
         firstByteRewritten(buffer.get(), int(frame.size())), target);
 }
 
+// 'count' frames of 'wireBytes' at once, then 'seconds' with nothing
+struct Burst { int count; double wireBytes; double seconds; };
+// Bursts one after the other, 'repeats' times
+struct Run { QList<Burst> bursts; int repeats; };
+
+TrafficBacklog backlogOf(const SafetyPolicy &policy, const QList<Run> &runs)
+{
+    TrafficBacklog all;
+    for (const Run &run : runs) {
+        TrafficBacklog once;
+        for (const Burst &burst : run.bursts) {
+            for (int i = 0; i < burst.count; i++)
+                once.append(TrafficBacklog::frame(burst.wireBytes));
+            once.append(policy.wait(burst.seconds));
+        }
+        once.repeat(run.repeats);
+        all.append(once);
+    }
+    return all;
+}
+
 } // namespace
+
+Q_DECLARE_METATYPE(QList<Run>)
 
 class TestSafetyPolicy : public QObject
 {
@@ -189,6 +213,9 @@ private slots:
     void cutHeaderIsNeverAllowed();
     void rateOverLimitRefused_data();
     void rateOverLimitRefused();
+    void togetherOverLimitRefused_data();
+    void togetherOverLimitRefused();
+    void backlogIsAsFrameByFrame();
     void signatureOverTheHeaderIsRefused_data();
     void signatureOverTheHeaderIsRefused();
     void sentFrameKeepsItsDestination_data();
@@ -511,6 +538,115 @@ void TestSafetyPolicy::rateOverLimitRefused()
     policy.maxPacketsPerSec = maxPackets;
 
     QCOMPARE(policy.rateProblem(packets, wireBytes, seconds), problem);
+}
+
+void TestSafetyPolicy::togetherOverLimitRefused_data()
+{
+    QTest::addColumn<double>("maxMbit");
+    QTest::addColumn<double>("maxPackets");
+    QTest::addColumn<QList<Run>>("runs");
+    QTest::addColumn<QString>("problem");
+
+    const auto row = [](const char *name, double mbit, double packets,
+                        const QList<Run> &runs, const QString &problem) {
+        QTest::newRow(name) << mbit << packets << runs << problem;
+    };
+    const QString packetsOver("would send too much together: %1 packets, over "
+                              "the %2 packets that Safety/MaxPacketRate in "
+                              "drone.ini lets out in a second");
+    const QString bitsOver("would send too much together: %1 Mbit, over the "
+                           "%2 Mbit that Safety/MaxRate in drone.ini lets out "
+                           "in a second");
+
+    // 0.008 Mbit/s are 1000 bytes on the line each second
+    row("one frame over a second", 0.008, 0, {{{{1, 1500, 2}}, 10}}, {});
+    row("that frame twice at once", 0.008, 0, {{{{2, 1500, 0}}, 1}},
+        bitsOver.arg("0.024", "0.008"));
+    row("one frame under a packet a second", 0, 0.5, {{{{1, 84, 4}}, 10}}, {});
+    row("two frames under a packet a second", 0, 0.5, {{{{2, 84, 4}}, 1}},
+        packetsOver.arg("2", "0.5"));
+    row("a second at the limit", 0, 100, {{{{100, 84, 0}}, 1}}, {});
+    row("2% over a second", 0, 100, {{{{102, 84, 0}}, 1}},
+        packetsOver.arg("102", "100"));
+    row("two halves together", 0, 100,
+        {{{{51, 84, 0}}, 1}, {{{51, 84, 1}}, 1}},
+        packetsOver.arg("102", "100"));
+    row("two halves apart", 0, 100,
+        {{{{51, 84, 0.5}}, 1}, {{{51, 84, 0.5}}, 1}}, {});
+    row("repeated, at 101% of the limit", 0, 100,
+        {{{{101, 84, 1}}, 1000000}}, {});
+    // 9.5 more each time
+    row("repeated, growing", 0, 100, {{{{60, 84, 0.5}}, 100}},
+        packetsOver.arg("1000.5", "100"));
+    row("bits before packets", 0.008, 1, {{{{3, 1000, 0}}, 1}},
+        bitsOver.arg("0.024", "0.008"));
+    row("packets, bits within", 8, 1, {{{{3, 1000, 0}}, 1}},
+        packetsOver.arg("3", "1"));
+    row("no limits", 0, 0, {{{{1000, 1500, 0}}, 1000}}, {});
+}
+
+void TestSafetyPolicy::togetherOverLimitRefused()
+{
+    QFETCH(double, maxMbit);
+    QFETCH(double, maxPackets);
+    QFETCH(QList<Run>, runs);
+    QFETCH(QString, problem);
+
+    SafetyPolicy policy;
+    policy.maxBitsPerSec = maxMbit * 1e6;
+    policy.maxPacketsPerSec = maxPackets;
+
+    QCOMPARE(policy.togetherProblem(backlogOf(policy, runs)), problem);
+}
+
+// The four numbers of a list are those of walking it frame by frame
+void TestSafetyPolicy::backlogIsAsFrameByFrame()
+{
+    SafetyPolicy policy;
+    policy.maxBitsPerSec = 8 * 1000;    // 1000 bytes/s
+    policy.maxPacketsPerSec = 10;
+    const double bytesPerSec = 1010, framesPerSec = 10.1;
+
+    QRandomGenerator random(1);
+    for (int list = 0; list < 3000; list++) {
+        QList<Run> runs(random.bounded(1, 4));
+        for (Run &run : runs) {
+            run.bursts.resize(random.bounded(1, 4));
+            for (Burst &burst : run.bursts)
+                burst = {random.bounded(0, 5),
+                         double(random.bounded(84, 1500)),
+                         random.bounded(4) ? random.generateDouble() * 3 : 0};
+            run.repeats = random.bounded(1, 7);
+        }
+
+        double bytes = 0, frames = 0, mostBytes = 0, mostFrames = 0;
+        for (const Run &run : std::as_const(runs)) {
+            for (int repeat = 0; repeat < run.repeats; repeat++) {
+                for (const Burst &burst : run.bursts) {
+                    for (int i = 0; i < burst.count; i++) {
+                        mostBytes = qMax(mostBytes, bytes += burst.wireBytes);
+                        mostFrames = qMax(mostFrames, frames += 1);
+                    }
+                    bytes = qMax(0.0, bytes - bytesPerSec * burst.seconds);
+                    frames = qMax(0.0, frames - framesPerSec * burst.seconds);
+                }
+            }
+        }
+
+        const TrafficBacklog backlog = backlogOf(policy, runs);
+        const auto same = [](double value, double expected) {
+            return qAbs(value - expected) <= 1e-9 * (1 + qAbs(expected));
+        };
+        QVERIFY2(same(backlog.bytes.peak, mostBytes)
+                     && same(backlog.bytes.end, bytes)
+                     && same(backlog.frames.peak, mostFrames)
+                     && same(backlog.frames.end, frames),
+                 qPrintable(QString("list %1: %2 %3 %4 %5, not %6 %7 %8 %9")
+                     .arg(list).arg(backlog.bytes.peak)
+                     .arg(backlog.bytes.end).arg(backlog.frames.peak)
+                     .arg(backlog.frames.end).arg(mostBytes).arg(bytes)
+                     .arg(mostFrames).arg(frames)));
+    }
 }
 
 void TestSafetyPolicy::signatureOverTheHeaderIsRefused_data()
