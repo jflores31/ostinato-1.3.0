@@ -72,6 +72,17 @@ QString sending(const QString &agent, const QString &port,
         .arg(agent, port, more);
 }
 
+// A port with TCP connections in place of streams
+QString connecting(const QString &agent, const QString &port)
+{
+    return QStringLiteral(
+        R"({"agent":"%1","port":"%2","astf":{"client_net":"16.0.0.0/24",)"
+        R"("server_net":"48.0.0.0/24","connections_per_sec":100,)"
+        R"("duration_sec":10,"request_bytes":100,"response_bytes":1000,)"
+        R"("server_port":80}})")
+        .arg(agent, port);
+}
+
 QString receiving(const QString &agent, const QString &port)
 {
     return QStringLiteral(R"({"agent":"%1","port":"%2","stream_stats":true})")
@@ -748,6 +759,48 @@ private slots:
             QCOMPARE(rig.events(event).at(0).value("by").toString(),
                      kAdmin.id);
         }
+    }
+
+    // How much TCP will send is not known before: with a limit of rate, the
+    // one of a new installation, only an admin starts it
+    void astfIsNotRateLimited()
+    {
+        FakeDrone drone;
+        drone.statefulPort(1);
+        OstProto::AstfStats counted;
+        counted.set_attempted(10);
+        counted.set_established(10);
+        drone.astfStats[1] = counted;
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QByteArray body = scenarioOf({connecting(drone.address(), "1")});
+
+        const ApiReply refused = rig.create(body);
+        QCOMPARE(refused.status, 422);
+        const QJsonArray issues = refused.body.value("error").toObject()
+                                      .value("issues").toArray();
+        QCOMPARE(issues.size(), 1);
+        const QJsonObject issue = issues.at(0).toObject();
+        QCOMPARE(issue.value("code").toString(), "rate_unknown");
+        QCOMPARE(issue.value("field").toString(), "ports[0].astf");
+        QVERIFY(issue.value("recommendation").toString()
+                    .contains("override_limits"));
+        QVERIFY(issue.value("recommendation").toString().contains("admin"));
+        QCOMPARE(rig.create(body, "override_limits=true").status, 403);
+
+        const ApiReply made =
+            rig.create(body, "override_limits=true", kAdmin);
+        QCOMPARE(made.status, 201);
+        const QString id = made.body.value("id").toString();
+        QCOMPARE(rig.jobs->start(id, kAdmin).status, 202);
+        QVERIFY(rig.reaches(id, "completed"));
+        QCOMPARE(drone.changes, QStringList("startAstf"));
+        const QJsonObject port = rig.jobs->report(id).body.value("ports")
+                                     .toArray().at(0).toObject();
+        QCOMPARE(port.value("astf").toObject().value("established").toInt(),
+                 10);
     }
 
     // What a restart with lower limits finds already made

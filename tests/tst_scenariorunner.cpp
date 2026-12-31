@@ -126,6 +126,31 @@ void pcapPorts(FakeDrone &drone, const QList<quint32> &ids)
         drone.manifests[id] = manifestOf(pcapEngine());
 }
 
+// A port with TCP connections in place of streams
+QString astfPort(const QString &agent, const QString &port)
+{
+    return QStringLiteral(
+        R"({"agent":"%1","port":"%2","astf":{"client_net":"16.0.0.0/24",)"
+        R"("server_net":"48.0.0.0/24","connections_per_sec":100,)"
+        R"("duration_sec":10,"request_bytes":100,"response_bytes":1000,)"
+        R"("server_port":80}})")
+        .arg(agent, port);
+}
+
+// What drone says of the connections of a port
+OstProto::AstfStats connections(quint64 attempted, quint64 established,
+                                quint64 errors, const char *notes = nullptr)
+{
+    OstProto::AstfStats stats;
+    stats.set_attempted(attempted);
+    stats.set_established(established);
+    stats.set_closed(established);
+    stats.set_errors(errors);
+    if (notes)
+        stats.set_notes(notes);
+    return stats;
+}
+
 qint64 nowMs()
 {
     return QDeadlineTimer::current().deadline();
@@ -1709,6 +1734,223 @@ private slots:
             + QJsonDocument(result.report).toJson()
             + QJsonDocument(result.issues).toJson();
         QVERIFY2(!told.contains(FakeDrone::kFakeLeaseId), told.constData());
+    }
+
+    // One startAstf, and nothing of the streams of the port
+    void astfRuns()
+    {
+        FakeDrone drone;
+        drone.statefulPort(2);      // interleaved: a change of mode would show
+        drone.astfStats[2] = connections(1000, 1000, 0);
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({astfPort(drone.address(), "2")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+        QList<QJsonObject> seen;
+        RunOptions options = runOptions();
+        options.progress = [&](const QJsonObject &progress) {
+            seen << progress;
+        };
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.code, RunCode::Ok);
+        QCOMPARE(drone.changes, QStringList("startAstf"));
+        QVERIFY(drone.streamStatsReads.isEmpty());
+        QCOMPARE(drone.astfRequests.size(), 1);
+        QCOMPARE(drone.astfRequests.at(0).port_id().id(), 2u);
+        QCOMPARE(drone.astfRequests.at(0).profile().SerializeAsString(),
+                 scenario->ports.at(0).astf->SerializeAsString());
+        QCOMPARE(drone.leasedPorts, QList<quint32>{2});
+        QCOMPARE(drone.leaseCalls.last(), QString("release"));
+
+        const QJsonObject port = firstPort(result);
+        QCOMPARE(port.keys(), QStringList({"agent", "astf", "port", "role",
+                                           "tx_seconds"}));
+        QCOMPARE(port.value("role").toString(), QString("transmit"));
+        QVERIFY(port.value("tx_seconds").toDouble() > 0);
+        const QJsonObject counted{
+            {"attempted", 1000}, {"established", 1000}, {"closed", 1000},
+            {"errors", 0}, {"notes", ""}};
+        QCOMPARE(port.value("astf").toObject(), counted);
+        QVERIFY(!result.report.contains("warnings"));
+        QVERIFY(!seen.isEmpty());
+        QCOMPARE(seen.first().value("ports").toArray().at(0).toObject()
+                     .value("astf").toObject(), counted);
+    }
+
+    // The streams of the port stay, and are no reason to refuse the run
+    void portWithStreamsKeepsThem()
+    {
+        for (const bool replace : {false, true}) {
+            FakeDrone drone;
+            drone.statefulPort(1);
+            drone.streamIds = {7};
+            drone.trackingPorts = {1};
+            QVERIFY(drone.start());
+            const auto scenario =
+                scenarioOf({astfPort(drone.address(), "1")});
+            QVERIFY(scenario);
+            ScenarioRunner runner({{drone.address(), DroneAuth()}});
+            RunOptions options = runOptions();
+            options.replaceStreams = replace;
+
+            const RunResult result = runner.run(*scenario, options);
+
+            QCOMPARE(result.code, RunCode::Ok);
+            QCOMPARE(drone.changes, QStringList("startAstf"));
+        }
+    }
+
+    // A drone of before, or an engine without it: nothing is changed, not even
+    // the port that would send its streams
+    void agentWithoutAstfRefuses()
+    {
+        for (const bool oldDrone : {false, true}) {
+            FakeDrone drone;
+            if (oldDrone) {     // it has no manifests to say it
+                drone.statefulPort(2);
+                drone.grantsCapabilities = false;
+            }
+            QVERIFY(drone.start());
+            const auto scenario =
+                scenarioOf({sendingPort(drone.address(), "1"),
+                            astfPort(drone.address(), "2")});
+            QVERIFY(scenario);
+            ScenarioRunner runner({{drone.address(), DroneAuth()}});
+
+            const RunResult result = runner.run(*scenario, runOptions());
+
+            QCOMPARE(result.code, RunCode::Input);
+            QCOMPARE(result.issues.size(), 1);
+            const QJsonObject issue = result.issues.at(0).toObject();
+            QCOMPARE(issue.value("code").toString(),
+                     QString("unsupported_feature"));
+            QCOMPARE(issue.value("field").toString(),
+                     QString("ports[1].astf"));
+            QCOMPARE(drone.changes, QStringList());
+            QCOMPARE(drone.leaseCalls, QStringList());
+        }
+    }
+
+    void cancelStopsAstf()
+    {
+        FakeDrone drone;
+        drone.txPolls = -1;         // until it is stopped
+        drone.statefulPort(1);
+        drone.astfStats[1] = connections(10, 10, 0);
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({astfPort(drone.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+        bool progressed = false;
+        RunOptions options = runOptions();
+        options.progress = [&](const QJsonObject &) { progressed = true; };
+        options.isCancelled = [&] { return progressed; };
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.code, RunCode::Cancelled);
+        QCOMPARE(drone.changes,
+                 QStringList({"startAstf", "stopTransmit"}));
+        QCOMPARE(drone.stopCalls, QList<QList<quint32>>{{1}});
+        QCOMPARE(drone.leaseCalls.last(), QString("release"));
+        QCOMPARE(firstPort(result).value("astf").toObject()
+                     .value("established").toInt(), 10);
+    }
+
+    // drone keeps 'astf' until the port starts again: what it says of a port
+    // that was not started is not of this run
+    void astfNotStartedHasNoCounters()
+    {
+        FakeDrone drone;
+        drone.txPolls = -1;
+        drone.statefulPort(2);
+        drone.astfStats[2] = connections(5, 0, 5, "of the run before");
+        QVERIFY(drone.start());
+        const auto scenario =
+            scenarioOf({sendingPort(drone.address(), "1"),
+                        astfPort(drone.address(), "2")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+        RunOptions options = runOptions();
+        // Between one start and the next
+        options.isCancelled = [&] {
+            return drone.calls("startTransmit") > 0;
+        };
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.code, RunCode::Cancelled);
+        QCOMPARE(drone.calls("startAstf"), 0);
+        const QJsonArray ports = result.report.value("ports").toArray();
+        QCOMPARE(ports.size(), 2);
+        const QJsonObject port = ports.at(1).toObject();
+        QVERIFY(port.contains("astf"));
+        QVERIFY(port.value("astf").isNull());
+        QVERIFY(!result.report.contains("warnings"));
+    }
+
+    void failedConnectionsAreReported_data()
+    {
+        QTest::addColumn<bool>("told"); // drone says how they went
+        QTest::addColumn<quint64>("established");
+        QTest::addColumn<quint64>("errors");
+        QTest::addColumn<QByteArray>("notes");
+        QTest::addColumn<QString>("warning"); // after the port; empty: none
+
+        const auto row = [](const char *name, bool told, quint64 established,
+                            quint64 errors, const char *notes,
+                            const char *warning) {
+            QTest::newRow(name) << told << established << errors
+                                << QByteArray(notes) << QString(warning);
+        };
+        const char *none = "no TCP connection was established";
+        row("all well", true, 10, 0, "", "");
+        row("errors", true, 8, 2, "2 of 10 connections were not established",
+            "problems in the TCP connections: 2 of 10 connections were not "
+            "established");
+        row("errors without notes", true, 10, 1, "",
+            "problems in the TCP connections");
+        // TRex may count no error of what a firewall drops
+        row("most missing, no error", true, 1, 0,
+            "9 of 10 connections were not established",
+            "problems in the TCP connections: 9 of 10 connections were not "
+            "established");
+        row("cut at the end, no error", true, 10, 0,
+            "connections still open 5 s after the end were cut",
+            "problems in the TCP connections: connections still open 5 s "
+            "after the end were cut");
+        row("none established", true, 0, 10, "refused", none);
+        row("drone does not say", false, 0, 0, "", none);
+    }
+
+    // The run ends well, but a script must not take it for good
+    void failedConnectionsAreReported()
+    {
+        QFETCH(bool, told);
+        QFETCH(quint64, established);
+        QFETCH(quint64, errors);
+        QFETCH(QByteArray, notes);
+        QFETCH(QString, warning);
+
+        FakeDrone drone;
+        drone.statefulPort(1);
+        if (told)
+            drone.astfStats[1] =
+                connections(10, established, errors, notes.constData());
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({astfPort(drone.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+
+        const RunResult result = runner.run(*scenario, runOptions());
+
+        QCOMPARE(result.code, RunCode::Ok);
+        QCOMPARE(firstPort(result).value("astf").isNull(), !told);
+        QCOMPARE(result.report.value("warnings").toString(),
+                 warning.isEmpty() ? QString()
+                                   : drone.address() + " port 1: " + warning);
     }
 
 private:

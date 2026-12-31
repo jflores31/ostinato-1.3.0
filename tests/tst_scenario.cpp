@@ -28,6 +28,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTest>
 
 extern ProtocolManager *OstProtocolManager;
@@ -58,6 +61,28 @@ QByteArray entry(const QByteArray &members = QByteArray(),
     return R"({"stream":{"stream_id":{"id":)" + QByteArray::number(id)
         + R"(},"core":)" + core + R"(,"control":)" + control + "}"
         + (members.isEmpty() ? QByteArray() : "," + members) + "}";
+}
+
+// A port with TCP connections; 'extra' are more members of it
+QByteArray astfPort(const QByteArray &profile,
+                    const QByteArray &extra = QByteArray())
+{
+    return R"({"agent":"127.0.0.1","port":"1","astf":)" + profile
+        + (extra.isEmpty() ? QByteArray() : "," + extra) + "}";
+}
+
+// A profile drone takes, with 'key' set to 'value'; Undefined removes it
+QByteArray profileWith(const char *key = nullptr,
+                       const QJsonValue &value = QJsonValue::Undefined)
+{
+    QJsonObject profile{
+        {"client_net", "16.0.0.0/24"}, {"server_net", "48.0.0.0/24"},
+        {"connections_per_sec", 100}, {"duration_sec", 10},
+        {"request_bytes", 100}, {"response_bytes", 1000},
+        {"server_port", 80}};
+    if (key)
+        profile.insert(QLatin1String(key), value);
+    return QJsonDocument(profile).toJson(QJsonDocument::Compact);
 }
 
 QString codes(const QList<ValidationIssue> &issues)
@@ -201,6 +226,45 @@ void addRejectRows()
                       R"("agent":"a","port":"1",)"
                       R"("transmit_mode":"interleaved")")),
         "unsupported_feature ports[0].streams[0].duration_sec");
+
+    // A port with 'astf': what validateAstf() refuses, a field at a time
+    const struct { const char *field; QJsonValue value; } badAstf[] = {
+        {"client_net", "16.0.0.1/24"}, {"server_net", "48.0.0.0"},
+        {"connections_per_sec", 0}, {"duration_sec", -1},
+        {"request_bytes", 0}, {"response_bytes", 0}, {"server_port", 65536},
+        {"server_port", QJsonValue::Undefined}};    // a missing one
+    for (const auto &bad : badAstf) {
+        const QByteArray name = "astf " + QByteArray(bad.field)
+            + (bad.value.isUndefined() ? " missing" : "");
+        const QByteArray field =
+            "out_of_range ports[0].astf." + QByteArray(bad.field);
+        row(name.constData(),
+            document(astfPort(profileWith(bad.field, bad.value))),
+            field.constData());
+    }
+    // What cannot be read at all
+    const char *unread = "invalid_value ports[0].astf";
+    row("astf unknown key", document(astfPort(profileWith("cps", 1))), unread);
+    row("astf field of another type",
+        document(astfPort(profileWith("client_net", 5))), unread);
+    row("astf integer a double cannot hold",
+        document(astfPort(profileWith("request_bytes", 1e19))), unread);
+    row("astf not an object", document(astfPort("1")), unread);
+    // What is of the streams
+    const struct { const char *key, *value; } extra[] = {
+        {"streams", "[]"}, {"transmit_mode", R"("sequential")"},
+        {"exact_rates", "false"}, {"stream_stats", "true"}};
+    for (const auto &more : extra) {
+        const QByteArray name = "astf with " + QByteArray(more.key);
+        const QByteArray field = "unknown_key ports[0]." + QByteArray(more.key);
+        row(name.constData(),
+            document(astfPort(profileWith(),
+                              '"' + QByteArray(more.key) + "\":" + more.value)),
+            field.constData());
+    }
+    row("astf twice on a port",
+        document(astfPort(profileWith()) + "," + astfPort(profileWith())),
+        "duplicate_port ports[1].port");
 }
 
 // 1000 keys that a scenario does not have
@@ -335,6 +399,39 @@ private slots:
         QCOMPARE(back->ports.at(0).streams.at(0).rate->value, 12.5);
         QCOMPARE(back->ports.at(0).streams.at(0).rate->unit,
                  ScenarioRate::LinePercent);
+    }
+
+    // A port with TCP connections: it is one that sends, and has no streams
+    void astfIsReadAndWritten()
+    {
+        QList<ValidationIssue> issues;
+        const auto scenario =
+            scenarioFromJson(document(astfPort(profileWith())), &issues);
+        QCOMPARE(codes(issues), QString());
+        QVERIFY(scenario);
+        const ScenarioPort &read = scenario->ports.at(0);
+        QVERIFY(read.astf);
+        QCOMPARE(read.astf->client_net(), std::string("16.0.0.0/24"));
+        QCOMPARE(read.astf->server_port(), 80u);
+        QVERIFY(read.streams.isEmpty());
+        QVERIFY(!read.receiveOnly());
+
+        // With the names of the .proto, and nothing of the streams
+        const QByteArray written = scenarioToJson(*scenario);
+        const QJsonObject port = QJsonDocument::fromJson(written).object()
+            .value("ports").toArray().at(0).toObject();
+        QCOMPARE(port.keys(), QStringList({"agent", "astf", "port"}));
+        QCOMPARE(port.value("astf").toObject(),
+                 QJsonDocument::fromJson(profileWith()).object());
+        const auto back = scenarioFromJson(written, &issues);
+        QCOMPARE(codes(issues), QString());
+        QVERIFY(back);
+        QCOMPARE(scenarioToJson(*back), written);
+
+        // Whatever else it is given, such a port does not only receive
+        ScenarioPort both = read;
+        both.streamStats = true;
+        QVERIFY(!both.receiveOnly());
     }
 
     void exampleFilesAreValid()

@@ -80,16 +80,16 @@ struct RunOptions {
     std::function<bool()> isCancelled;
     // {"ports": [{"agent", "port": {"id", "name"}, "transmitting", "tx_pkts",
     // "tx_bytes", "rx_pkts", "rx_bytes"}]} since the start, once a second;
-    // no "agent" with runStreams()
+    // no "agent" with runStreams(). A port with ASTF has "astf" too
     std::function<void(const QJsonObject &)> progress;
     std::function<void(RunPhase)> phase; // only told
     // A drone without port leases ends the run before anything is changed:
     // nothing would stop its traffic if this side died
     bool requireLease = false;
-    // The wait for getStats, startTransmit, renewLease and stopTransmit from the
-    // start of the transmission until all is stopped, and for the renewals of
-    // 'borrowed' before and after. The stop of an external engine gets
-    // kCallTimeoutMs whatever this says: it waits for the process
+    // The wait for getStats, startTransmit (or startAstf), renewLease and
+    // stopTransmit from the start of the transmission until all is stopped, and
+    // for the renewals of 'borrowed' before and after. The stop of an external
+    // engine gets kCallTimeoutMs whatever this says: it waits for the process
     int callTimeoutMs = DroneClient::kCallTimeoutMs;
     // Asked of each port by a scenario, on the wire; 0: no limit
     double maxBitsPerSec = 0;

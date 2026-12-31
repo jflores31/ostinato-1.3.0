@@ -206,6 +206,7 @@ A lease (OST-505, [ADR-0006](ADR-0006-controller.md), decision 2) reserves ports
 - **One rule for the checks:** `checkFit()` (`runner/scenariorunner.h`) takes the speed and the manifest of a port and asks no drone. The runner calls it with what drone says at that moment, and the Controller with the copy of the registry (`AgentRegistry::portCopy()`). `isWantedPort()` is the one rule for which port a scenario means.
 - **What a job asks of the runner that the CLI does not:** a lease or no run (`requireLease`), 5 s for each call (`callTimeoutMs`), the rate limit (`maxBitsPerSec`), and the counters of its own streams only, 1000 at a time (`ownStreamsOnly`), because no answer of drone may be over 1 MiB.
 - **How the runner stops** (`stopPorts()`): one call for each drone with all its ports; those of the external engines last, with 20 s, because they are slow and not mute. A drone that has not answered once is not waited for again: its lease ends by itself. One without leases, which nothing else would stop, is asked once more, the last.
+- **A port with TCP connections** (`astf`, OST-504b) is leased, waited for and stopped as the others, but the runner asks nothing about its streams and changes nothing of it: it starts it with `startAstf`. drone keeps the counters of the connections until the port starts again, so those of a port that this run did not start are not reported.
 
 ## Port leases of the Controller
 

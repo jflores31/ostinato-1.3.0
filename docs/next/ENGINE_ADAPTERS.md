@@ -116,6 +116,7 @@ TCP connections between a client network and a server network, with TRex's advan
 
 ### How it is started
 
+- **With a scenario** ([SCENARIO_FORMAT.md](SCENARIO_FORMAT.md#tcp-connections)), from `ostinato-cli run` or from a job of `ostinato-controller`. The GUI shows the port transmitting and can stop it; it cannot start the connections or show them.
 - **It needs a lease of the port** (`lease_required` without one), so the connections stop if their client goes silent.
 - **It takes the whole server.** The other ports of that server must have no lease, not even one of the same client (`port_leased`: release it first), and none can be transmitting. While the process of the connections lives, all the ports of the server show a transmission, none can be leased or started, and **a stop on any of them stops the connections**.
 - **drone does not see this traffic**, so it does not start with `Safety/AllowedTargets`, `Safety/MaxRate` or `Safety/MaxPacketRate`, nor for longer than `Safety/MaxDuration`. The cut of `MaxDuration` also counts the seconds that the connections take to close.

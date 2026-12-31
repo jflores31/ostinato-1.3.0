@@ -123,6 +123,14 @@ rpc startAstf(AstfRequest) returns (Ack);
 
 **CLI y Controller:** sin opciones ni rutas nuevas. `validate`, `run`, `schedule` y las rutas de trabajos aceptan esos documentos. El `rate_unknown` del Controller dice cómo se lanza: `override_limits`, de un `admin`.
 
+**Precisiones** (31-dic, al encargarla; no cambian el comportamiento de arriba):
+- **Lo que contó el envío anterior no es de este:** drone guarda `astf` hasta el siguiente arranque del puerto. Si la ejecución se cancela antes de arrancar ese puerto, su resultado no puede llevar los contadores de otra.
+- **Un puerto con ASTF conserva su modo, sus streams y sus estadísticas por stream:** ni `modifyPort`, ni `getStreamIdList`, ni `deleteStream`, `addStream`, `modifyStream`, `build`, `clearStreamStats` o `getStreamStats` van con él.
+- **`astf` es `null`** en el resultado y en el avance si drone no lo da.
+- **Los avisos** dicen el agente y el puerto, y solo salen de un puerto que arrancó: uno si no se estableció ninguna conexión y, si no, otro con `notes` si hubo errores o `notes` no está vacío. drone cuenta en `notes` las conexiones que faltan, o las cortadas al final, aunque TRex no cuente ningún error (lo vio la sesión principal al revisar).
+- **Un `astf` que no se puede leer** es `invalid_value` en `ports[i].astf`; lo que rechaza `validateAstf()`, `out_of_range` en `ports[i].astf.<campo>`.
+- **Que el escenario use otro puerto del mismo servidor no se mira antes:** lo rechaza drone al arrancar (`port_leased`) y la ejecución para lo que ya envíe.
+
 **Alcance B:** `common/scenario.{h,cpp}`, `runner/scenariorunner.{h,cpp}`, `tests/{tst_scenario,tst_scenariorunner,tst_cli,tst_jobmanager}.cpp` y `tests/fakedrone.h`. `cli/` y `controller/*.cpp` solo si un test demuestra que hace falta.
 
 ## Fuera de alcance

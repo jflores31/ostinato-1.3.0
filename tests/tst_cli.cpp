@@ -321,6 +321,17 @@ QJsonObject withExactRates(QJsonObject port, bool on)
     return port;
 }
 
+// A port with TCP connections in place of streams
+QJsonObject astfPort(const QString &agent, const QString &port)
+{
+    return {{"agent", agent}, {"port", port},
+            {"astf", QJsonObject{
+                {"client_net", "16.0.0.0/24"}, {"server_net", "48.0.0.0/24"},
+                {"connections_per_sec", 100}, {"duration_sec", 10},
+                {"request_bytes", 100}, {"response_bytes", 1000},
+                {"server_port", 80}}}};
+}
+
 } // namespace
 
 class TestCli : public QObject
@@ -1891,6 +1902,35 @@ private slots:
             report.value("streams").toArray()[1].toObject();
         QCOMPARE(unsent.value("packets").toInt(), 0);
         QCOMPARE(unsent.value("target_pps").toDouble(), 0.0);
+    }
+
+    // Nothing new on the command line: a document with TCP connections is one
+    // more, and its port has no schedule
+    void astfDocumentIsAccepted()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("s.json");
+        QTcpServer agent;
+        QVERIFY(agent.listen(QHostAddress::LocalHost, 0));
+        const QString address =
+            QStringLiteral("127.0.0.1:%1").arg(agent.serverPort());
+
+        QVERIFY(writeScenario(file, {astfPort(address, "1")}));
+        const Run valid = runCli({"validate", file});
+        CLI_COMPARE(valid, "0 ok");
+        QCOMPARE(valid.doc.value("ports").toInt(), 1);
+        QCOMPARE(valid.doc.value("streams").toInt(-1), 0);
+        CLI_COMPARE(runCli({"schedule", file}), "2 no_interleaved_port");
+
+        QVERIFY(writeScenario(file, {
+            astfPort(address, "1"),
+            interleavedPort(address, "2", {scenarioEntry(1, 1000)})}));
+        const Run mixed = runCli({"schedule", file});
+        CLI_COMPARE(mixed, "0 ok");
+        const QJsonArray ports = mixed.doc.value("ports").toArray();
+        QCOMPARE(ports.size(), 1);
+        QCOMPARE(ports[0].toObject().value("port").toString(), QString("2"));
+        QVERIFY(!agent.hasPendingConnections());
     }
 
     void scheduleWithExactRates()

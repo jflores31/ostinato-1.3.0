@@ -247,6 +247,8 @@ struct Target
     bool exactRates = false;    // to set, as the mode
     OstProto::StreamConfigList streams;
     OstProto::StreamIdList old; // the streams it has
+    // Of the scenario: TCP connections, and its streams and mode stay
+    std::optional<OstProto::AstfProfile> astf;
     OstProto::PortStats before, stats;
     double seconds = 0;
     bool started = false;
@@ -315,7 +317,7 @@ RunCode checkIdle(Target &t, bool replaceStreams, RunResult &result)
         return fail(result, RunCode::Refused, "port_busy",
                     "the port is transmitting");
     }
-    if (t.receive) // its streams stay
+    if (t.receive || t.astf) // its streams stay
         return RunCode::Ok;
     QString error;
     if (!t.client->call(&OstProto::OstService::Stub::getStreamIdList,
@@ -331,6 +333,8 @@ RunCode checkIdle(Target &t, bool replaceStreams, RunResult &result)
 RunCode setUp(Target &t, RunResult &result)
 {
     using Stub = OstProto::OstService::Stub;
+    if (t.astf) // nothing of the port is changed
+        return RunCode::Ok;
     DroneClient &client = *t.client;
     RunCode exit = RunCode::Ok;
     const bool newMode = t.mode != t.port.transmit_mode();
@@ -603,12 +607,52 @@ QJsonValue rateReport(const Target &t)
         {"windows", windows}};
 }
 
+// The connections of a port with ASTF; null if drone does not say, and of a
+// port that was not started: drone keeps those of its last start
+QJsonValue astfCounts(const Target &t, const OstProto::PortStats &stats)
+{
+    if (!t.started || !stats.has_astf())
+        return QJsonValue::Null;
+    const OstProto::AstfStats &astf = stats.astf();
+    return QJsonObject{
+        {"attempted", qint64(astf.attempted())},
+        {"established", qint64(astf.established())},
+        {"closed", qint64(astf.closed())},
+        {"errors", qint64(astf.errors())},
+        {"notes", QString::fromStdString(astf.notes())}};
+}
+
+// The run ends well whatever the connections did: a script must not take it
+// for good
+void warnOfConnections(const Target &t, RunResult &result)
+{
+    if (!t.started)
+        return;
+    const OstProto::AstfStats &astf = t.stats.astf();
+    QString wrong;
+    if (!astf.established()) { // 0 also when drone does not say
+        wrong = "no TCP connection was established";
+    } else if (astf.errors() || !astf.notes().empty()) {
+        // notes says what went wrong, also when TRex counts no error
+        wrong = "problems in the TCP connections";
+        if (!astf.notes().empty())
+            wrong += ": " + QString::fromStdString(astf.notes());
+    }
+    if (!wrong.isEmpty())
+        addWarning(result.report,
+                   t.agent + QStringLiteral(" port %1: %2")
+                                 .arg(QString::number(t.port.port_id().id()),
+                                      wrong));
+}
+
 // What a port that has stopped sent, or what one that only receives got
 RunCode portResult(Target &t, const std::optional<QList<quint32>> &own,
                    QJsonObject *entry, RunResult &result)
 {
     OstProto::StreamStatsList streamStats;
-    RunCode exit = readStreamStats(t, own, &streamStats, result);
+    RunCode exit = RunCode::Ok;
+    if (!t.astf) // no stream of such a port was sent
+        exit = readStreamStats(t, own, &streamStats, result);
     if (exit == RunCode::Ok && t.receive)
         exit = readPortStats(*t.client, t.port.port_id().id(), &t.stats,
                              result);
@@ -640,9 +684,16 @@ RunCode portResult(Target &t, const std::optional<QList<quint32>> &own,
     r["port"] = QJsonObject{
         {"id", qint64(t.port.port_id().id())},
         {"name", QString::fromStdString(t.port.name())}};
-    r["stream_stats"] = perStream;
     if (!t.agent.isEmpty())
         r["role"] = t.receive ? "receive" : "transmit";
+    if (t.astf) { // no packet of it is counted
+        r["tx_seconds"] = stats.tx_duration() > 0 ? stats.tx_duration()
+                                                  : t.seconds;
+        r["astf"] = astfCounts(t, stats);
+        warnOfConnections(t, result);
+        return RunCode::Ok;
+    }
+    r["stream_stats"] = perStream;
     if (t.receive) {
         r["rx_pkts"] = qint64(stats.rx_pkts() - before.rx_pkts());
         r["rx_bytes"] = qint64(stats.rx_bytes() - before.rx_bytes());
@@ -859,6 +910,8 @@ RunCode reportProgress(const QList<Target> &targets,
             {"rx_bytes", qint64(now.rx_bytes() - t.before.rx_bytes())}};
         if (!t.agent.isEmpty())
             entry["agent"] = t.agent;
+        if (t.astf)
+            entry["astf"] = astfCounts(t, now);
         ports.append(entry);
     }
     options.progress(QJsonObject{{"ports", ports}});
@@ -906,8 +959,16 @@ RunCode transmit(QList<Target> &targets, const RunOptions &options,
         // Before the call: a refusal may come with the port already sending
         t.started = true;
         t.stats.mutable_state()->set_is_transmit_on(true); // until read
-        exit = ackCall(*t.client, &Stub::startTransmit, portIdList(t), result,
-                       waitFor);
+        if (t.astf) {
+            OstProto::AstfRequest request;
+            *request.mutable_port_id() = t.port.port_id();
+            *request.mutable_profile() = *t.astf;
+            exit = ackCall(*t.client, &Stub::startAstf, request, result,
+                           waitFor);
+        } else {
+            exit = ackCall(*t.client, &Stub::startTransmit, portIdList(t),
+                           result, waitFor);
+        }
         if (exit != RunCode::Ok)
             return named(t, exit, result);
     }
@@ -1260,7 +1321,7 @@ RunCode fitTarget(Target &t, const ScenarioPort &wanted, qsizetype index,
 
     PortFit fit = checkFit(wanted, index, seed, t.port.speed(), engine,
                            maxBitsPerSec);
-    if (!t.receive) { // else it keeps its mode
+    if (!t.receive && !t.astf) { // else it keeps its mode
         t.mode = wanted.mode;
         t.exactRates = fit.exactRates.value_or(t.exactRates);
         t.streams = std::move(fit.streams);
@@ -1361,6 +1422,7 @@ RunCode checkScenario(const Scenario &scenario,
         t.wanted = wanted.port;
         t.streamStats = wanted.streamStats;
         t.receive = wanted.receiveOnly();
+        t.astf = wanted.astf;
         exit = findPort(t, result);
         if (exit == RunCode::Ok && forRun)
             exit = checkIdle(t, options.replaceStreams, result);
@@ -1411,6 +1473,20 @@ PortFit checkFit(const ScenarioPort &wanted, qsizetype index,
         return fit;
 
     const QString at = QStringLiteral("ports[%1].").arg(index);
+    if (wanted.astf) { // nothing else of the port is looked at
+        if (!engine.statefulTcp)
+            fit.issues.append(
+                {"unsupported_feature", at + "astf",
+                 "the engine of the port has no TCP connections",
+                 "use a port of TRex"});
+        // TCP decides what goes out: no limit can be checked before
+        if (maxBitsPerSec > 0)
+            fit.issues.append(
+                {"rate_unknown", at + "astf",
+                 "what TCP will send is not known, and the rate is limited",
+                 "an admin can start it with override_limits"});
+        return fit;
+    }
     QList<ValidationIssue> found;
     // The same stream_id on two ports must not send the same frames
     std::optional<quint64> portSeed;

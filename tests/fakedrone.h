@@ -147,6 +147,15 @@ public:
         return caps;
     }
 
+    // The manifest of a port of TRex, which takes startAstf
+    void statefulPort(quint32 id)
+    {
+        EngineCapabilities caps = capabilities();
+        caps.statefulTcp = true;
+        manifests[id] =
+            QJsonDocument(caps.toJson()).toJson(QJsonDocument::Compact);
+    }
+
     // Sends a portConfigChanged notification of these ports to the clients
     void notifyPortConfigChanged(const QList<quint32> &ids)
     {
@@ -417,6 +426,8 @@ public:
             }
             if (!transmitting) // as drone: no duration while it sends
                 stats->MergeFrom(rateStats);
+            if (astfStats.contains(id.id()))
+                *stats->mutable_astf() = astfStats.value(id.id());
             if (!transmitting && !txError.isEmpty()
                     && !startedPorts.isEmpty())
                 stats->set_tx_error(txError.toStdString());
@@ -602,6 +613,38 @@ public:
         ack(response, done);
     }
 
+    // As drone: only the owner of a lease of the port; no packet is counted
+    void startAstf(::google::protobuf::RpcController *controller,
+                   const ::OstProto::AstfRequest *request,
+                   ::OstProto::Ack *response,
+                   ::google::protobuf::Closure *done) override
+    {
+        if (!answers("startAstf", controller, done))
+            return;
+        QMutexLocker lock(&mutex_);
+        expire();
+        const LeaseTable::Access access = table_.access(
+            int(request->port_id().id()), connectionOf(controller));
+        if (access == LeaseTable::Access::Lost) {
+            refuseLost(response, done);
+            return;
+        }
+        if (access != LeaseTable::Access::Owner) {
+            response->set_status(OstProto::Ack::kRpcError);
+            response->set_notes("Port 1: ASTF needs a lease of the port");
+            response->set_error_code("lease_required");
+            done->Run();
+            return;
+        }
+        changes << QStringLiteral("startAstf");
+        astfRequests << *request;
+        startedPort = int(request->port_id().id());
+        startedPorts << startedPort;
+        transmitting = true;
+        pollsLeft_ = txPolls;
+        ack(response, done);
+    }
+
     void stopTransmit(::google::protobuf::RpcController *controller,
                       const ::OstProto::PortIdList *request,
                       ::OstProto::Ack *response,
@@ -753,6 +796,10 @@ public:
     QList<QList<quint32>> stopCalls;
     QList<qint64> stoppedAt;
     int readsAtStop{0};
+    // PortStats.astf by port id, whether or not it was started: drone keeps
+    // that of the last startAstf
+    QMap<quint32, OstProto::AstfStats> astfStats;
+    QList<OstProto::AstfRequest> astfRequests; // read: of each startAstf
     QList<QList<quint32>> askedGuids; // of each getStreamStats
     // The calls that change the port, in order
     QStringList changes;
