@@ -233,6 +233,87 @@
         }
       }
     },
+    "/api/v1/ports/{id}/leases": {
+      "post": {
+        "summary": "Leases a port, or renews the lease this key has of it, without waiting for drone: GET /leases says how it went (role operator)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Of a port, as GET /ports gives it",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "ttl_sec",
+            "in": "query",
+            "description": "How long drone holds it, unless this is asked again",
+            "schema": { "type": "integer", "minimum": 5, "maximum": 300, "default": 60 }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The lease",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Lease" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" },
+          "429": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/leases": {
+      "get": {
+        "summary": "The leases asked for through this Controller, those that failed or were lost for 5 minutes (role viewer)",
+        "responses": {
+          "200": {
+            "description": "All of them",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "leases": { "type": "array", "items": { "$ref": "#/components/schemas/Lease" } } } }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/leases/{id}": {
+      "delete": {
+        "summary": "Releases it, without waiting for drone; one that failed or was lost is only taken off the list (role operator: who asked for it, or an admin)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Of a lease",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The lease: releasing until drone says it is released, or until it expires",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Lease" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/scenarios/validate": {
       "post": {
         "summary": "Checks a scenario without asking any drone (role viewer; override_limits, admin)",
@@ -598,6 +679,28 @@
             }
           },
           "exact_interleaved_rates": { "type": "boolean" }
+        }
+      },
+      "Lease": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "port": { "type": "string", "description": "As GET /ports gives it" },
+          "by": { "type": "string", "description": "Id of the key" },
+          "state": { "enum": [ "pending", "active", "releasing", "failed", "lost" ] },
+          "ttl_sec": { "type": "integer" },
+          "expires": {
+            "type": [ "string", "null" ],
+            "description": "UTC: drone holds the port no longer than this unless it is renewed; null while drone has granted nothing"
+          },
+          "error": {
+            "type": [ "object", "null" ],
+            "description": "Why it failed or was lost, or why its last request did",
+            "properties": {
+              "code": { "type": "string" },
+              "message": { "type": "string" }
+            }
+          }
         }
       },
       "Warnings": { "type": "array", "items": { "type": "string" } },

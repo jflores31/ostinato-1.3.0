@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "agentregistry.h"
 #include "auditlog.h"
 #include "jobmanager.h"
+#include "leasemanager.h"
 #include "version.h"
 
 #include <QDateTime>
@@ -320,7 +321,8 @@ ApiReply apiError(int status, const char *code, const char *message,
                                            {"issues", issues}}}}};
 }
 
-QList<Route> apiRoutes(AgentRegistry &agents, JobManager &jobs)
+QList<Route> apiRoutes(AgentRegistry &agents, JobManager &jobs,
+                       LeaseManager &leases)
 {
     constexpr qint64 kAgentBody = 8 * 1024;
     // A scenario. Whoever has a key can make the server hold about three times
@@ -380,11 +382,14 @@ QList<Route> apiRoutes(AgentRegistry &agents, JobManager &jobs)
                                        request.key.id);
               }),
         Route("DELETE", "/api/v1/agents/{id}", Access::Admin, 0,
-              [&agents, &jobs](const ApiRequest &request) {
-                  // Both in the main thread: no job starts in between
+              [&agents, &jobs, &leases](const ApiRequest &request) {
+                  // All in the main thread: nothing is started in between
                   if (jobs.usesAgent(request.ids.at(0)))
                       return apiError(409, "agent_in_use",
                                       "a job that runs has a port of it");
+                  if (leases.usesAgent(request.ids.at(0)))
+                      return apiError(409, "agent_in_use",
+                                      "a port of it is leased: release it");
                   return agents.remove(request.ids.at(0), request.key.id);
               }),
         Route("GET", "/api/v1/agents/{id}/capabilities", Access::Viewer, 0,
@@ -398,6 +403,17 @@ QList<Route> apiRoutes(AgentRegistry &agents, JobManager &jobs)
                                       "agent_id is missing");
                   return agents.ports(request.query.queryItemValue(
                       "agent_id", QUrl::FullyDecoded));
+              }),
+        Route("POST", "/api/v1/ports/{id}/leases", Access::Operator, 0,
+              [&leases](const ApiRequest &request) {
+                  return leases.acquire(request.ids.at(0), request.query,
+                                        request.key);
+              }),
+        Route("GET", "/api/v1/leases", Access::Viewer, 0,
+              [&leases](const ApiRequest &) { return leases.list(); }),
+        Route("DELETE", "/api/v1/leases/{id}", Access::Operator, 0,
+              [&leases](const ApiRequest &request) {
+                  return leases.release(request.ids.at(0), request.key);
               }),
         Route("GET", "/api/v1/health", Access::Public, 0,
               [](const ApiRequest &) {
@@ -621,7 +637,11 @@ ApiReply HttpApi::answer(const QHttpServerRequest &request,
 
     const auto run = [&]() -> ApiReply {
         try {
-            return route->handler(apiRequest);
+            ApiReply reply = route->handler(apiRequest);
+            if (reply.retryAfterSec)
+                headers.append(QHttpHeaders::WellKnownHeader::RetryAfter,
+                               QByteArray::number(reply.retryAfterSec));
+            return reply;
         } catch (const std::exception &exception) {
             fprintf(stderr, "ostinato-controller: %s %s: %s\n",
                     method.constData(), qPrintable(route->pattern),

@@ -73,15 +73,17 @@ public:
     ApiReply ports(const QString &id) const;
     ApiReply capabilities(const QString &id) const;
 
-    // What a job takes; no route gives it
+    // What a job or a lease takes; no route gives it
     struct Link
     {
         QString id;
         DroneAuth auth;         // with its token
         bool refused = false;   // drone refused the token: not to be sent again
+        QString address;
     };
     // The agent at 'address' (normalizedAgent()); nothing if there is none
     std::optional<Link> link(const QString &address) const;
+    std::optional<Link> linkOf(const QString &id) const;
 
     // What the copy says of the port a scenario names
     struct PortCopy

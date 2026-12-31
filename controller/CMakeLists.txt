@@ -11,6 +11,8 @@ add_library(ostcontroller STATIC
     httpapi.cpp
     jobmanager.h
     jobmanager.cpp
+    leasemanager.h
+    leasemanager.cpp
     settings.h
     settings.cpp
     store.h

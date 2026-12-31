@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "apikeys.h"
 #include "httpapi.h"
 #include "jobmanager.h"
+#include "leasemanager.h"
 #include "settings.h"
 #include "store.h"
 
@@ -112,7 +113,8 @@ int echoes = 0;     // how many times a route of the test ran
 int bigAnswers = 0;
 
 // The routes of the Controller and some of the test, one for each access
-QList<Route> testRoutes(AgentRegistry &agents, JobManager &jobs)
+QList<Route> testRoutes(AgentRegistry &agents, JobManager &jobs,
+                        LeaseManager &leases)
 {
     const auto echo = [](const ApiRequest &request) {
         ++echoes;
@@ -122,7 +124,7 @@ QList<Route> testRoutes(AgentRegistry &agents, JobManager &jobs)
             {"role", request.key.id.isEmpty() ? QString()
                                               : roleName(request.key.role)}}};
     };
-    QList<Route> routes = apiRoutes(agents, jobs);
+    QList<Route> routes = apiRoutes(agents, jobs, leases);
     routes << Route("GET", "/api/v1/test/viewer", Access::Viewer, 0, echo)
            << Route("GET", "/api/v1/test/operator", Access::Operator, 0, echo)
            << Route("GET", "/api/v1/test/admin", Access::Admin, 0, echo)
@@ -307,7 +309,9 @@ struct Controller
     std::unique_ptr<AuditLog> log;
     AuditLog keysLog;
     std::unique_ptr<AgentRegistry> agents;
+    std::unique_ptr<LeaseManager> leases;
     std::unique_ptr<JobManager> jobs;
+    LeaseCaps leaseCaps;
     JobLimits jobLimits;
     JobCaps jobCaps;
     std::unique_ptr<HttpApi> api;
@@ -338,13 +342,14 @@ struct Controller
         agents = std::make_unique<AgentRegistry>(store, *log, times);
         if (!agents->load(&error))
             return fail(error);
+        leases = std::make_unique<LeaseManager>(*log, *agents, leaseCaps);
         jobs = std::make_unique<JobManager>(store, *log, *agents, jobLimits,
                                             jobCaps);
         if (!jobs->load(&error))
             return fail(error);
         api = std::make_unique<HttpApi>(
-            realRoutes ? apiRoutes(*agents, *jobs)
-                       : testRoutes(*agents, *jobs),
+            realRoutes ? apiRoutes(*agents, *jobs, *leases)
+                       : testRoutes(*agents, *jobs, *leases),
             store, *log, limits);
         if (!api->listen(QHostAddress::LocalHost, 0, tls, &error))
             return fail(error);
@@ -354,6 +359,7 @@ struct Controller
     {
         api.reset();
         jobs.reset();
+        leases.reset();
         agents.reset();
     }
     static bool fail(const QString &error)
@@ -909,7 +915,8 @@ private slots:
         Controller controller;
         QVERIFY(controller.start());
         const QList<Route> routes =
-            apiRoutes(*controller.agents, *controller.jobs);
+            apiRoutes(*controller.agents, *controller.jobs,
+                      *controller.leases);
         QVERIFY(routes.size() >= 2);
         for (const Route &route : routes) {
             const bool health = route.pattern == kHealth;
@@ -943,7 +950,8 @@ private slots:
             for (const QString &method : path.value().toObject().keys())
                 documented += method.toUpper() + ' ' + path.key();
         for (const Route &route :
-             apiRoutes(*controller.agents, *controller.jobs))
+             apiRoutes(*controller.agents, *controller.jobs,
+                      *controller.leases))
             served +=QString::fromLatin1(route.method) + ' ' + route.pattern;
         documented.sort();
         served.sort();
@@ -1041,7 +1049,8 @@ private slots:
         Controller controller;
         QVERIFY(controller.start());
         AuditLog closed;    // never opened: nothing can be written in it
-        HttpApi api(apiRoutes(*controller.agents, *controller.jobs),
+        HttpApi api(apiRoutes(*controller.agents, *controller.jobs,
+                      *controller.leases),
                     controller.store, closed, localLimits());
         QString error;
         QVERIFY(!api.listen(QHostAddress::LocalHost, 0, std::nullopt, &error));
@@ -4347,6 +4356,161 @@ private slots:
         QCOMPARE(ended.at(0).value("result").toString(), "lost");
         QCOMPARE(auditEvents(dir.path() + "/data/audit", "job_started").size(),
                  1);
+    }
+
+    // --- Leases -----------------------------------------------------------
+
+    // Who gets to them, and what only HTTP has
+    void leaseRoutes()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.times.beatMs = 600000;
+        controller.leaseCaps.perMinute = 1;
+        controller.leaseCaps.closeMs = 100;
+        QVERIFY(controller.start());
+        const QString agent = addDrone(controller, drone);
+        const QByteArray viewer = controller.key(Role::Viewer);
+        const QByteArray owner = controller.key(Role::Operator);
+        const QByteArray other = controller.key(Role::Operator);
+        const QByteArray ports = "/api/v1/ports/" + agent.toLatin1();
+        const QByteArray first = ports + ":1/leases";
+        const auto leases = [&] {
+            return objectOf(send(controller, "GET", "/api/v1/leases", viewer))
+                .value("leases").toArray();
+        };
+
+        QCOMPARE(send(controller, "POST", first, viewer).status, 403);
+        QCOMPARE(send(controller, "POST", first, owner, "{}").status, 413);
+        QCOMPARE(send(controller, "POST", first + "?ttl_sec=4", owner).status,
+                 400);
+        const HttpReply made =
+            send(controller, "POST", first + "?ttl_sec=300", owner);
+        QVERIFY2(made.status == 202, made.body.constData());
+        const QByteArray lease = "/api/v1/leases/"
+            + objectOf(made).value("id").toString().toLatin1();
+        QCOMPARE(leases().size(), 1);
+
+        const HttpReply over =
+            send(controller, "POST", ports + ":2/leases", owner);
+        QCOMPARE(over.status, 429);
+        QCOMPARE(codeOf(over), "too_many_leases");
+        QVERIFY2(over.header("Retry-After").toInt() >= 1,
+                 over.head.constData());
+
+        QCOMPARE(send(controller, "DELETE", lease, viewer).status, 403);
+        QCOMPARE(send(controller, "DELETE", lease, other).status, 403);
+        QCOMPARE(send(controller, "DELETE", lease, owner).status, 202);
+        QTRY_VERIFY_WITH_TIMEOUT(leases().isEmpty(), 30000);
+        QCOMPARE(send(controller, "DELETE", lease, owner).status, 404);
+    }
+
+    void agentWithLeaseIsNotDeleted()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.times.beatMs = 600000;
+        controller.leaseCaps.closeMs = 100;
+        QVERIFY(controller.start());
+        const QString agent = addDrone(controller, drone);
+        const QByteArray key = controller.key(Role::Admin);
+        drone.change([&drone] { drone.slowMs["acquireLease"] = 500; });
+        const HttpReply made = send(controller, "POST",
+            "/api/v1/ports/" + agent.toLatin1() + ":1/leases", key);
+        QCOMPARE(made.status, 202);
+        const QByteArray path = QByteArray(kAgents) + '/' + agent.toLatin1();
+        const auto state = [&controller] {
+            return controller.leases->list().body.value("leases").toArray()
+                .at(0).toObject().value("state").toString();
+        };
+        const auto refused = [&] {
+            const HttpReply reply = send(controller, "DELETE", path, key);
+            return reply.status == 409 && codeOf(reply) == "agent_in_use";
+        };
+
+        QCOMPARE(state(), "pending");
+        QVERIFY(refused());
+        QTRY_COMPARE_WITH_TIMEOUT(state(), "active", 30000);
+        QVERIFY(refused());
+        QCOMPARE(agentList(controller).size(), 1);
+        QCOMPARE(send(controller, "DELETE", "/api/v1/leases/"
+            + objectOf(made).value("id").toString().toLatin1(), key).status,
+            202);
+        QTRY_VERIFY_WITH_TIMEOUT(!drone.isLeased(1), 30000);
+        QCOMPARE(send(controller, "DELETE", path, key).status, 204);
+    }
+
+    // The lease_id of drone and its token: in no answer, file of the log or
+    // stderr, and the lease_id in no file at all
+    void leaseSecretNeverReturned()
+    {
+        FakeDrone drone;
+        drone.token = kToken;
+        QVERIFY(drone.start());
+        QTemporaryDir dir;
+        const QString config = writeIni(dir, ini(freePort()));
+        const Run made = runController({"key", "create", "--role", "admin",
+                                        "--label", "a", "--config", config});
+        QVERIFY2(made.exitCode == 0, made.dump().constData());
+        const QByteArray key = made.doc().value("key").toString().toLatin1();
+
+        QByteArray seen;
+        {
+            Serve serve;
+            QVERIFY2(serve.start(config), serve.err.constData());
+            const quint16 port = readSettingsPort(config);
+            const auto call = [&](const QByteArray &method,
+                                  const QByteArray &path,
+                                  const QByteArray &body = {}) {
+                Client client(port);
+                client.send(request(method, path, key, body));
+                const HttpReply reply = client.read();
+                seen += reply.head + reply.body;
+                return reply;
+            };
+            const auto leases = [&call] {
+                return call("GET", "/api/v1/leases").body;
+            };
+            const HttpReply agent =
+                call("POST", kAgents, addBody(drone.address(), kToken));
+            QCOMPARE(agent.status, 201);
+            const QByteArray id =
+                objectOf(agent).value("id").toString().toLatin1();
+            QTRY_VERIFY_WITH_TIMEOUT(
+                call("GET", "/api/v1/ports?agent_id=" + id).body
+                    .contains("eth-fake0"), 30000);
+            const QByteArray first = "/api/v1/ports/" + id + ":1/leases";
+            const HttpReply asked = call("POST", first);
+            QCOMPARE(asked.status, 202);
+            QTRY_VERIFY_WITH_TIMEOUT(leases().contains("\"active\""), 30000);
+            QCOMPARE(call("POST", first + "?ttl_sec=300").status, 202);
+            QTRY_VERIFY_WITH_TIMEOUT(
+                drone.calls("acquireLease") == 3, 30000);
+            drone.change([&drone] { drone.holders[2] = "ana"; });
+            QCOMPARE(call("POST", "/api/v1/ports/" + id + ":2/leases").status,
+                     202);
+            QTRY_VERIFY_WITH_TIMEOUT(leases().contains("port_leased"), 30000);
+            const QByteArray lease = "/api/v1/leases/"
+                + objectOf(asked).value("id").toString().toLatin1();
+            // What cannot be written is told on stderr
+            QFile log(dir.path() + "/data/audit/audit-000001.jsonl");
+            QVERIFY(log.open(QIODevice::Append) && log.write("x") == 1);
+            log.close();
+            QCOMPARE(call("DELETE", lease).status, 202);
+            QTRY_VERIFY_WITH_TIMEOUT(!drone.isLeased(1), 30000);
+            QTRY_VERIFY_WITH_TIMEOUT(
+                (serve.err += serve.process.readAllStandardError())
+                    .contains("cannot be logged"), 30000);
+            seen += serve.err + serve.process.readAllStandardOutput();
+        }
+        QVERIFY(drone.tokensSent().contains(QByteArray(kToken)));
+        QVERIFY(!seen.contains(FakeDrone::kFakeLeaseId));
+        QVERIFY(!seen.contains(kToken));
+        QVERIFY(!keptIn(dir.path(), FakeDrone::kFakeLeaseId));
+        QVERIFY(!keptIn(dir.path() + "/data/audit", kToken));
+        QVERIFY(keptIn(dir.path() + "/data/audit", "lease_requested"));
     }
 
     void keyWorksWhileServing()

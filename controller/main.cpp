@@ -21,6 +21,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "apikeys.h"
 #include "httpapi.h"
 #include "jobmanager.h"
+#include "leasemanager.h"
 #include "settings.h"
 #include "store.h"
 
@@ -30,6 +31,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -253,10 +255,11 @@ int main(int argc, char *argv[])
     AgentRegistry agents(store, log);
     if (!agents.load(&error))
         return fail(Input, error);
+    LeaseManager leases(log, agents);
     JobManager jobs(store, log, agents, settings->jobs);
     if (!jobs.load(&error))
         return fail(Input, error);
-    HttpApi api(apiRoutes(agents, jobs), store, log,
+    HttpApi api(apiRoutes(agents, jobs, leases), store, log,
                 limitsFor(settings->address));
     if (!api.listen(settings->address, settings->port, settings->tls, &error))
         return fail(Input, QString("cannot listen on %1 port %2: %3")
@@ -286,6 +289,10 @@ int main(int argc, char *argv[])
             .arg(settings->tls ? "https" : "http", host)
             .arg(api.port()));
     const int code = app.exec();
-    jobs.close();   // before 'api' goes: "closed" is the last line of the log
+    // Both before 'api' goes: "closed" is the last line of the log. The jobs
+    // first, and the leases in what is left of the same time
+    const QDeadlineTimer closing(JobCaps().closeMs);
+    jobs.close();
+    leases.close(int(closing.remainingTime()));
     return code;
 }

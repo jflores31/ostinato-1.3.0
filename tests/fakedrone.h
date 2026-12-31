@@ -257,14 +257,22 @@ public:
         } else {
             response->set_error_code(refusal.toStdString());
         }
+        if (lostLeaseReplies > 0 && !request->has_lease_id()) {
+            --lostLeaseReplies;     // taken, and nobody is told
+            unanswered_.append({controller, done});
+            return;
+        }
         done->Run();
     }
 
-    void releaseLease(::google::protobuf::RpcController *,
+    void releaseLease(::google::protobuf::RpcController *controller,
                       const ::OstProto::LeaseRequest *request,
                       ::OstProto::Ack *response,
                       ::google::protobuf::Closure *done) override
     {
+        if (!request->take_away()
+                && !answers("releaseLease", controller, done))
+            return;
         QMutexLocker lock(&mutex_);
         if (request->take_away()) { // somebody else's lease, by port
             for (const auto &id : request->port_id()) {
@@ -731,6 +739,7 @@ public:
     QString takeAwayAt;         // the call that finds the lease taken away
     bool takeAwayStops{false};  // and the ports stopped with it
     bool refuseRenew{false};
+    int lostLeaseReplies{0};    // of the next acquisitions
     int buildMs{0};             // how long build() takes
     QString startError;         // of startTransmit, which starts anyway
     bool ignoresStop{false};    // stopTransmit says yes and the port goes on

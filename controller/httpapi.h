@@ -59,6 +59,7 @@ struct ApiReply
 {
     int status = 200;
     QJsonObject body;
+    int retryAfterSec = 0;  // 0: no Retry-After
 };
 
 struct Route
@@ -87,9 +88,11 @@ ApiReply apiError(int status, const char *code, const char *message,
 
 class AgentRegistry;
 class JobManager;
+class LeaseManager;
 
-// The routes of the Controller. 'agents' and 'jobs' have to outlive them
-QList<Route> apiRoutes(AgentRegistry &agents, JobManager &jobs);
+// The routes of the Controller. What they are given has to outlive them
+QList<Route> apiRoutes(AgentRegistry &agents, JobManager &jobs,
+                       LeaseManager &leases);
 
 // An address as the log has it: an IPv4 one inside IPv6 is written as IPv4
 QString logAddress(const QHostAddress &address);

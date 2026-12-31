@@ -582,6 +582,17 @@ target_compile_definitions(tst_jobmanager PRIVATE
 # Runs that wait, as those of tst_scenariorunner
 set_tests_properties(tst_jobmanager PROPERTIES TIMEOUT 600)
 
+# The port leases of the Controller against FakeDrone, without HTTP
+ost_add_test(tst_leasemanager
+    SOURCES fakedrone.h linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/leasetable.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc ${PROJECT_SOURCE_DIR}/server
+    LIBS ostcontroller ostrunner ostproto pbrpc ostversion Qt6::Network Qt6::Sql)
+target_compile_definitions(tst_leasemanager PRIVATE
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
+# Terms of 5 s that run out, and drones that do not answer
+set_tests_properties(tst_leasemanager PROPERTIES TIMEOUT 600)
+
 # Not a test: a tshark that sleeps or fails, for tst_pdmlimport (FAKE_TSHARK_MODE)
 add_executable(faketshark faketshark.cpp)
 

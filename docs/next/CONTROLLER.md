@@ -2,7 +2,7 @@
 
 An optional program with a REST API for programs that use Ostinato. The GUI, `ostinato-cli` and drone work without it. The reasons are in [ADR-0006](ADR-0006-controller.md); what it protects from is in [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
-**What it does today (OST-502b, OST-503, OST-504a):** it lets a client in with a key, checks the role of the key, knows a list of drones (whether each one answers, its ports and what it can do), and **runs jobs: a scenario that is checked, sent, stopped and reported**. Live events arrive with OST-505b.
+**What it does today (OST-502b, OST-503, OST-504a, OST-504c):** it lets a client in with a key, checks the role of the key, knows a list of drones (whether each one answers, its ports and what it can do), **leases ports**, and **runs jobs: a scenario that is checked, sent, stopped and reported**. Live events arrive with OST-505b.
 
 ## Start it
 
@@ -42,8 +42,8 @@ With a key it does not know, a value that is not valid or a file it cannot read,
 | Role | May |
 |---|---|
 | `viewer` | read |
-| `operator` | also make, start and stop jobs, anybody's |
-| `admin` | also add, change and remove agents, delete jobs, and go over the limits |
+| `operator` | also make, start and stop jobs, anybody's; and lease ports, and release its own leases |
+| `admin` | also add, change and remove agents, delete jobs, go over the limits, and release any lease |
 
 - `key create --role <role> --label <text> [--days N]`: 90 days if you do not say, from 1 to 3650. The label has up to 64 characters.
 - `key list`: id, role, label and dates of each key, never the key.
@@ -64,6 +64,9 @@ With a key it does not know, a value that is not valid or a file it cannot read,
 | `DELETE /api/v1/agents/{id}` | `admin` | 204 |
 | `GET /api/v1/agents/{id}/capabilities` | `viewer` | what drone says of itself and of each port |
 | `GET /api/v1/ports?agent_id=<id>` | `viewer` | its ports; `agent_id` is needed |
+| `POST /api/v1/ports/{id}/leases?ttl_sec=` | `operator` | 202 and the lease, without waiting for drone |
+| `GET /api/v1/leases` | `viewer` | the leases asked for through this Controller |
+| `DELETE /api/v1/leases/{id}` | `operator` | 202 and the lease |
 | `POST /api/v1/scenarios/validate` | `viewer` | 200 with `warnings`, or 422 with `issues`; nothing is kept |
 | `POST /api/v1/jobs` | `operator` | 201 and the job, a `draft` |
 | `GET /api/v1/jobs?limit=&before=` | `viewer` | the jobs, newest first, 100 at most; `before` is the id of the last one you have |
@@ -126,6 +129,34 @@ curl -H "Authorization: Bearer <key>" -d '{"address": "127.0.0.1:7878", "token":
 - **A hostile answer under 1 MiB still takes up to 205 MiB of memory while it is read** (measured, for one agent), and several agents add up: 64 hostile ones at once went over 6 GB, where the measurement was stopped.
 - On a computer that you share, use `tls_pin` for its own drone too: while drone is stopped, another user can listen on its port, and would get the token at the next attempt.
 - An `admin` can make the Controller connect to any address and port it reaches. The API gives back only the code of the error, never what was answered.
+
+## Port leases
+
+A lease ([SAFETY.md](SAFETY.md)) keeps a port for you between two requests: drone takes no change to it from anybody else, and stops it when the lease ends. The id of the port is the one of `GET /ports`:
+
+```
+curl -H "Authorization: Bearer <key>" -X POST "http://127.0.0.1:7880/api/v1/ports/<agent>:1/leases?ttl_sec=120"
+curl -H "Authorization: Bearer <key>" http://127.0.0.1:7880/api/v1/leases
+curl -H "Authorization: Bearer <key>" -X DELETE http://127.0.0.1:7880/api/v1/leases/<id>
+```
+
+- **`ttl_sec`** is 60 if you do not say, from 5 to 300. **Nobody renews it for you:** ask again for the same port, with the same key, before `expires`. If you forget it, it ends by itself.
+- No route waits for drone: the answer is the lease as it is at that moment, and `GET /leases` says how it went.
+
+| `state` | |
+|---|---|
+| `pending` | drone has not answered yet |
+| `active` | the port is yours until `expires`. If a renewal fails, it stays like this with its `error`, and `expires` says until when |
+| `releasing` | it was released, and drone has not said yes. If drone does not answer, it stays here with its `error` until it expires: the port is still taken there. `DELETE` again tries again |
+| `failed` | drone did not give it, and `error.code` says why: `port_leased` (with who has it), `port_busy`, `leases_unsupported`, `unreachable`... |
+| `lost` | it was active and it ended: it expired, or somebody took it away |
+
+- One that is released is gone from the list. `failed` and `lost` stay 5 minutes, or until the same key asks for the port again; `DELETE` takes them off the list.
+- **It belongs to the key that asked for it.** Another key gets 409 `port_reserved`, and cannot release it unless it is an `admin`. The other clients of drone see the owner `controller lease` and the first 8 characters of its id.
+- Answers of `POST`: 404 if there is no such port; 409 `agent_not_ready` if drone has not told its ports yet, `agent_refused_token` if it refused the token, `lease_not_ready` while your lease of that port is being released; **429 `too_many_leases`** with 256 leases, with 16 drones being asked at once, or after 60 new ones of a key in a minute. `Retry-After` says how long to wait. Releasing is never refused for lack of room: it waits for its turn.
+- **If the answer of drone to a new lease is lost**, it is `failed` with `connection_lost`, and drone may hold the port for up to 30 s: nobody knows the id it gave.
+- An agent with a `pending` or `active` lease is not removed (409 `agent_in_use`).
+- **They are kept only in memory.** When the Controller closes, after the jobs, it releases them in what is left of the same 10 s; what is not released, and all of them if the Controller dies, ends at its `expires`.
 
 ## Jobs
 
@@ -227,14 +258,15 @@ Without a proxy, in a network you trust: an address in `Server/Address` and a ce
 |---|---|
 | `controller.db` | SQLite: the keys (their SHA-256, role, label and dates) and the agents, **with the tokens of the drones in clear text**, and the jobs. A token that is changed or removed does not stay in the file. A database of a newer version is not opened |
 | `jobs/` | a folder for each job, with its scenario and its report. Deleting the job deletes the files it made there, and the folder if nothing else is in it |
-| `audit/` | the log of `serve`: `opened` when it started, `closed` when it stopped, each key it refused, with the reason and the address, `agent_add`, `agent_change`, `agent_remove`, `job_created`, `job_started` and `job_deleted`, written **before** each of them is done, with the id of the key that asked, and `job_stop_requested` and `job_ended` |
+| `audit/` | the log of `serve`: `opened` when it started, `closed` when it stopped, each key it refused, with the reason and the address, `agent_add`, `agent_change`, `agent_remove`, `lease_requested`, `job_created`, `job_started` and `job_deleted`, written **before** each of them is done, with the id of the key that asked, and `lease_ended`, `job_stop_requested` and `job_ended` |
 | `audit-keys/` | the log of `key create` and `key revoke`, written **before** each of them is done |
 
 - **Only the user of the Controller can read it. With a folder that others can reach it does not start**, nor do the `key` commands. On Windows it looks at the owner and the permissions of the folder and of `controller.db`: only the user, the administrators and SYSTEM may be there. Let the Controller make the folder, or take the others out of its permissions.
 - On Windows, the folder that the Controller makes leaves out the administrators and SYSTEM too: a backup program has to use its backup privilege, and an administrator has to take ownership.
 - The audit log is always on; if it cannot be opened, the Controller does not start. It is the one of drone, and what it is good for is in [SAFETY.md](SAFETY.md). `ostinato-cli audit verify <folder>` checks each of the two folders.
 - **The entries of a job** have the key, the SHA-256 of the scenario, the drones and ports, whether it goes over the limits, and how it ended. If `job_started` cannot be written, the job does not start (503). Each one has its `job_ended`, also after the Controller died: it is written when it starts again, as `lost` and with the code `found_at_start`. If the database could not be written when the job ended there are two, and the first one is right. If the log cannot be written when a job ends, the traffic stops all the same and the program says it on the standard error.
-- Refused keys are at most 60 entries a minute, with a count of the rest. No key, nor its SHA-256, nor the token or the pin of a drone, is ever in the log.
+- **The entries of a lease** have the key and the port. If `lease_requested` cannot be written, drone is not asked (503). Each one has its `lease_ended`, with `released`, `failed` or `lost`, a code, and who released it; but not if the Controller died, because no file remembers the leases. Renewals are not written.
+- Refused keys are at most 60 entries a minute, with a count of the rest. No key, nor its SHA-256, nor the token or the pin of a drone, nor the id that drone gives a lease, is ever in the log.
 - Another program that runs as the same user can read all of it.
 
 ## What it does not do

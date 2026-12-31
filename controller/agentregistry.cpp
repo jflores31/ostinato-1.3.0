@@ -501,8 +501,17 @@ std::optional<AgentRegistry::Link> AgentRegistry::link(
     for (const auto &agent : agents_)
         if (agent->config.address == address)
             return Link{agent->config.id, authOf(agent->config),
-                        agent->known().error == "auth_failed"};
+                        agent->known().error == "auth_failed", address};
     return std::nullopt;
+}
+
+std::optional<AgentRegistry::Link> AgentRegistry::linkOf(
+    const QString &id) const
+{
+    const int at = indexOf(id);
+    if (at < 0)
+        return std::nullopt;
+    return link(agents_[at]->config.address);
 }
 
 AgentRegistry::PortCopy AgentRegistry::portCopy(const QString &address,

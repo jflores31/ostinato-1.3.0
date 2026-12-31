@@ -206,6 +206,15 @@ A lease (OST-505, [ADR-0006](ADR-0006-controller.md), decision 2) reserves ports
 - **What a job asks of the runner that the CLI does not:** a lease or no run (`requireLease`), 5 s for each call (`callTimeoutMs`), the rate limit (`maxBitsPerSec`), and the counters of its own streams only, 1000 at a time (`ownStreamsOnly`), because no answer of drone may be over 1 MiB.
 - **How the runner stops** (`stopPorts()`): one call for each drone with all its ports; those of the external engines last, with 20 s, because they are slow and not mute. A drone that has not answered once is not waited for again: its lease ends by itself. One without leases, which nothing else would stop, is asked once more, the last.
 
+## Port leases of the Controller
+
+`LeaseManager` (`controller/leasemanager.*`, OST-504c, [ADR-0006](ADR-0006-controller.md)); what a client sees is in [CONTROLLER.md](CONTROLLER.md#port-leases).
+
+- **Threads.** The table is in the main thread and only in memory. Each request to a drone is a short `QThread` with a `DroneClient` of its own, which gets a copy of what it needs and leaves its result; the main thread reads it once the thread has ended (`LeaseManager::take()`). A lease has one request at a time, and `next` says what comes after it. A release waits for its turn and goes before the renewals (`pump()`).
+- **The Controller never believes in a lease for longer than drone:** the term counts from before drone is asked, and a renewal without an answer leaves the end that comes first.
+- **A new lease is asked for 30 s, and then renewed with the term that was asked for,** in the same connection: only drone knows the `lease_id` of an answer that is lost, so nobody could release it.
+- **The `lease_id` leaves the Controller for drone only.** `rpcRedactedDebugString()` hides it in the log of the RPC.
+
 ## Who gets in
 
 OST-507c; what it does for whoever runs drone is in [SAFETY.md](SAFETY.md#who-gets-in).
