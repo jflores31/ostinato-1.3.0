@@ -268,6 +268,11 @@ private:
     QString reason_;
 };
 
+bool connected(const QPointer<QTcpSocket> &socket)
+{
+    return socket && socket->state() == QAbstractSocket::ConnectedState;
+}
+
 // A Store with a key, the events, and a server that upgrades what comes
 struct Rig
 {
@@ -367,18 +372,33 @@ struct Rig
                                       kWaitMs)
             ? tcp : nullptr;
     }
-    // Until something is left to be sent to it: the buffers of the system full
+    // Until something stays unsent in 50 looks: the buffers of the system full.
+    // One look is not enough: what the system still takes leaves a moment later
     bool stopsReading(RawClient &client, const QPointer<QTcpSocket> &tcp,
                       const QString &job)
     {
+        // Both: with its slot it would go on byte by byte, and each wait with it
         client.socket->setReadBufferSize(1);
+        QObject::disconnect(client.socket.get(), &QTcpSocket::readyRead,
+                            nullptr, nullptr);
         const QJsonArray big{QString(512 * 1024, 'x')};
         const QDateTime from = QDateTime::currentDateTimeUtc();
-        for (int i = 0; i < 100; ++i) {
-            events->sendStats(job, big, from.addMSecs(i));
-            QCoreApplication::processEvents();
+        const QDeadlineTimer limit(kWaitMs);
+        int looks = 0;
+        for (int i = 0; looks < 50; ++i) {
+            if (!connected(tcp))
+                return fail("the connection is gone");
+            if (limit.hasExpired())
+                return fail("nothing stays unsent");
+            if (unsentBytes(tcp) > 0) {
+                ++looks;
+            } else {
+                events->sendStats(job, big, from.addMSecs(i));
+                looks = 0;
+            }
+            QTest::qWait(10);
         }
-        return tcp && unsentBytes(tcp) > 0;
+        return true;
     }
     QTcpSocket *add(WsClient &client, const QString &job = "job",
                     const QString &with = {})
@@ -392,11 +412,6 @@ struct Rig
             ? tcp : nullptr;
     }
 };
-
-bool connected(const QPointer<QTcpSocket> &socket)
-{
-    return socket && socket->state() == QAbstractSocket::ConnectedState;
-}
 
 } // namespace
 
