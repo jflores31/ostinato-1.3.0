@@ -120,6 +120,13 @@ QString reasonOf(const QString &note)
     return note.mid(note.indexOf(": ") + 2).chopped(1);
 }
 
+// Why a port of a server is not started while the TCP connections of 'port' run
+QString takenByAstf(int port)
+{
+    return QString("the TCP connections of port %1 take the whole server")
+        .arg(port);
+}
+
 QJsonArray arrayOf(const QList<int> &ports)
 {
     QJsonArray array;
@@ -327,35 +334,42 @@ void MyService::logCapture(const char *event, int portId,
 }
 
 bool MyService::logStart(int portId,
-    ::google::protobuf::RpcController *controller, QString *error)
+    ::google::protobuf::RpcController *controller,
+    const OstProto::AstfProfile *astf, QString *error)
 {
     if (!audit_)
         return true;
 
     AbstractPort *port = portInfo[portId];
-    OstProto::Port config;
-    port->protoDataCopyInto(&config);
-    int streams = 0;
-    const QString hash = streamsSha256(port, &streams);
+    TrafficBackend *backend = PortManager::instance()->backend(portId);
 
-    // Null: drone does not read the frames of this port
-    QJsonValue first, targets, more, nonIp, unreadable;
-    if (const TargetSummary *to = port->targetSummary()) {
-        if (!to->first.isEmpty())
-            first = to->first;
-        targets = to->targets.size();
-        more = to->more;
-        nonIp = to->nonIp.size();
-        unreadable = to->unreadable.size();
+    // Null: of TCP connections; the last five, also where drone does not read
+    // the frames of the port
+    QJsonValue mode, streams, hash, first, targets, more, nonIp, unreadable;
+    if (!astf) {
+        OstProto::Port config;
+        port->protoDataCopyInto(&config);
+        mode = config.transmit_mode() == OstProto::kInterleavedTransmit
+                   ? "interleaved" : "sequential";
+        int count = 0;
+        hash = streamsSha256(port, &count);
+        streams = count;
+        if (const TargetSummary *to = port->targetSummary()) {
+            if (!to->first.isEmpty())
+                first = to->first;
+            targets = to->targets.size();
+            more = to->more;
+            nonIp = to->nonIp.size();
+            unreadable = to->unreadable.size();
+        }
     }
 
     QJsonObject fields{
         {"port", portId},
         {"port_name", QString::fromUtf8(port->name())},
         {"engine",
-            PortManager::instance()->backend(portId)->capabilities().engineId},
-        {"mode", config.transmit_mode() == OstProto::kInterleavedTransmit
-                     ? "interleaved" : "sequential"},
+            astf ? "trex-astf" : backend->capabilities().engineId},
+        {"mode", mode},
         {"streams", streams},
         {"streams_sha256", hash},
         {"first_target", first},
@@ -363,6 +377,17 @@ bool MyService::logStart(int portId,
         {"more_targets", more},
         {"non_ip", nonIp},
         {"unreadable", unreadable}};
+    if (astf) {
+        fields.insert("ports", arrayOf(backend->astfPorts()));
+        fields.insert("astf", QJsonObject{
+            {"client_net", QString::fromStdString(astf->client_net())},
+            {"server_net", QString::fromStdString(astf->server_net())},
+            {"connections_per_sec", astf->connections_per_sec()},
+            {"duration_sec", astf->duration_sec()},
+            {"request_bytes", qint64(astf->request_bytes())},
+            {"response_bytes", qint64(astf->response_bytes())},
+            {"server_port", qint64(astf->server_port())}});
+    }
     const QString client = clientOf(controller);
     if (!client.isEmpty())
         fields.insert("client", client);
@@ -1189,7 +1214,17 @@ void MyService::startTransmit(::google::protobuf::RpcController* controller,
     // XXX: clear stream stats on ALL ports in user provided list before
     // starting Tx on any of them
     const QList<int> portIds = uniqueIds(request->port_id());
-    QList<int> refused;     // by their lease: nothing of them is touched
+    // Under the write lock of the port: why it is not started; empty if it may
+    const auto refusalOf = [this, controller, response](int portId) {
+        QString refusal = leaseRefusal(portId, controller, response);
+        const int astf =
+            PortManager::instance()->backend(portId)->astfPort();
+        if (refusal.isEmpty() && astf >= 0)
+            refusal = QString("Port %1: ").arg(portId) + takenByAstf(astf)
+                + "\n";
+        return refusal;
+    };
+    QList<int> refused;     // nothing of them is touched
     for (int portId : portIds)
     {
         if ((portId < 0) || (portId >= portInfo.size())) {
@@ -1201,7 +1236,7 @@ void MyService::startTransmit(::google::protobuf::RpcController* controller,
         }
 
         portLock[portId]->lockForWrite();
-        const QString refusal = leaseRefusal(portId, controller, response);
+        const QString refusal = refusalOf(portId);
         if (!refusal.isEmpty()) {
             logRefused(portId, controller, reasonOf(refusal));
             portLock[portId]->unlock();
@@ -1227,8 +1262,8 @@ void MyService::startTransmit(::google::protobuf::RpcController* controller,
 
         BackendResult result;
         portLock[portId]->lockForWrite();
-        // Asked again: the lease may have changed since the first pass
-        const QString refusal = leaseRefusal(portId, controller, response);
+        // Asked again: it may have changed since the first pass
+        const QString refusal = refusalOf(portId);
         if (!refusal.isEmpty()) {
             logRefused(portId, controller, reasonOf(refusal));
             portLock[portId]->unlock();
@@ -1241,45 +1276,8 @@ void MyService::startTransmit(::google::protobuf::RpcController* controller,
         // A port that transmits is left alone: its packet list is in use
         if (backend->state() != JobState::Running) {
             logStop(portId);    // a transmit that is over goes before the next
-            result = backend->prepare();
-            if (!result.ok)
-                logRefused(portId, controller, result.error);
-            QString why;
-            if (result.ok && !logStart(portId, controller, &why))
-                result = {false, QString("the audit log cannot be written "
-                                         "(%1): nothing is sent").arg(why), {}};
-            if (result.ok) {
-                // What was asked of the transmit before is not of this one:
-                // taken back before it starts, never after, as a lease that
-                // breaks may have asked this one by then
-                {
-                    QMutexLocker lock(&stopLock_);
-                    cut = isLimit(stopAsked_.at(portId).result);
-                    stopAsked_[portId] = {};
-                    txDeadline_[portId] = 0;
-                    portInfo[portId]->setStopWanted(false);
-                    starting_[portId] = true;
-                }
-                if (cut)    // still told if this one does not start
-                    txCut_[portId] = true;
-                const BackendResult started = backend->start();
-                {
-                    QMutexLocker lock(&stopLock_);
-                    starting_[portId] = false;
-                }
-                if (!started.ok) {
-                    result = started;
-                    logStop(portId, started.error);
-                } else {
-                    // Only here: Safety/MaxDuration counts from a start
-                    txCut_[portId] = false;
-                    if (safety_.maxTransmitSeconds)
-                        txDeadline_[portId] = transmitDeadline();
-                    startNo_[portId]++;
-                    if (backend->isStarting())
-                        starting.append({portId, startNo_.at(portId)});
-                }
-            }
+            result = startPrepared(portId, backend->prepare(), controller,
+                                   &starting, &cut);
         }
         portLock[portId]->unlock();
         if (cut) {
@@ -1307,6 +1305,152 @@ void MyService::startTransmit(::google::protobuf::RpcController* controller,
     else
         response->set_status(OstProto::Ack::kRpcSuccess);
 
+    done->Run();
+}
+
+BackendResult MyService::startPrepared(int portId, BackendResult prepared,
+    ::google::protobuf::RpcController *controller,
+    QList<std::pair<int, int>> *starting, bool *cut,
+    const OstProto::AstfProfile *astf)
+{
+    TrafficBackend *backend = PortManager::instance()->backend(portId);
+    BackendResult result = prepared;
+    if (!result.ok)
+        logRefused(portId, controller, result.error);
+    QString why;
+    if (result.ok && !logStart(portId, controller, astf, &why))
+        result = {false, QString("the audit log cannot be written "
+                                 "(%1): nothing is sent").arg(why), {}};
+    if (!result.ok)
+        return result;
+
+    // What was asked of the transmit before is not of this one: taken back
+    // before it starts, never after, as a lease that breaks may have asked this
+    // one by then
+    {
+        QMutexLocker lock(&stopLock_);
+        *cut = isLimit(stopAsked_.at(portId).result);
+        stopAsked_[portId] = {};
+        txDeadline_[portId] = 0;
+        portInfo[portId]->setStopWanted(false);
+        starting_[portId] = true;
+    }
+    if (*cut)   // still told if this one does not start
+        txCut_[portId] = true;
+    const BackendResult started = backend->start();
+    {
+        QMutexLocker lock(&stopLock_);
+        starting_[portId] = false;
+    }
+    if (!started.ok) {
+        logStop(portId, started.error);
+        return started;
+    }
+    // Only here: Safety/MaxDuration counts from a start
+    txCut_[portId] = false;
+    if (safety_.maxTransmitSeconds)
+        txDeadline_[portId] = transmitDeadline();
+    startNo_[portId]++;
+    if (backend->isStarting())
+        starting->append({portId, startNo_.at(portId)});
+    return result;
+}
+
+void MyService::startAstf(::google::protobuf::RpcController* controller,
+    const ::OstProto::AstfRequest* request,
+    ::OstProto::Ack* response,
+    ::google::protobuf::Closure* done)
+{
+    qDebug("In %s", Q_FUNC_INFO);
+
+    PortManager *manager = PortManager::instance();
+    const int portId = int(request->port_id().id());
+    QList<int> ports;   // of the server: the connections take all of them
+    QString refusal;    // why it is not started
+    if ((portId < 0) || (portId >= portInfo.size())) {
+        refusal = "invalid port";
+    } else {
+        QReadLocker lock(portLock[portId]);
+        ports = manager->backend(portId)->astfPorts();
+        if (ports.isEmpty())
+            refusal = "its engine has no TCP connections";
+    }
+    if (!refusal.isEmpty())
+        logRefused(portId, controller, refusal);
+
+    QList<std::pair<int, int>> starting;
+    bool cut = false;
+    if (refusal.isEmpty()) {
+        if (!ports.contains(portId))
+            ports.append(portId);
+        std::sort(ports.begin(), ports.end());  // the order of the locks
+        std::deque<QWriteLocker> locks;
+        for (int id : std::as_const(ports))
+            locks.emplace_back(portLock[id]);
+
+        // Connection 0: who lost a lease of another port has nothing to release
+        const auto leased = std::find_if(ports.cbegin(), ports.cend(),
+            [this, portId](int id) {
+                return id != portId
+                    && leases_.access(id, 0) != LeaseTable::Access::Free;
+            });
+        const auto sending = std::find_if(ports.cbegin(), ports.cend(),
+            [this](int id) { return portInfo[id]->isTransmitOn(); });
+        QString lost;
+        if (leases_.access(portId, connectionOf(controller))
+                == LeaseTable::Access::Free) {
+            response->set_error_code("lease_required");
+            refusal = "TCP connections need a lease of the port";
+        } else if (!(lost = leaseRefusal(portId, controller, response))
+                        .isEmpty()) {
+            refusal = reasonOf(lost);
+        } else if (leased != ports.cend()) {
+            response->set_error_code("port_leased");
+            refusal = QString("TCP connections take the whole server: port %1 "
+                              "has to be released").arg(*leased);
+        } else if (const int astf = manager->backend(portId)->astfPort();
+                   astf >= 0) {
+            refusal = takenByAstf(astf);
+        } else if (sending != ports.cend()) {
+            refusal = QString("port %1 is transmitting").arg(*sending);
+        }
+
+        if (!refusal.isEmpty()) {
+            logRefused(portId, controller, refusal);
+        } else {
+            for (int id : std::as_const(ports)) {
+                if (id == portId)
+                    continue;
+                // Over, but maybe with its process and time limit still there
+                logStop(id);
+                manager->backend(id)->stop();
+                txDeadline_[id] = 0;
+            }
+            logStop(portId);
+            const BackendResult result = startPrepared(portId,
+                manager->backend(portId)->prepareAstf(request->profile()),
+                controller, &starting, &cut, &request->profile());
+            if (!result.ok)
+                refusal = result.error;
+        }
+    }
+
+    if (cut) {
+        printCut(portId, safety_.maxTransmitSeconds);
+        fflush(stderr);
+    }
+    QString notes;
+    if (!refusal.isEmpty())
+        notes = QString("Port %1: ").arg(portId) + refusal + "\n";
+    if (!starting.isEmpty())
+        notes += waitForEngines(starting, controller, response);
+
+    if (notes.isEmpty())
+        response->set_status(OstProto::Ack::kRpcSuccess);
+    else {
+        response->set_status(OstProto::Ack::kRpcError);
+        response->set_notes(notes.toStdString());
+    }
     done->Run();
 }
 
@@ -1391,6 +1535,8 @@ void MyService::stopTransmit(::google::protobuf::RpcController* controller,
 
     // All the ports are asked to stop first, so that they stop side by side
     QList<int> ports;
+    // Connections that take a port asked for: their port and its startNo_
+    QList<std::pair<int, int>> owners;
     for (int i = 0; i < request->port_id_size(); i++)
     {
         int portId;
@@ -1408,6 +1554,18 @@ void MyService::stopTransmit(::google::protobuf::RpcController* controller,
         PortManager::instance()->backend(portId)->requestStop();
         portLock[portId]->unlock();
         ports.append(portId);
+
+        const int owner =
+            PortManager::instance()->backend(portId)->astfPort();
+        if (owner < 0 || owner == portId)
+            continue;
+        QWriteLocker lock(portLock[owner]);
+        TrafficBackend *backend = PortManager::instance()->backend(owner);
+        if (backend->astfPort() != owner)   // ended meanwhile
+            continue;
+        logStopCause(owner, "stopped", clientOf(controller));
+        backend->requestStop();
+        owners.append({owner, startNo_.at(owner)});
     }
 
     for (int portId : std::as_const(ports))
@@ -1422,6 +1580,22 @@ void MyService::stopTransmit(::google::protobuf::RpcController* controller,
         if (!result.ok) {
             error = true;
             notes += QString("Port %1: ").arg(portId) + result.error + "\n";
+        }
+    }
+
+    // One that has started again since is not what was to be stopped
+    for (const auto &[owner, start] : std::as_const(owners))
+    {
+        QWriteLocker lock(portLock[owner]);
+        if (startNo_.at(owner) != start || ports.contains(owner))
+            continue;
+        logStopCause(owner, "stopped", clientOf(controller));
+        const BackendResult result =
+            PortManager::instance()->backend(owner)->stop();
+        logStop(owner);
+        if (!result.ok) {
+            error = true;
+            notes += QString("Port %1: ").arg(owner) + result.error + "\n";
         }
     }
 
@@ -1617,6 +1791,10 @@ void MyService::getStats(::google::protobuf::RpcController* /*controller*/,
                 || (!st->is_transmit_on()
                     && isLimit(askedToStop(portId).result))))
             txError = cutReason(safety_.maxTransmitSeconds);
+        const auto astf =
+            PortManager::instance()->backend(portId)->astfStats();
+        if (astf)
+            *s->mutable_astf() = *astf;
         portLock[portId]->unlock();
 
 #if 0

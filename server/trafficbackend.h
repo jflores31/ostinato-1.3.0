@@ -26,6 +26,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QList>
 #include <QString>
 
+#include <optional>
+
 enum class JobState { Draft, Validating, Preparing, Running, Stopping,
                       Completed, Failed, Cancelled };
 
@@ -101,6 +103,23 @@ public:
     virtual bool requestStop() { return false; }
     // why the last transmission broke; empty if it did not
     virtual QString failure() const { return {}; }
+
+    // TCP connections, for an engine that has them. A prepareAstf() is started
+    // with start()
+    virtual BackendResult prepareAstf(const OstProto::AstfProfile &)
+    {
+        return {false, "this engine has no TCP connections", {}};
+    }
+    // Ids of the ports that they take, all of one server; empty: it has none
+    virtual QList<int> astfPorts() const { return {}; }
+    // Id of the port whose connections take them now, or -1. Needs no lock of
+    // any port and does not wait
+    virtual int astfPort() const { return -1; }
+    // Of the last start of this port, if it was of connections
+    virtual std::optional<OstProto::AstfStats> astfStats() const
+    {
+        return std::nullopt;
+    }
 };
 
 #endif

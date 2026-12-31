@@ -34,14 +34,26 @@ QJsonObject trexStlJob(const QList<const StreamBase*> &streams,
                        OstProto::TransmitMode mode, QString *problem,
                        QString *code = nullptr);
 
+// What the backends of the ports of one TRex server share: TCP connections
+// (ASTF) take all of it
+struct TrexServer;
+
 // Port 'trexPort' of a TRex server
 class TrexStlBackend final : public ScriptBackend
 {
 public:
+    // server: that of the other ports of it; null: there are no others
     TrexStlBackend(EnginePort *port, const TrexSettings &settings,
-                   int trexPort);
+                   int trexPort, std::shared_ptr<TrexServer> server = {});
 
     EngineCapabilities capabilities() const override;
+    BackendResult start() override;
+    // Also while the connections of another port take the server
+    bool isTransmitting() const override;
+    BackendResult prepareAstf(const OstProto::AstfProfile &profile) override;
+    QList<int> astfPorts() const override;
+    int astfPort() const override;
+    std::optional<OstProto::AstfStats> astfStats() const override;
 
 protected:
     QByteArray makeJob(const QList<const StreamBase*> &streams,
@@ -52,6 +64,7 @@ protected:
 private:
     const TrexSettings settings_;
     const int trexPort_;
+    const std::shared_ptr<TrexServer> server_;
 };
 
 // The ports of Engines/TRex/* in drone.ini, numbered from firstId; none, with

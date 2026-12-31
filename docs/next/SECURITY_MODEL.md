@@ -106,6 +106,8 @@ Where the file lives (`server/drone_main.cpp:106-118`): if `drone.ini` exists ne
 
 ### What drone tells about its computer
 
+**A client can make drone open TCP connections with TRex** (`startAstf`, OST-504b), if `Engines/TRex/…` is set. What it sends is seven fields: two networks, five numbers. drone checks all of them (`validateAstf()`), writes the addresses of the job from the numbers and never from the text, and runs no more than the script it already runs for the streams. It needs a lease of the port, and it is refused with any limit of `Safety/` that drone could not keep. Without those limits, a client that drone accepts can open up to 10 000 000 connections a second between any two IPv4 networks that the TRex server reaches: use the token, TLS and `Safety/`.
+
 `ostinato-cli agents` asks drone for one JSON document (`agent_json`, OST-408): versions of drone and of the operating system, engines, driver, firmware and queues of each network card, **the interfaces that the administrator excluded** with the reason, wrong settings, and the transmissions that a dead drone left cut. Whoever can connect gets it: with a token, only who has it. It has no host name, user name or path of a program; the names of the interfaces are as the system gives them. The client takes at most 256 KiB of it, and only a JSON object.
 
 The folder `jobs/`, next to `drone.ini`, has a record of each engine process that runs (port, path of the program, process number, time). drone creates it with the first transmission of an engine and reads at most 1000 records of 4 KiB when it starts. It deletes only what it made (`<uuid>/<number>.json` and `<uuid>/lock`; any other file or folder there stays), and never kills a process because of a record.

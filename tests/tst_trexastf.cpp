@@ -15,11 +15,15 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>
 */
 
-// The TRex ASTF adapter (server/engines/trexastf.*) and the ASTF side of
-// ost_trex_run.py, with a fake TRex client (tests/data/trex/fake); without
-// Python 3 the tests that run it are skipped
+// The ASTF side of the TRex engine (server/engines/trexastf.*, trexstl.*, the
+// profile in common/astfprofile.*) and of ost_trex_run.py, with a fake TRex
+// client (tests/data/trex/fake); without Python 3 the tests that run it are
+// skipped
 
+#include "astfprofile.h"
+#include "engines/engineport.h"
 #include "engines/trexastf.h"
+#include "engines/trexstl.h"
 
 #include <QDir>
 #include <QFile>
@@ -29,9 +33,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <functional>
 #include <limits>
 
 namespace {
+
+using Profile = OstProto::AstfProfile;
 
 #ifdef OST_PYTHON3
 #define NEEDS_PYTHON() do {} while (false)
@@ -39,15 +46,16 @@ namespace {
 #define NEEDS_PYTHON() QSKIP("no Python 3 interpreter")
 #endif
 
-AstfProfile validProfile()
+Profile validProfile()
 {
-    AstfProfile profile;
-    profile.clientNet = "16.0.0.0/24";
-    profile.serverNet = "48.0.0.0/24";
-    profile.connectionsPerSec = 100;
-    profile.durationSec = 10;
-    profile.requestBytes = 100;
-    profile.responseBytes = 1000;
+    Profile profile;
+    profile.set_client_net("16.0.0.0/24");
+    profile.set_server_net("48.0.0.0/24");
+    profile.set_connections_per_sec(100);
+    profile.set_duration_sec(10);
+    profile.set_request_bytes(100);
+    profile.set_response_bytes(1000);
+    profile.set_server_port(80);
     return profile;
 }
 
@@ -130,9 +138,33 @@ const char *kCalls = R"json([
   ["disconnect", {"stop_traffic": true, "release_ports": true}]
 ])json";
 
+// A port of a TRex server, with its backend, on the fake client
+struct Trex
+{
+    explicit Trex(const QString &server)
+        : port(0, "trex:0"), backend(&port, fakeSettings(server), 0) {}
+
+    BackendResult start(const Profile &profile)
+    {
+        const BackendResult result = backend.prepareAstf(profile);
+        return result.ok ? backend.start() : result;
+    }
+    OstProto::AstfStats stats() const
+    {
+        return backend.astfStats().value_or(OstProto::AstfStats());
+    }
+    QString connectionErrors() const
+    {
+        return QString::fromStdString(stats().notes());
+    }
+
+    EnginePort port;
+    TrexStlBackend backend;
+};
+
 } // namespace
 
-Q_DECLARE_METATYPE(AstfProfile)
+Q_DECLARE_METATYPE(OstProto::AstfProfile)
 
 class TestTrexAstf : public QObject
 {
@@ -173,8 +205,8 @@ private slots:
     void jobHasNoUserText()
     {
         QFETCH(QString, net);
-        AstfProfile profile = validProfile();
-        profile.clientNet = net;
+        Profile profile = validProfile();
+        profile.set_client_net(net.toStdString());
         if (!validateAstf(profile).isEmpty())
             return;     // refused
         QCOMPARE(trexAstfJob(profile).value("astf").toObject()
@@ -184,18 +216,23 @@ private slots:
 
     void outOfRange_data()
     {
-        QTest::addColumn<AstfProfile>("profile");
+        QTest::addColumn<Profile>("profile");
         QTest::addColumn<QString>("field");     // of the issue; empty: none
 
-        const auto row = [](const char *name, auto member, auto value,
+        const auto row = [](const char *name, auto set, auto value,
                             const char *field) {
-            AstfProfile profile = validProfile();
-            profile.*member = value;
+            Profile profile = validProfile();
+            set(profile, value);
             QTest::newRow(name) << profile << QString(field);
         };
+        const auto clientNet = [](Profile &p, const QString &v) {
+            p.set_client_net(v.toStdString());
+        };
+        const auto serverNet = [](Profile &p, const QString &v) {
+            p.set_server_net(v.toStdString());
+        };
         const auto net = [&](const char *name, const char *text, bool good) {
-            row(name, &AstfProfile::clientNet, QString(text),
-                good ? "" : "clientNet");
+            row(name, clientNet, QString(text), good ? "" : "client_net");
         };
         net("/8", "16.0.0.0/8", true);
         net("/7", "16.0.0.0/7", false);
@@ -214,56 +251,63 @@ private slots:
         net("multicast", "224.0.0.0/24", false);
         net("IPv6", "fd00::/64", false);
         net("empty", "", false);
-        row("long text", &AstfProfile::clientNet, QString(200, 'x'),
-            "clientNet");
-        row("server host bits", &AstfProfile::serverNet,
-            QString("48.0.0.1/24"), "serverNet");
-        row("the same network", &AstfProfile::serverNet,
-            QString("16.0.0.0/24"), "serverNet");
-        row("server inside client", &AstfProfile::serverNet,
-            QString("16.0.0.128/25"), "serverNet");
-        row("client inside server", &AstfProfile::serverNet,
-            QString("16.0.0.0/8"), "serverNet");
-        row("the next network", &AstfProfile::serverNet,
-            QString("16.0.1.0/24"), "");
+        row("long text", clientNet, QString(200, 'x'), "client_net");
+        row("server host bits", serverNet, QString("48.0.0.1/24"),
+            "server_net");
+        row("the same network", serverNet, QString("16.0.0.0/24"),
+            "server_net");
+        row("server inside client", serverNet, QString("16.0.0.128/25"),
+            "server_net");
+        row("client inside server", serverNet, QString("16.0.0.0/8"),
+            "server_net");
+        row("the next network", serverNet, QString("16.0.1.0/24"), "");
 
         const double nan = std::numeric_limits<double>::quiet_NaN();
         const double inf = std::numeric_limits<double>::infinity();
-        const auto cps = &AstfProfile::connectionsPerSec;
+        const auto cps = [](Profile &p, double v) {
+            p.set_connections_per_sec(v);
+        };
         row("cps 0.5", cps, 0.5, "");
-        row("cps under 0.5", cps, 0.4999, "connectionsPerSec");
+        row("cps under 0.5", cps, 0.4999, "connections_per_sec");
         row("cps 10M", cps, 1e7, "");
-        row("cps over 10M", cps, 1e7 + 1, "connectionsPerSec");
-        row("cps NaN", cps, nan, "connectionsPerSec");
-        row("cps infinite", cps, inf, "connectionsPerSec");
-        const auto duration = &AstfProfile::durationSec;
-        row("duration 0", duration, 0.0, "durationSec");
-        row("duration negative", duration, -1.0, "durationSec");
+        row("cps over 10M", cps, 1e7 + 1, "connections_per_sec");
+        row("cps NaN", cps, nan, "connections_per_sec");
+        row("cps infinite", cps, inf, "connections_per_sec");
+        const auto duration = [](Profile &p, double v) {
+            p.set_duration_sec(v);
+        };
+        row("duration 0", duration, 0.0, "duration_sec");
+        row("duration negative", duration, -1.0, "duration_sec");
         row("duration tiny", duration, 1e-9, "");
         row("duration one day", duration, 86400.0, "");
-        row("duration over a day", duration, 86400.001, "durationSec");
-        row("duration NaN", duration, nan, "durationSec");
-        row("duration infinite", duration, inf, "durationSec");
+        row("duration over a day", duration, 86400.001, "duration_sec");
+        row("duration NaN", duration, nan, "duration_sec");
+        row("duration infinite", duration, inf, "duration_sec");
         const quint32 gib = 1u << 30;
-        row("request 0", &AstfProfile::requestBytes, 0u, "requestBytes");
-        row("request 1", &AstfProfile::requestBytes, 1u, "");
-        row("request 1 GiB", &AstfProfile::requestBytes, gib, "");
-        row("request over 1 GiB", &AstfProfile::requestBytes, gib + 1,
-            "requestBytes");
-        row("response 0", &AstfProfile::responseBytes, 0u, "responseBytes");
-        row("response 1", &AstfProfile::responseBytes, 1u, "");
-        row("response 1 GiB", &AstfProfile::responseBytes, gib, "");
-        row("response over 1 GiB", &AstfProfile::responseBytes, gib + 1,
-            "responseBytes");
-        const auto port = &AstfProfile::serverPort;
-        row("port 0", port, quint16(0), "serverPort");
-        row("port 1", port, quint16(1), "");
-        row("port 65535", port, quint16(65535), "");
+        const auto request = [](Profile &p, quint32 v) {
+            p.set_request_bytes(v);
+        };
+        const auto response = [](Profile &p, quint32 v) {
+            p.set_response_bytes(v);
+        };
+        row("request 0", request, 0u, "request_bytes");
+        row("request 1", request, 1u, "");
+        row("request 1 GiB", request, gib, "");
+        row("request over 1 GiB", request, gib + 1, "request_bytes");
+        row("response 0", response, 0u, "response_bytes");
+        row("response 1", response, 1u, "");
+        row("response 1 GiB", response, gib, "");
+        row("response over 1 GiB", response, gib + 1, "response_bytes");
+        const auto port = [](Profile &p, quint32 v) { p.set_server_port(v); };
+        row("port 0", port, 0u, "server_port");
+        row("port 1", port, 1u, "");
+        row("port 65535", port, 65535u, "");
+        row("port 65536", port, 65536u, "server_port");
     }
 
     void outOfRange()
     {
-        QFETCH(AstfProfile, profile);
+        QFETCH(Profile, profile);
         QFETCH(QString, field);
 
         const QList<ValidationIssue> issues = validateAstf(profile);
@@ -282,19 +326,17 @@ private slots:
     // each reason says what was received
     void allProblemsAtOnce()
     {
-        AstfProfile empty;
-        empty.serverPort = 0;
         QStringList fields;
-        for (const ValidationIssue &issue : validateAstf(empty)) {
+        for (const ValidationIssue &issue : validateAstf(Profile())) {
             QCOMPARE(issue.code, "out_of_range");
             fields.append(issue.field);
         }
-        QCOMPARE(fields.join(' '), "clientNet serverNet connectionsPerSec "
-                 "durationSec requestBytes responseBytes serverPort");
+        QCOMPARE(fields.join(' '), "client_net server_net connections_per_sec "
+                 "duration_sec request_bytes response_bytes server_port");
 
-        AstfProfile profile = validProfile();
-        profile.clientNet = "home";
-        profile.durationSec = 90000;
+        Profile profile = validProfile();
+        profile.set_client_net("home");
+        profile.set_duration_sec(90000);
         const QList<ValidationIssue> issues = validateAstf(profile);
         QCOMPARE(issues.size(), 2);
         QVERIFY(issues.at(0).reason.contains("home"));
@@ -303,52 +345,55 @@ private slots:
 
     void neverRunsAnInvalidProfile()
     {
-        AstfProfile profile = validProfile();
-        profile.durationSec = 0;
-        TrexAstfRun run(fakeSettings("fake-ok"));
-        QCOMPARE(run.state(), JobState::Draft);
+        Profile profile = validProfile();
+        profile.set_duration_sec(0);
+        Trex run("fake-ok");
+        QCOMPARE(run.backend.state(), JobState::Draft);
         const BackendResult result = run.start(profile);
         QVERIFY(!result.ok);
-        QVERIFY2(result.error.contains("durationSec"),
+        QVERIFY2(result.error.contains("duration_sec"),
                  qPrintable(result.error));
-        QVERIFY(!run.isStarting());
-        QCOMPARE(run.state(), JobState::Failed);
-        QVERIFY(run.stop().ok);
+        QVERIFY(!run.backend.isStarting());
+        QCOMPARE(run.backend.state(), JobState::Failed);
+        QVERIFY(run.backend.stop().ok);
         QCOMPARE(callNames(), QStringList());
     }
 
     void runs()
     {
         NEEDS_PYTHON();
-        AstfProfile profile = validProfile();
-        profile.durationSec = 1;
-        TrexAstfRun run(fakeSettings("fake-ok"));
+        Profile profile = validProfile();
+        profile.set_duration_sec(1);
+        Trex run("fake-ok");
         QVERIFY(run.start(profile).ok);
-        QVERIFY(run.isStarting());
-        QCOMPARE(run.state(), JobState::Preparing);
-        QVERIFY(!run.start(profile).ok);    // one run per object
-        QTRY_COMPARE_WITH_TIMEOUT(run.state(), JobState::Completed, 20000);
-        QVERIFY(!run.isStarting());
-        QCOMPARE(run.failure(), QString());
+        QVERIFY(run.backend.isStarting());
+        QCOMPARE(run.backend.state(), JobState::Preparing);
+        QVERIFY(!run.start(profile).ok);    // one run at a time
+        QVERIFY(!run.backend.start().ok);
+        QTRY_COMPARE_WITH_TIMEOUT(run.backend.state(), JobState::Completed,
+                                  20000);
+        QVERIFY(!run.backend.isStarting());
+        QCOMPARE(run.backend.failure(), QString());
         QCOMPARE(run.connectionErrors(), QString());
-        const AstfStats stats = run.stats();
-        QCOMPARE(stats.attempted, 100u);
-        QCOMPARE(stats.established, 100u);
-        QCOMPARE(stats.closed, 100u);
-        QCOMPARE(stats.errors, 0u);
-        QVERIFY(stats.seconds >= 0.5);
-        QVERIFY(run.stop().ok);
+        const OstProto::AstfStats stats = run.stats();
+        QCOMPARE(stats.attempted(), 100u);
+        QCOMPARE(stats.established(), 100u);
+        QCOMPARE(stats.closed(), 100u);
+        QCOMPARE(stats.errors(), 0u);
+        QVERIFY(run.backend.lastDuration() >= 0.5);
+        QVERIFY(run.backend.stop().ok);
     }
 
     void scriptCalls()
     {
         NEEDS_PYTHON();
-        AstfProfile profile = validProfile();
-        profile.durationSec = 1;
-        TrexAstfRun run(fakeSettings("fake-ok"));
+        Profile profile = validProfile();
+        profile.set_duration_sec(1);
+        Trex run("fake-ok");
         QVERIFY(run.start(profile).ok);
-        QTRY_COMPARE_WITH_TIMEOUT(run.state(), JobState::Completed, 20000);
-        QVERIFY(run.stop().ok);
+        QTRY_COMPARE_WITH_TIMEOUT(run.backend.state(), JobState::Completed,
+                                  20000);
+        QVERIFY(run.backend.stop().ok);
 
         const QJsonArray expected = parse(kCalls).array();
         const QList<QJsonArray> made = calls();
@@ -383,35 +428,36 @@ private slots:
         QFETCH(quint64, errors);
         QFETCH(QString, text);
 
-        AstfProfile profile = validProfile();
-        profile.durationSec = 1;
-        TrexAstfRun run(fakeSettings(server));
+        Profile profile = validProfile();
+        profile.set_duration_sec(1);
+        Trex run(server);
         QVERIFY(run.start(profile).ok);
         QCOMPARE(run.connectionErrors(), QString());    // not ended
-        QTRY_COMPARE_WITH_TIMEOUT(run.state(), JobState::Completed, 20000);
-        QCOMPARE(run.failure(), QString());
-        QCOMPARE(run.stats().errors, errors);
+        QTRY_COMPARE_WITH_TIMEOUT(run.backend.state(), JobState::Completed,
+                                  20000);
+        QCOMPARE(run.backend.failure(), QString());
+        QCOMPARE(run.stats().errors(), errors);
         QCOMPARE(run.connectionErrors(), text);
     }
 
     void stopWhileRunning()
     {
         NEEDS_PYTHON();
-        TrexAstfRun run(fakeSettings("fake-endless"));
+        Trex run("fake-endless");
         QVERIFY(run.start(validProfile()).ok);
-        QTRY_VERIFY_WITH_TIMEOUT(!run.isStarting(), 20000);
-        QCOMPARE(run.state(), JobState::Running);
-        run.requestStop();
-        const BackendResult result = run.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(!run.backend.isStarting(), 20000);
+        QCOMPARE(run.backend.state(), JobState::Running);
+        run.backend.requestStop();
+        const BackendResult result = run.backend.stop();
         QVERIFY2(result.ok, qPrintable(result.error));
-        QCOMPARE(run.state(), JobState::Completed);
-        QCOMPARE(run.failure(), QString());
+        QCOMPARE(run.backend.state(), JobState::Completed);
+        QCOMPARE(run.backend.failure(), QString());
         QVERIFY(callNames().contains("stop"));
         QCOMPARE(callNames().last(), "disconnect");
         // stopped by drone: what was not established yet is no error
-        QVERIFY(run.stats().established < run.stats().attempted);
+        QVERIFY(run.stats().established() < run.stats().attempted());
         QCOMPARE(run.connectionErrors(), QString());
-        QVERIFY(run.stop().ok);
+        QVERIFY(run.backend.stop().ok);
     }
 
     void stopWhileStarting_data()
@@ -430,19 +476,19 @@ private slots:
         QFETCH(QString, during);
         QFETCH(bool, sent);
 
-        TrexAstfRun run(fakeSettings(server));
+        Trex run(server);
         QVERIFY(run.start(validProfile()).ok);
         QTRY_VERIFY_WITH_TIMEOUT(callNames().contains(during), 20000);
-        run.requestStop();
-        const BackendResult result = run.stop();
+        run.backend.requestStop();
+        const BackendResult result = run.backend.stop();
         QCOMPARE(result.ok, sent);
         if (!sent) {
             QVERIFY2(result.error.contains("stopped before"),
                      qPrintable(result.error));
         }
-        QCOMPARE(run.state(),
+        QCOMPARE(run.backend.state(),
                  sent ? JobState::Completed : JobState::Failed);
-        QVERIFY(!run.isStarting());
+        QVERIFY(!run.backend.isStarting());
         QCOMPARE(callNames().contains("start"), sent);
         QCOMPARE(callNames().contains("stop"), sent);
         QCOMPARE(callNames().last(), "disconnect");
@@ -469,11 +515,12 @@ private slots:
         QVERIFY(callNames().contains("stop"));
 
         // and drone says it of the run
-        AstfProfile profile = validProfile();
-        profile.durationSec = 0.3;
-        TrexAstfRun run(fakeSettings("fake-open"));
+        Profile profile = validProfile();
+        profile.set_duration_sec(0.3);
+        Trex run("fake-open");
         QVERIFY(run.start(profile).ok);
-        QTRY_COMPARE_WITH_TIMEOUT(run.state(), JobState::Completed, 30000);
+        QTRY_COMPARE_WITH_TIMEOUT(run.backend.state(), JobState::Completed,
+                                  30000);
         QCOMPARE(run.connectionErrors(),
                  "connections still open 10 s after the end were cut");
     }
@@ -492,11 +539,11 @@ private slots:
         QFETCH(QString, server);
         QFETCH(QString, ports);
 
-        TrexAstfRun run(fakeSettings(server));
+        Trex run(server);
         QVERIFY(run.start(validProfile()).ok);
-        QTRY_COMPARE_WITH_TIMEOUT(run.state(), JobState::Failed, 20000);
-        QTRY_VERIFY_WITH_TIMEOUT(run.failure().endsWith("it has " + ports),
-                                 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(run.backend.state(), JobState::Failed, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            run.backend.failure().endsWith("it has " + ports), 20000);
         QVERIFY(!callNames().contains("start"));
         QVERIFY(!callNames().contains("load_profile"));
     }
@@ -504,10 +551,22 @@ private slots:
     void errorTextIsShort()
     {
         NEEDS_PYTHON();
-        TrexAstfRun run(fakeSettings("fake-bad-profile"));
+        Trex run("fake-bad-profile");
         QVERIFY(run.start(validProfile()).ok);
-        QTRY_COMPARE_WITH_TIMEOUT(run.failure(), "TRex: bad profile", 20000);
-        QCOMPARE(run.state(), JobState::Failed);
+        QTRY_COMPARE_WITH_TIMEOUT(run.backend.failure(), "TRex: bad profile",
+                                  20000);
+        QCOMPARE(run.backend.state(), JobState::Failed);
+    }
+
+    // the next transmit of streams applies them as always
+    void pendingStreamChangesStay()
+    {
+        NEEDS_PYTHON();
+        Trex run("fake-ok");
+        run.port.setDirty();
+        const BackendResult result = run.start(validProfile());
+        QVERIFY2(result.ok, qPrintable(result.error));
+        QVERIFY(run.port.isDirty());
     }
 
     void stlJobNeedsAPort()

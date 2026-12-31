@@ -87,6 +87,7 @@ AllowNonIp=false
 - **What it does not look at:** what is inside a tunnel (VXLAN, GRE), an IPv6 routing header, and the MAC address. The list says to which address, not to which machine.
 - With `AllowNonIp=true`, MPLS, PPPoE and a VLAN tag inside LLC/SNAP go out without being read, and they can carry IP.
 - A port that is not Ethernet (a tunnel interface) and an external engine (TRex, MoonGen) do not start with a list of destinations: drone cannot read their frames.
+- **The TCP connections of TRex** (`startAstf`) do not start with a list of destinations nor with a limit of rate: drone does not know what TCP will send. Those that ask for longer than `Safety/MaxDuration` do not start either.
 
 ### The duration
 
@@ -127,6 +128,7 @@ One line of JSON for each entry, in `audit-000001.jsonl`, `audit-000002.jsonl` a
 
 - **`result`** of a `stop`: `completed` (it ended by itself), `stopped` (a client), `failed`, `limit` (`Safety/MaxDuration`), `lease_expired`, `lease_taken`, `last_client` (`StopTransmitOnLastDisconnect`) or `drone_exit`. What ends by itself is written up to a second later.
 - **The destinations** of a `start` are those of the frames that go out, read as `Safety/AllowedTargets` reads them: `first_target`, `targets` (how many different ones), `more_targets` (there were more than 10 000), `non_ip` (different frames that are not IP or ARP) and `unreadable` (different frames whose destination drone cannot tell). They are `null` for an external engine (TRex, MoonGen) and for a port that is not Ethernet.
+- **The `start` of TCP connections with TRex** has `engine` `trex-astf`, `ports` (all those of the server, which the connections take) and `astf` with the seven fields that the client asked for; what tells of streams and destinations is `null`. It is one entry, and so is its `stop`, with the port that was asked to start, whichever port was asked to stop.
 - **`streams_sha256`** is the same for the same streams on the same port with the same version of drone. It says that two transmits sent the same, not what they sent.
 - **`skipped`**: of the events that a client can repeat without sending (all but `opened`, `closed`, `start` and `stop`), 60 a minute of each are written for each address, and the rest are counted in one entry, whose `client` is that address without its port (of an IPv6 one, the first half). The captures of a port that another client has leased have a count for each port, so that a client cannot hide one behind its own, unless 32 ports or more are leased: past 32 counts of an event, the rest share one more. So do all the `auth_failed` and all the `lease_expired`, and a `skipped` of that shared count has no `client`. The `stop` of a transmit that a lease cuts is always written. In all, some 2000 entries a minute of each event at most.
 - **`lost`**: how many entries before this one could not be written. **`cut_bytes`**: half a line that drone found at the end when it started, and removed.

@@ -671,6 +671,7 @@ ost_add_test(tst_trexstl
         ${PROJECT_SOURCE_DIR}/server/engines/engineport.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/enginescript.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/scriptbackend.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/trexastf.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/trexstl.cpp
         ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
         ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
@@ -688,14 +689,20 @@ if(Python3_Interpreter_FOUND)
     target_compile_definitions(tst_trexstl PRIVATE OST_PYTHON3="${Python3_EXECUTABLE}")
 endif()
 
-# The TRex ASTF adapter: its profile and job, its run and the ASTF side of the script,
-# with the same fake TRex client; without Python 3 the tests that run it are skipped
+# The ASTF side of the TRex engine: its profile and job, a run of its backend and the
+# script, with the same fake TRex client; without Python 3 the tests that run it are skipped
 ost_add_test(tst_trexastf
-    SOURCES ${PROJECT_SOURCE_DIR}/server/engines/trexastf.cpp
+    SOURCES linkstubs.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/engineport.cpp
         ${PROJECT_SOURCE_DIR}/server/engines/enginescript.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/scriptbackend.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/trexastf.cpp
+        ${PROJECT_SOURCE_DIR}/server/engines/trexstl.cpp
         ${PROJECT_SOURCE_DIR}/server/externaljob.cpp
+        ${PROJECT_SOURCE_DIR}/server/jobstore.cpp
+        ${PROJECT_SOURCE_DIR}/server/pcapbackend.cpp ${OST_ABSTRACTPORT_SOURCES}
     INCLUDES ${PROJECT_SOURCE_DIR}/server
-    LIBS ostproto)
+    LIBS pbrpc ostproto ostversion ostpcap Qt6::Network)
 target_compile_definitions(tst_trexastf PRIVATE
     OST_TREX_SCRIPT="${PROJECT_SOURCE_DIR}/server/engines/trex/ost_trex_run.py"
     OST_TREX_FAKE="${CMAKE_CURRENT_SOURCE_DIR}/data/trex/fake"
@@ -780,8 +787,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(OST_LIBNL REQUIRED IMPORTED_TARGET libnl-3.0 libnl-route-3.0)
 endif()
-foreach(test tst_txbench tst_myservice tst_pcapbackend tst_trexstl tst_moongen
-        tst_devicemanager)
+foreach(test tst_txbench tst_myservice tst_pcapbackend tst_trexstl tst_trexastf
+        tst_moongen tst_devicemanager)
     target_compile_definitions(${test} PRIVATE WIN32_LEAN_AND_MEAN)
     if(WIN32)
         target_compile_definitions(${test} PRIVATE NTDDI_VERSION=0x0A000000 _WIN32_WINNT=0x0A00)

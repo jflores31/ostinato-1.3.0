@@ -146,6 +146,7 @@ BackendResult ScriptBackend::prepare()
     stop();         // the script of a transmission that failed may still run
     retire();
     script_.clear();
+    otherCounters_.clear();     // after retire(), which reads it
     job_ = JobLifecycle();
     job_.moveTo(JobState::Validating);
 
@@ -190,9 +191,34 @@ BackendResult ScriptBackend::prepare()
     return {true, {}, packetListErrorText(errorFlags, 0)};
 }
 
+void ScriptBackend::prepareOther(const QByteArray &job,
+                                 const QStringList &counters)
+{
+    stop();
+    retire();
+    script_ = job;
+    otherCounters_ = counters;
+    job_ = JobLifecycle();
+    job_.moveTo(JobState::Validating);
+    job_.moveTo(JobState::Preparing);
+}
+
+BackendResult ScriptBackend::refuseOther(const QString &why)
+{
+    // With no run to keep, the state of the port says it
+    if (!run_) {
+        job_ = JobLifecycle();
+        job_.moveTo(JobState::Validating);
+        job_.moveTo(JobState::Failed, why);
+    }
+    return {false, why, {}};
+}
+
 BackendResult ScriptBackend::start()
 {
-    if (run_ || job_.state() != JobState::Preparing || port_->isDirty())
+    // The changes of the streams that are not applied do not stop another job
+    if (run_ || job_.state() != JobState::Preparing
+            || (otherCounters_.isEmpty() && port_->isDirty()))
         return {false, "the streams of the port are not prepared", {}};
 
     if (script_.isEmpty()) {    // nothing to send: done at once
@@ -209,7 +235,9 @@ BackendResult ScriptBackend::start()
             return store->add(port, program, pid);
         };
     }
-    auto run = std::make_shared<EngineScript>(spec, kCounters);
+    auto run = std::make_shared<EngineScript>(spec,
+        otherCounters_.isEmpty() ? kCounters : otherCounters_);
+    stopAskedOfRun_ = false;
     const QString why = run->start(script_);
     if (!why.isEmpty()) {
         job_.moveTo(JobState::Failed, why);
@@ -229,7 +257,12 @@ std::shared_ptr<EngineScript> ScriptBackend::sharedRun() const
 bool ScriptBackend::requestStop()
 {
     const std::shared_ptr<EngineScript> run = sharedRun();
-    return run && run->requestStop();
+    if (!run)
+        return false;
+    const bool sending = run->requestStop();
+    if (run->stopRequested())   // kept: waitForEnd() forgets it
+        stopAskedOfRun_ = true;
+    return sending;
 }
 
 // Waits for the final counters. What broke is told by the call that stops
@@ -271,7 +304,7 @@ bool ScriptBackend::isTransmitting() const
 EngineCounters ScriptBackend::counters() const
 {
     EngineCounters sum = total_;
-    if (run_) {
+    if (run_ && otherCounters_.isEmpty()) {
         const EngineCounters c = countersOf(run_->counters());
         sum = {sum.txPkts + c.txPkts, sum.txBytes + c.txBytes,
                sum.rxPkts + c.rxPkts, sum.rxBytes + c.rxBytes,
@@ -287,7 +320,8 @@ double ScriptBackend::lastDuration() const
 
 EngineCounters ScriptBackend::rates() const
 {
-    return run_ ? countersOf(run_->rates()) : EngineCounters();
+    return run_ && otherCounters_.isEmpty() ? countersOf(run_->rates())
+                                            : EngineCounters();
 }
 
 void ScriptBackend::retire()

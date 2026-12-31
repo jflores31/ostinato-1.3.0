@@ -76,10 +76,30 @@ namespace {
 // What the next PortManager says a dead drone left running
 int interruptedCount = 30;
 
-// A BenchPort named as an interface of this computer, for its nics entry
-struct NamedPort : BenchPort
+// Both ports are of one server with TCP connections, as those of TRex: only
+// for the tests of them
+std::atomic<bool> astfServer{false};
+// The port whose connections were started last
+std::atomic<int> astfJob{-1};
+
+// The port whose connections take the server now, or -1
+int astfOwner();
+
+// A port of that server shows the connections of the other one as its transmit
+struct ServerPort : BenchPort
 {
-    NamedPort(int id, const char *name) : BenchPort(id)
+    using BenchPort::BenchPort;
+    bool isTransmitOn() override
+    {
+        const int owner = astfOwner();
+        return (owner >= 0 && owner != id()) || BenchPort::isTransmitOn();
+    }
+};
+
+// A BenchPort named as an interface of this computer, for its nics entry
+struct NamedPort : ServerPort
+{
+    NamedPort(int id, const char *name) : ServerPort(id)
     {
         data_.set_name(name);
     }
@@ -122,14 +142,42 @@ public:
         return pcap_.capabilities();
     }
     QList<ValidationIssue> validate() const override { return pcap_.validate(); }
-    BackendResult prepare() override { return pcap_.prepare(); }
+    BackendResult prepare() override
+    {
+        connections_ = false;
+        return pcap_.prepare();
+    }
     BackendResult start() override
     {
         if (engineStartingUp)
             engineStartingUp();
         if (engineRefusesStart || startFails)
             return {false, "the engine said no", {}};
-        return pcap_.start();
+        const BackendResult result = pcap_.start();
+        if (result.ok && connections_)
+            astfJob = port_->id();
+        return result;
+    }
+    // Its connections are a transmit of the BenchPort
+    BackendResult prepareAstf(const OstProto::AstfProfile &profile) override
+    {
+        if (!astfServer)
+            return TrafficBackend::prepareAstf(profile);
+        connections_ = true;
+        return pcap_.prepare();
+    }
+    QList<int> astfPorts() const override
+    {
+        return astfServer ? QList<int>{0, 1} : QList<int>();
+    }
+    int astfPort() const override { return astfOwner(); }
+    std::optional<OstProto::AstfStats> astfStats() const override
+    {
+        if (!connections_)
+            return std::nullopt;
+        OstProto::AstfStats stats;
+        stats.set_attempted(7);
+        return stats;
     }
     BackendResult stop() override
     {
@@ -160,13 +208,23 @@ public:
 private:
     BenchPort *port_;
     PcapBackend pcap_;
+    bool connections_ = false;  // prepared last
 };
+
+int astfOwner()
+{
+    const int job = astfJob;
+    if (!astfServer || job < 0)
+        return -1;
+    auto *port = static_cast<BenchPort*>(PortManager::instance()->port(job));
+    return port->BenchPort::isTransmitOn() ? job : -1;
+}
 
 } // namespace
 
 PortManager::PortManager()
 {
-    portList_ << new BenchPort(0) << new NamedPort(1, "lo");
+    portList_ << new ServerPort(0) << new NamedPort(1, "lo");
     for (AbstractPort *port : std::as_const(portList_))
         backendList_ << new SlowBackend(port);
 
@@ -697,6 +755,42 @@ struct Gate
     QSemaphore entered, go;
     std::atomic<bool> used{false};
 };
+
+// While it lives, both ports are of one server with TCP connections, and the
+// transmit of each one goes on
+struct AstfServer
+{
+    AstfServer()
+    {
+        astfServer = true;
+        for (int port : {0, 1})
+            benchPort(port)->keepTransmitting(true);
+    }
+    ~AstfServer()
+    {
+        astfServer = false;
+        astfJob = -1;
+        engineStartingUp = nullptr;
+        engineStopping = nullptr;
+        engineStarting = false;
+    }
+    Q_DISABLE_COPY_MOVE(AstfServer)
+};
+
+OstProto::Ack startAstf(MyService &service, Caller &caller, uint port = 0)
+{
+    OstProto::AstfRequest request;
+    request.mutable_port_id()->set_id(port);
+    OstProto::AstfProfile *profile = request.mutable_profile();
+    profile->set_client_net("16.0.0.0/24");
+    profile->set_server_net("48.0.0.0/24");
+    profile->set_connections_per_sec(100);
+    profile->set_duration_sec(10);
+    profile->set_request_bytes(100);
+    profile->set_response_bytes(1000);
+    profile->set_server_port(80);
+    return ackOf(service, caller, "startAstf", request);
+}
 
 // Another client reads the port: its read lock is held until leave()
 struct Reader
@@ -4120,6 +4214,385 @@ private slots:
         service.everySecond();
         stopOne(service, 0);
         QVERIFY(!benchPort(0)->isTransmitOn());
+    }
+
+    void astfNeedsALease()
+    {
+        QTemporaryDir dir;
+        MyService service;
+        AstfServer server;
+        service.setAuditLog(logIn(dir));
+        Caller a(1);
+
+        const OstProto::Ack ack = startAstf(service, a);
+
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(ack.error_code(), "lease_required");
+        QCOMPARE(ack.notes(), "Port 0: TCP connections need a lease of the "
+                              "port\n");
+        QCOMPARE(benchPort(0)->startCalls(), 0);
+        QCOMPARE(events(dir), QStringList{"refused"});
+    }
+
+    void astfNeedsTheWholeServer_data()
+    {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<QString>("code");
+        QTest::addColumn<QString>("note");
+
+        const QString release("Port 0: TCP connections take the whole server: "
+                              "port 1 has to be released\n");
+        QTest::newRow("the other one leased")
+            << "leased" << "port_leased" << release;
+        QTest::newRow("the other one of the caller")
+            << "own" << "port_leased" << release;
+        QTest::newRow("the other one transmits")
+            << "transmits" << "" << "Port 0: port 1 is transmitting\n";
+        QTest::newRow("the other one starts")
+            << "starts" << "" << "Port 0: port 1 is transmitting\n";
+        QTest::newRow("the named one transmits")
+            << "named" << "" << "Port 0: port 0 is transmitting\n";
+        // and not that port 1, which shows them too, transmits
+        QTest::newRow("the named one has connections")
+            << "connections" << "" << "Port 0: the TCP connections of port 0 "
+                                      "take the whole server\n";
+    }
+
+    void astfNeedsTheWholeServer()
+    {
+        QFETCH(QString, how);
+        QFETCH(QString, code);
+        QFETCH(QString, note);
+        QTemporaryDir dir;
+        MyService service;
+        AstfServer server;
+        service.setAuditLog(logIn(dir));
+        Caller a(1), b(2);
+        const uint busy = how == "named" || how == "connections" ? 0 : 1;
+        addStream(service, busy);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        if (how == "connections")
+            QCOMPARE(startAstf(service, a).status(),
+                     OstProto::Ack::kRpcSuccess);
+        else if (how == "leased")
+            QVERIFY(acquire(service, b, {1}).has_lease_id());
+        else if (how == "own")
+            QVERIFY(acquire(service, a, {1}).has_lease_id());
+        else if (how != "starts")
+            QCOMPARE(ackOf(service, a, "startTransmit", ids({busy})).status(),
+                     OstProto::Ack::kRpcSuccess);
+        std::unique_ptr<QThread> starting;
+        if (how == "starts") {
+            engineStarting = true;
+            starting.reset(QThread::create(
+                [&service]() { startTransmit(service, 1); }));
+            starting->start();
+            QTRY_COMPARE(benchPort(1)->startCalls(), 1);
+        }
+        const auto restore = qScopeGuard([&]() {
+            engineStarting = false;
+            if (starting)
+                starting->wait();
+        });
+        const int starts = benchPort(int(busy))->startCalls();
+        const qsizetype logged = entries(dir, "start").size();
+
+        const OstProto::Ack ack = startAstf(service, a);
+
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(QString::fromStdString(ack.error_code()), code);
+        QCOMPARE(QString::fromStdString(ack.notes()), note);
+        QCOMPARE(benchPort(int(busy))->startCalls(), starts);
+        QCOMPARE(entries(dir, "start").size(), logged);
+        QCOMPARE(entries(dir, "refused").size(), 1);
+    }
+
+    void astfAfterALostLease()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        AstfServer server;
+        Caller a(1);
+        QVERIFY(acquire(service, a, {0, 1}).has_lease_id());
+        testNow = 10000;
+        service.expireLeases();
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+
+        const OstProto::Ack ack = startAstf(service, a);
+
+        QVERIFY2(ack.status() == OstProto::Ack::kRpcSuccess,
+                 ack.notes().c_str());
+    }
+
+    void astfWaitsForNobodyToSlipIn()
+    {
+        MyService service;
+        AstfServer server;
+        Caller a(1), b(2);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        std::unique_ptr<QThread> other;
+        OstProto::LeaseReply reply;
+        bool waited = false;
+        engineStartingUp = [&]() {
+            other.reset(QThread::create(
+                [&]() { reply = acquire(service, b, {1}); }));
+            other->start();
+            waited = !other->wait(300);
+        };
+
+        const OstProto::Ack ack = startAstf(service, a);
+
+        QVERIFY2(ack.status() == OstProto::Ack::kRpcSuccess,
+                 ack.notes().c_str());
+        QVERIFY(other && other->wait(5000));
+        QVERIFY(waited);
+        QCOMPARE(reply.error_code(), "port_busy");
+    }
+
+    void stlWhileAstfRefused_data()
+    {
+        QTest::addColumn<uint>("port");
+        QTest::addColumn<bool>("starting");
+        for (uint port : {0u, 1u}) {
+            QTest::addRow("port %u, running", port) << port << false;
+            QTest::addRow("port %u, starting", port) << port << true;
+        }
+    }
+
+    void stlWhileAstfRefused()
+    {
+        QFETCH(uint, port);
+        QFETCH(bool, starting);
+        QTemporaryDir dir;
+        MyService service;
+        AstfServer server;
+        service.setAuditLog(logIn(dir));
+        Caller a(1);
+        addStream(service, port);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        engineStarting = starting;
+        OstProto::Ack connections;
+        std::unique_ptr<QThread> astf(QThread::create(
+            [&]() { connections = startAstf(service, a); }));
+        astf->start();
+        const auto restore = qScopeGuard([&]() {
+            engineStarting = false;
+            astf->wait();
+        });
+        QTRY_VERIFY(benchPort(0)->isTransmitOn());
+        if (!starting)
+            QVERIFY(astf->wait(5000));
+        const int starts = benchPort(int(port))->startCalls();
+
+        const OstProto::Ack ack = ackOf(service, a, "startTransmit",
+                                        ids({port}));
+
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(ack.notes(), "Port " + std::to_string(port) + ": the TCP "
+                 "connections of port 0 take the whole server\n");
+        QCOMPARE(benchPort(int(port))->startCalls(), starts);
+        QCOMPARE(entries(dir, "start").size(), 1);
+        QCOMPARE(entries(dir, "stop").size(), 0);
+    }
+
+    void stopOnAnyPortStopsAstf_data()
+    {
+        QTest::addColumn<uint>("port");
+        QTest::newRow("its own") << 0u;
+        QTest::newRow("another one of the server") << 1u;
+    }
+
+    void stopOnAnyPortStopsAstf()
+    {
+        QFETCH(uint, port);
+        QTemporaryDir dir;
+        MyService service;
+        AstfServer server;
+        service.setAuditLog(logIn(dir));
+        Caller a(1), b(2);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        QCOMPARE(startAstf(service, a).status(), OstProto::Ack::kRpcSuccess);
+        QVERIFY(portStats(service, 1).state().is_transmit_on());
+        QCOMPARE(portStats(service, 0).astf().attempted(), 7u);
+        QVERIFY(!portStats(service, 1).has_astf());
+
+        QCOMPARE(ackOf(service, b, "stopTransmit", ids({port})).status(),
+                 OstProto::Ack::kRpcSuccess);
+
+        QVERIFY(!benchPort(0)->isTransmitOn());
+        QVERIFY(!portStats(service, 1).state().is_transmit_on());
+        QCOMPARE(events(dir), (QStringList{"lease", "start", "stop"}));
+        const QJsonObject start = entries(dir, "start").first();
+        QCOMPARE(start.value("port").toInt(), 0);
+        QCOMPARE(start.value("engine").toString(), "trex-astf");
+        QCOMPARE(start.value("ports").toArray(), (QJsonArray{0, 1}));
+        QCOMPARE(start.value("astf").toObject(), (QJsonObject{
+            {"client_net", "16.0.0.0/24"}, {"server_net", "48.0.0.0/24"},
+            {"connections_per_sec", 100}, {"duration_sec", 10},
+            {"request_bytes", 100}, {"response_bytes", 1000},
+            {"server_port", 80}}));
+        for (const char *none : {"mode", "streams", "streams_sha256",
+                 "first_target", "targets", "more_targets", "non_ip",
+                 "unreadable"})
+            QVERIFY2(start.value(none).isNull(), none);
+        const QJsonObject stop = entries(dir, "stop").first();
+        QCOMPARE(stop.value("port").toInt(), 0);
+        QCOMPARE(stop.value("result").toString(), "stopped");
+        QCOMPARE(stop.value("client").toString(), "127.0.0.1:50002");
+        QVERIFY(AuditLog::verify(dir.path()).ok);
+    }
+
+    // A stop through another port is of the start it found, not of a later one
+    void stopThroughAnotherPortCutsNothingElse()
+    {
+        MyService service;
+        AstfServer server;
+        Caller a(1), b(2);
+        addStream(service, 0);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        QCOMPARE(startAstf(service, a).status(), OstProto::Ack::kRpcSuccess);
+        OstProto::Ack streams;
+        bool restarted = false;     // the hook cannot remove itself
+        engineStopping = [&](int port) {
+            if (port != 1 || restarted)
+                return;
+            restarted = true;
+            benchPort(0)->finishTransmit();
+            streams = ackOf(service, a, "startTransmit", ids({0}));
+        };
+
+        ackOf(service, b, "stopTransmit", ids({1}));
+
+        QCOMPARE(streams.status(), OstProto::Ack::kRpcSuccess);
+        QVERIFY(benchPort(0)->isTransmitOn());
+    }
+
+    // A transmit that is over may still have its process: the connections wait
+    // for it, and its stop goes in the log before their start
+    void astfClosesWhatTheOtherPortLeft()
+    {
+        QTemporaryDir dir;
+        MyService service;
+        AstfServer server;
+        service.setAuditLog(logIn(dir));
+        Caller a(1);
+        addStream(service, 1);
+        QCOMPARE(startTransmit(service, 1).status(),
+                 OstProto::Ack::kRpcSuccess);
+        benchPort(1)->finishTransmit();
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        QStringList done;
+        engineStopping = [&](int port) {
+            done.append(QString("stop %1").arg(port));
+        };
+        engineStartingUp = [&]() { done.append("start"); };
+
+        QCOMPARE(startAstf(service, a).status(), OstProto::Ack::kRpcSuccess);
+
+        QCOMPARE(done, (QStringList{"stop 1", "start"}));
+        QCOMPARE(events(dir),
+                 (QStringList{"start", "lease", "stop", "start"}));
+        QCOMPARE(entries(dir, "stop").first().value("port").toInt(), 1);
+        QCOMPARE(entries(dir, "stop").first().value("result").toString(),
+                 "completed");
+    }
+
+    // The time limit of an ended transmit of the other port is not of the
+    // connections, which make that port look busy again
+    void astfIsNotACutOfTheOtherPort()
+    {
+        testNow = 0;
+        MyService service(clockNow);
+        service.setSafetyPolicy(lasting(5));
+        AstfServer server;
+        Caller a(1);
+        addStream(service, 1);
+        QCOMPARE(startTransmit(service, 1).status(),
+                 OstProto::Ack::kRpcSuccess);
+        benchPort(1)->finishTransmit();
+        testNow = 1000;
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        QCOMPARE(startAstf(service, a).status(), OstProto::Ack::kRpcSuccess);
+
+        testNow = 5500;     // past the one of port 1, not the one of port 0
+        service.everySecond();
+
+        QVERIFY(benchPort(0)->isTransmitOn());
+        QVERIFY(!portStats(service, 1).has_tx_error());
+    }
+
+    void leaseExpiryStopsAstf()
+    {
+        testNow = 0;
+        QTemporaryDir dir;
+        MyService service(clockNow);
+        AstfServer server;
+        service.setAuditLog(logIn(dir));
+        Caller a(1);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        QCOMPARE(startAstf(service, a).status(), OstProto::Ack::kRpcSuccess);
+
+        testNow = 10000;
+        service.expireLeases();
+
+        QVERIFY(!benchPort(0)->isTransmitOn());
+        QVERIFY(!portStats(service, 1).state().is_transmit_on());
+        QCOMPARE(entries(dir, "stop").size(), 1);
+        QCOMPARE(entries(dir, "stop").first().value("result").toString(),
+                 "lease_expired");
+    }
+
+    void lastClientStopsAstf()
+    {
+        QTemporaryDir dir;
+        MyService service;
+        AstfServer server;
+        service.setAuditLog(logIn(dir));
+        Caller a(1);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        QCOMPARE(startAstf(service, a).status(), OstProto::Ack::kRpcSuccess);
+
+        service.stopTransmitOnAllPorts();
+
+        QVERIFY(!benchPort(0)->isTransmitOn());
+        QCOMPARE(entries(dir, "stop").size(), 1);
+        QCOMPARE(entries(dir, "stop").first().value("result").toString(),
+                 "last_client");
+    }
+
+    void astfNotSentWithoutALog()
+    {
+        QTemporaryDir dir;
+        MyService service;
+        AstfServer server;
+        service.setAuditLog(logIn(dir));
+        Caller a(1);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+        QByteArray saved;
+        QVERIFY(breakLog(dir, &saved));
+
+        const OstProto::Ack ack = startAstf(service, a);
+
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QVERIFY2(ack.notes().find("the audit log cannot be written")
+                     != std::string::npos, ack.notes().c_str());
+        QCOMPARE(benchPort(0)->startCalls(), 0);
+    }
+
+    void astfOnAnotherEngineIsRefused()
+    {
+        QTemporaryDir dir;
+        MyService service;
+        service.setAuditLog(logIn(dir));
+        Caller a(1);
+        QVERIFY(acquire(service, a, {0}).has_lease_id());
+
+        const OstProto::Ack ack = startAstf(service, a);
+
+        QCOMPARE(ack.status(), OstProto::Ack::kRpcError);
+        QCOMPARE(ack.notes(), "Port 0: its engine has no TCP connections\n");
+        QCOMPARE(benchPort(0)->startCalls(), 0);
+        QCOMPARE(events(dir), (QStringList{"lease", "refused"}));
     }
 };
 

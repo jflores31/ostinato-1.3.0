@@ -333,6 +333,7 @@ message PortStats {
     // Why the last transmit of an external engine broke, or that drone stopped
     // it at Safety/MaxDuration (any port); absent if neither
     optional string tx_error = 33;
+    optional AstfStats astf = 34;
 
     optional uint64 rx_drops = 100;
     optional uint64 rx_errors = 101;
@@ -468,6 +469,31 @@ message PortNeighborList {
     extensions 100 to 199;
 }
 
+// TCP connections between two networks, on a port whose manifest has stateful_tcp
+message AstfProfile {
+    optional string client_net = 1;             // "16.0.0.0/24"
+    optional string server_net = 2;
+    optional double connections_per_sec = 3;
+    optional double duration_sec = 4;
+    optional uint32 request_bytes = 5;
+    optional uint32 response_bytes = 6;
+    optional uint32 server_port = 7;
+}
+
+message AstfRequest {
+    required PortId port_id = 1;
+    optional AstfProfile profile = 2;
+}
+
+// Of the last transmit of the port, if it was a startAstf
+message AstfStats {
+    optional uint64 attempted = 1;
+    optional uint64 established = 2;
+    optional uint64 closed = 3;
+    optional uint64 errors = 4;
+    optional string notes = 5;      // what went wrong with the connections
+}
+
 service OstService {
     rpc getPortIdList(Void) returns (PortIdList);
     rpc getPortConfig(PortIdList) returns (PortConfigList);
@@ -516,6 +542,9 @@ service OstService {
     // Port reservations (ADR-0006); kRpcFeatureLeases
     rpc acquireLease(LeaseRequest) returns (LeaseReply);
     rpc releaseLease(LeaseRequest) returns (Ack);
+
+    // TCP connections of an engine that has them; stopTransmit ends them
+    rpc startAstf(AstfRequest) returns (Ack);
 
     // XXX: Add new RPCs at the end only to preserve backward compatibility
 }

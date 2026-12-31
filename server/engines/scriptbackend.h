@@ -29,7 +29,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QList>
 #include <QMutex>
 #include <QString>
+#include <QStringList>
 
+#include <atomic>
 #include <memory>
 
 class JobStore;
@@ -72,6 +74,17 @@ protected:
                                QString *code) const = 0;
     virtual EngineScriptSpec scriptSpec() const = 0;
 
+    // In place of prepare(), for a job that is not of streams. 'counters' names
+    // those of its script, which are not of packets of the port
+    void prepareOther(const QByteArray &job, const QStringList &counters);
+    // Such a job is not accepted; nothing of what was sent before is lost
+    BackendResult refuseOther(const QString &why);
+    // Empty: the job is of streams
+    const QStringList &otherCounters() const { return otherCounters_; }
+    // drone asked the last run to stop: it did not end by itself
+    bool stopAskedOfRun() const { return stopAskedOfRun_; }
+    AbstractPort &port() const { return *port_; }
+
     // prepare() left something to send
     bool hasJob() const { return !script_.isEmpty(); }
     // of the last start(), until the next prepare(); null without one
@@ -87,6 +100,8 @@ private:
     JobStore *jobStore_ = nullptr;
     JobLifecycle job_;          // up to the launch of the script
     QByteArray script_;         // the job, made by prepare()
+    QStringList otherCounters_;
+    std::atomic<bool> stopAskedOfRun_{false};
     EngineCounters total_;      // of the transmissions before run_
     double lastSeconds_ = 0;    // of the transmission before run_
     std::shared_ptr<EngineScript> run_;     // one transmission

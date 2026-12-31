@@ -1,6 +1,6 @@
 # External traffic engines of drone
 
-Status: Phase 3 (OST-407a, TRex stateless; OST-407b, TRex stateful; OST-407c, MoonGen; OST-408, processes), base commit `510d0ab`, 2026-12-23. Contract: [ADR-0005-traffic-backend.md](ADR-0005-traffic-backend.md).
+Status: Phase 3 (OST-407a, TRex stateless; OST-407b, TRex stateful; OST-407c, MoonGen; OST-408, processes), base commit `510d0ab`, 2026-12-23, and Phase 4 (OST-504b, TRex stateful in drone), 2026-12-31. Contract: [ADR-0005-traffic-backend.md](ADR-0005-traffic-backend.md).
 
 drone can offer the ports of a TRex server, or the network cards that MoonGen drives, as ports of its own: a client applies streams, starts, stops and reads counters as on any other port. Without the settings below, drone has no such port and nothing changes.
 
@@ -112,7 +112,15 @@ A transmission that breaks half way gives `PortStats.tx_error`: `ostinato-cli ru
 
 ## TRex, stateful (ASTF)
 
-TCP connections between a client network and a server network, with TRex's advanced stateful mode (`server/engines/trexastf.*`). **No client can start it yet**: it needs the job API of AUT-005 (Phase 4). drone does not link it, and only `tst_trexastf` runs it, with the fake client.
+TCP connections between a client network and a server network, with TRex's advanced stateful mode (`server/engines/trexastf.*`, OST-407b and OST-504b). They are what a port transmits in place of its streams: the client starts them with `startAstf`, and stops and watches them as any other transmission. The ports of TRex say that they can with `stateful_tcp` in their manifest. **No real TRex server has run it**: the tests use the fake client.
+
+### How it is started
+
+- **It needs a lease of the port** (`lease_required` without one), so the connections stop if their client goes silent.
+- **It takes the whole server.** The other ports of that server must have no lease, not even one of the same client (`port_leased`: release it first), and none can be transmitting. While the process of the connections lives, all the ports of the server show a transmission, none can be leased or started, and **a stop on any of them stops the connections**.
+- **drone does not see this traffic**, so it does not start with `Safety/AllowedTargets`, `Safety/MaxRate` or `Safety/MaxPacketRate`, nor for longer than `Safety/MaxDuration`. The cut of `MaxDuration` also counts the seconds that the connections take to close.
+- The changes of the streams that are not applied stay so: the connections do not use the streams.
+- The TRex server has to run in ASTF mode. drone does not know in which one it runs until it connects: if it is the other one, the error is that of TRex.
 
 ### What it does
 
@@ -126,15 +134,17 @@ The settings are those of STL (`Python`, `ClientPath`, `Server`), and so are the
 
 | Member of the profile | Rule (`out_of_range` if not met) |
 |---|---|
-| `clientNet`, `serverNet` | IPv4 in CIDR, from /8 to /32, without host bits or leading zeros; first octet from 1 to 223 and not 127; the two networks do not overlap |
-| `connectionsPerSec` | finite, from 0.5 (the minimum that TRex documents) to 10,000,000 |
-| `durationSec` | finite, over 0 and up to 86,400 |
-| `requestBytes`, `responseBytes` | from 1 byte to 1 GiB |
-| `serverPort` | from 1 to 65,535 |
+| `client_net`, `server_net` | IPv4 in CIDR, from /8 to /32, without host bits or leading zeros; first octet from 1 to 223 and not 127; the two networks do not overlap |
+| `connections_per_sec` | finite, from 0.5 (the minimum that TRex documents) to 10,000,000 |
+| `duration_sec` | finite, over 0 and up to 86,400 |
+| `request_bytes`, `response_bytes` | from 1 byte to 1 GiB |
+| `server_port` | from 1 to 65,535 |
 
 Every problem is reported, one per member. UDP, IPv6, TLS, HTTP, several profiles, latency and several pairs of ports do not exist.
 
 ### Counters
+
+`getStats` gives them in `PortStats.astf` until the next transmission of the port. They are not packets: the packet and byte counters of the port do not move with TCP connections.
 
 | Counter | From TRex |
 |---|---|
@@ -143,7 +153,7 @@ Every problem is reported, one per member. UDP, IPv6, TLS, HTTP, several profile
 | `closed` | `tcps_closed` of the client, the cut ones included |
 | `errors` | the sum of the counters that `is_traffic_stats_error()` calls errors, of both sides |
 
-Connections that fail are not a failure of the engine: the run is `Completed`, and `connectionErrors()` says how many were not established and which error counters TRex names (`5 of 100 connections were not established (client tcps_conndrops 5)`; only the counters if every connection was established). In a test of a firewall that can be what was expected. Of a run that was stopped, connections not established yet are not reported unless TRex counted errors.
+Connections that fail are not a failure of the engine: the run is `Completed`, and `notes` says how many were not established and which error counters TRex names (`5 of 100 connections were not established (client tcps_conndrops 5)`; only the counters if every connection was established). In a test of a firewall that can be what was expected. Of a run that was stopped, connections not established yet are not reported unless TRex counted errors.
 
 ### To check in the laboratory
 
@@ -231,4 +241,4 @@ Limits on Linux: a process that opens a session of its own (`setsid()`) escapes 
 
 ## A new engine
 
-One that runs a script or a program derives from `ScriptBackend` (`server/engines/scriptbackend.*`): it gives its manifest, turns the streams into a job, and says which program to run and whether the system kills it when drone dies (`killWithDrone`: only if that process is what sends). Any other needs a `TrafficBackend`. Both need an `EnginePort` and a function like `createTrexPorts()` (`server/engines/trexstl.*`). `MyService`, the RPC and the clients do not change.
+One that runs a script or a program derives from `ScriptBackend` (`server/engines/scriptbackend.*`): it gives its manifest, turns the streams into a job, and says which program to run and whether the system kills it when drone dies (`killWithDrone`: only if that process is what sends). Any other needs a `TrafficBackend`. Both need an `EnginePort` and a function like `createTrexPorts()` (`server/engines/trexstl.*`). `MyService`, the RPC and the clients do not change. An engine with TCP connections also gives `prepareAstf()`, `astfPorts()`, `astfPort()` and `astfStats()` (`server/trafficbackend.h`), and `stateful_tcp` in its manifest.

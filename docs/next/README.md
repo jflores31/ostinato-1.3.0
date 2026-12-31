@@ -20,7 +20,7 @@ Each row names the document and the Plan Maestro section 16.2 row it answers.
 | [CONTROLLER.md](CONTROLLER.md) | `ostinato-controller`: how to start it, `controller.ini`, keys and roles, the API, the drones it knows, the jobs it runs, its limits, its data and the proxy in front (OST-502b, OST-503, OST-504a) | controller |
 | [SCENARIO_FORMAT.md](SCENARIO_FORMAT.md) | the scenario documents of `ostinato-cli`: keys, rate units, duration, limits, issue codes and an example (OST-404a) | scenario format |
 | [TX_BASELINE_REPORT.md](TX_BASELINE_REPORT.md) | the TX before OST-403 and OST-405: benchmarks of the TX helpers and of the packet list build, the loopback measurement of `7132b35` and this build, and the check at the end of Phase 3 | TX baseline (OST-400) |
-| [ENGINE_ADAPTERS.md](ENGINE_ADAPTERS.md) | the external traffic engines of drone: TRex STL and ASTF, and MoonGen, their settings, what they send and refuse, and what a laboratory has to check (OST-407a to OST-407c) | engine adapters |
+| [ENGINE_ADAPTERS.md](ENGINE_ADAPTERS.md) | the external traffic engines of drone: TRex STL and ASTF, and MoonGen, their settings, what they send and refuse, and what a laboratory has to check (OST-407a to OST-407c, OST-504b) | engine adapters |
 | [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | steps of a release | release |
 | [ADR-0001-base.md](ADR-0001-base.md) | decision: this repository is the base | ADR |
 | [ADR-0002-stack.md](ADR-0002-stack.md) | decision: the technology stack | ADR |

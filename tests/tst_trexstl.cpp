@@ -521,6 +521,58 @@ struct Starting
 #define NEEDS_PYTHON() QSKIP("no Python 3 interpreter")
 #endif
 
+OstProto::AstfProfile astfProfile()
+{
+    OstProto::AstfProfile profile;
+    profile.set_client_net("16.0.0.0/24");
+    profile.set_server_net("48.0.0.0/24");
+    profile.set_connections_per_sec(100);
+    profile.set_duration_sec(10);
+    profile.set_request_bytes(100);
+    profile.set_response_bytes(1000);
+    profile.set_server_port(80);
+    return profile;
+}
+
+// A client with the lease of a port, which startAstf needs
+struct Owner
+{
+    Owner(MyService &service, int port) : service(service), port(port)
+    {
+        controller.setPeer({1, "127.0.0.1", 50001});
+        OstProto::LeaseRequest request;
+        request.add_port_id()->set_id(quint32(port));
+        request.set_owner("ana");
+        OstProto::LeaseReply reply;
+        service.acquireLease(&controller, &request, &reply,
+                             google::protobuf::NewCallback(&nothing));
+        lease = reply.lease_id();
+    }
+    void release()
+    {
+        OstProto::LeaseRequest request;
+        request.set_lease_id(lease);
+        OstProto::Ack ack;
+        service.releaseLease(&controller, &request, &ack,
+                             google::protobuf::NewCallback(&nothing));
+    }
+    OstProto::Ack startAstf(const OstProto::AstfProfile &profile)
+    {
+        OstProto::AstfRequest request;
+        request.mutable_port_id()->set_id(quint32(port));
+        *request.mutable_profile() = profile;
+        OstProto::Ack ack;
+        service.startAstf(&controller, &request, &ack,
+                          google::protobuf::NewCallback(&nothing));
+        return ack;
+    }
+
+    MyService &service;
+    const int port;
+    PbRpcController controller{new OstProto::Void, new OstProto::Void};
+    std::string lease;
+};
+
 } // namespace
 
 Q_DECLARE_METATYPE(OstProto::Stream)
@@ -1737,6 +1789,152 @@ private slots:
         QCOMPARE(made.join(' '),
                 calls.isEmpty() ? QString() : "STLClient " + calls);
 #endif
+    }
+
+    void astfTakesTheOtherPort()
+    {
+        NEEDS_PYTHON();
+        writeDroneIni("fake-open", "0,1");
+        MyService service;
+        apply(service, 1, frameStream());
+        Owner owner(service, 0);
+        QVERIFY(PortManager::instance()->backend(1)->capabilities()
+                    .statefulTcp);
+
+        const OstProto::Ack started = owner.startAstf(astfProfile());
+        QVERIFY2(started.status() == OstProto::Ack::kRpcSuccess,
+                 started.notes().c_str());
+        QVERIFY(statsOf(service, 0).state().is_transmit_on());
+        QVERIFY(statsOf(service, 1).state().is_transmit_on());
+        QVERIFY(!statsOf(service, 1).has_astf());
+
+        const OstProto::Ack refused = startPorts(service, 2);
+        QCOMPARE(refused.status(), OstProto::Ack::kRpcError);
+
+        // through the port that does not have the job
+        OstProto::PortIdList other;
+        other.add_port_id()->set_id(1);
+        OstProto::Ack ack;
+        service.stopTransmit(nullptr, &other, &ack,
+                             google::protobuf::NewCallback(&nothing));
+        QVERIFY2(ack.status() == OstProto::Ack::kRpcSuccess,
+                 ack.notes().c_str());
+        QVERIFY(!statsOf(service, 0).state().is_transmit_on());
+        QVERIFY(!statsOf(service, 1).state().is_transmit_on());
+
+        OstProto::PortIdList stl = other;
+        service.startTransmit(nullptr, &stl, &ack,
+                              google::protobuf::NewCallback(&nothing));
+        QVERIFY2(ack.status() == OstProto::Ack::kRpcSuccess,
+                 ack.notes().c_str());
+        service.stopTransmit(nullptr, &stl, &ack,
+                             google::protobuf::NewCallback(&nothing));
+    }
+
+    void astfRunReports()
+    {
+        NEEDS_PYTHON();
+        writeDroneIni("fake-drops", "0,1");
+        MyService service;
+        apply(service, 0, frameStream());
+        Owner owner(service, 0);
+
+        const OstProto::Ack started = owner.startAstf(astfProfile());
+        QVERIFY2(started.status() == OstProto::Ack::kRpcSuccess,
+                 started.notes().c_str());
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !statsOf(service).state().is_transmit_on(), 20000);
+
+        const OstProto::PortStats stats = statsOf(service);
+        QCOMPARE(stats.astf().attempted(), 100u);
+        QCOMPARE(stats.astf().established(), 95u);
+        QCOMPARE(stats.astf().closed(), 95u);
+        QCOMPARE(stats.astf().errors(), 5u);
+        QCOMPARE(stats.astf().notes(), "5 of 100 connections were not "
+                 "established (client tcps_conndrops 5)");
+        QCOMPARE(stats.tx_pkts(), 0u);
+        QCOMPARE(stats.tx_bytes(), 0u);
+        QCOMPARE(stats.rx_pkts(), 0u);
+        QVERIFY(stats.tx_duration() > 0);
+        QVERIFY(!stats.has_tx_error());
+        QVERIFY(!statsOf(service, 1).has_astf());
+
+        owner.release();
+        QCOMPARE(startPorts(service, 1).status(), OstProto::Ack::kRpcSuccess);
+        QVERIFY(!statsOf(service).has_astf());
+        stopPorts(service, 1);
+        QVERIFY(statsOf(service).tx_pkts() > 0);    // the counts of the STL
+    }
+
+    void astfIsLimited_data()
+    {
+        QTest::addColumn<QString>("key");   // that refuses it; empty: none
+        QTest::addColumn<double>("maxBits");
+        QTest::addColumn<double>("maxPackets");
+        QTest::addColumn<int>("maxSeconds");
+        QTest::addColumn<bool>("targets");
+        QTest::newRow("targets") << kSafetyAllowedTargetsKey << 0.0 << 0.0
+                                 << 0 << true;
+        QTest::newRow("rate") << kSafetyMaxRateKey << 1e9 << 0.0 << 0 << false;
+        QTest::newRow("packet rate") << kSafetyMaxPacketRateKey << 0.0 << 1e6
+                                     << 0 << false;
+        QTest::newRow("duration") << kSafetyMaxDurationKey << 0.0 << 0.0 << 9
+                                  << false;
+        QTest::newRow("fits") << QString() << 0.0 << 0.0 << 10 << false;
+    }
+
+    void astfIsLimited()
+    {
+        QFETCH(QString, key);
+        QFETCH(double, maxBits);
+        QFETCH(double, maxPackets);
+        QFETCH(int, maxSeconds);
+        QFETCH(bool, targets);
+        SafetyPolicy policy;
+        policy.maxBitsPerSec = maxBits;
+        policy.maxPacketsPerSec = maxPackets;
+        policy.maxTransmitSeconds = maxSeconds;
+        if (targets)
+            policy.targets = {{QHostAddress("10.0.0.0"), 8}};
+        Engine engine(fakeSettings("fake-ok"));
+        engine.port.setSafetyPolicy(policy);
+
+        const BackendResult result =
+            engine.backend.prepareAstf(astfProfile());
+
+        QVERIFY2(result.ok == key.isEmpty(), qPrintable(result.error));
+        QVERIFY2(key.isEmpty() || result.error.contains(key),
+                 qPrintable(result.error));
+    }
+
+    void astfInvalidProfileRunsNothing()
+    {
+        NEEDS_PYTHON();
+        const QString log = logDir_.filePath("astf.log");
+        qputenv("OST_FAKE_TREX_LOG", QFile::encodeName(log));
+        Engine engine(fakeSettings("fake-ok"));
+        OstProto::AstfProfile profile = astfProfile();
+        profile.set_client_net("home");
+        profile.set_duration_sec(0);
+
+        const BackendResult result = engine.backend.prepareAstf(profile);
+
+        QVERIFY(!result.ok);
+        QVERIFY2(result.error.startsWith("client_net: "),
+                 qPrintable(result.error));
+        QVERIFY2(result.error.contains("; duration_sec: "),
+                 qPrintable(result.error));
+        QVERIFY(!engine.backend.start().ok);
+        QVERIFY(!engine.backend.astfStats());
+        QVERIFY(!QFile::exists(log));
+
+        // one that is refused leaves what the one before counted
+        QVERIFY(engine.backend.prepareAstf(astfProfile()).ok);
+        QVERIFY(engine.backend.start().ok);
+        QTRY_VERIFY_WITH_TIMEOUT(!engine.backend.isTransmitting(), 20000);
+        QVERIFY(!engine.backend.prepareAstf(profile).ok);
+        QCOMPARE(engine.backend.astfStats()->attempted(), 100u);
+        QCOMPARE(engine.backend.state(), JobState::Completed);
     }
 
     // All of them through MyService, as a client uses it

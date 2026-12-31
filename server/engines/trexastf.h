@@ -18,58 +18,20 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #ifndef _SERVER_TREX_ASTF_H
 #define _SERVER_TREX_ASTF_H
 
-// Stateful TCP traffic with TRex ASTF: a client and a server profile. Nothing
-// of drone calls it yet
+// Stateful TCP traffic with TRex ASTF: the job of its script and what a run of
+// it counted. TrexStlBackend runs it
 
 #include "enginescript.h"
-#include "trexsettings.h"
+#include "protocol.pb.h"
 
 #include <QJsonObject>
 
-#include <memory>
+QJsonObject trexAstfJob(const OstProto::AstfProfile &profile);  // of a valid one
 
-struct AstfProfile
-{
-    QString clientNet, serverNet;       // "16.0.0.0/24"
-    double connectionsPerSec = 0, durationSec = 0;
-    quint32 requestBytes = 0, responseBytes = 0;
-    quint16 serverPort = 80;
-};
+QStringList trexAstfCounters();     // of the lines of the script
 
-// Every problem, one per member
-QList<ValidationIssue> validateAstf(const AstfProfile &profile);
-
-QJsonObject trexAstfJob(const AstfProfile &profile);    // of a valid profile
-
-struct AstfStats
-{
-    quint64 attempted = 0, established = 0, closed = 0, errors = 0;
-    double seconds = 0;
-};
-
-// One run; from one thread
-class TrexAstfRun
-{
-public:
-    explicit TrexAstfRun(const TrexSettings &settings);
-    ~TrexAstfRun();     // stop()
-
-    BackendResult start(const AstfProfile &profile);
-    bool isStarting() const;
-    void requestStop();
-    BackendResult stop();
-    JobState state() const;
-    AstfStats stats() const;
-    QString failure() const;            // the script or TRex broke
-    QString connectionErrors() const;   // of a run that ended; empty: none
-
-private:
-    Q_DISABLE_COPY_MOVE(TrexAstfRun)
-
-    const TrexSettings settings_;
-    std::unique_ptr<EngineScript> script_;
-    JobState refused_ = JobState::Draft;    // while there is no script_
-    bool stopped_ = false;                  // by us, not by itself
-};
+// notes: the connections that failed, once the run ended. stopped: drone asked
+// it to stop
+OstProto::AstfStats trexAstfStats(const EngineScript &run, bool stopped);
 
 #endif
