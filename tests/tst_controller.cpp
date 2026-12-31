@@ -285,6 +285,17 @@ Limits localLimits()
     return limitsFor(QHostAddress::LocalHost);
 }
 
+// For the tests that keep the thread of the Controller busy with checks: in
+// Debug, on a loaded computer, one takes longer than a connection may wait
+Limits slowCheckLimits()
+{
+    Limits limits = localLimits();
+    limits.checkCredit = 0ms;   // one check spends more than there is
+    limits.idle = 10min;
+    limits.request = 10min;
+    return limits;
+}
+
 // Those of a Controller that listens to other computers
 Limits remoteLimits()
 {
@@ -1897,8 +1908,7 @@ private slots:
     {
         FakeDrone drone;
         QVERIFY(drone.start());
-        Limits limits = localLimits();
-        limits.checkCredit = 0ms;   // one check spends more than there is
+        const Limits limits = slowCheckLimits();
         Controller controller;
         QVERIFY(controller.start(limits));
         addDrone(controller, drone);
@@ -1941,8 +1951,7 @@ private slots:
         FakeDrone drone;
         drone.txPolls = -1;     // it sends until it is stopped
         QVERIFY(drone.start());
-        Limits limits = localLimits();
-        limits.checkCredit = 0ms;
+        const Limits limits = slowCheckLimits();
         Controller controller;
         controller.times.beatMs = 600000;
         QVERIFY(controller.start(limits));
@@ -2026,8 +2035,7 @@ private slots:
     // The credit is of each key, only the checks take of it, and it comes back
     void otherKeysAreNotRefused()
     {
-        Limits limits = localLimits();
-        limits.checkCredit = 0ms;
+        const Limits limits = slowCheckLimits();
         Controller controller;
         QVERIFY(controller.start(limits));
         const QByteArray greedy = controller.key(Role::Viewer);
