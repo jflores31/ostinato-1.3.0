@@ -812,6 +812,65 @@ private slots:
                     .toJson().contains("report"));
     }
 
+    // A summary if it does not fit in an answer, and only that if it is larger
+    // than what is kept
+    void largeReportHasASummary_data()
+    {
+        QTest::addColumn<qint64>("kept");
+        QTest::addColumn<QStringList>("files");
+
+        QTest::newRow("kept") << qint64(16 * 1024 * 1024)
+            << QStringList{"scenario.json", "report.json", "summary.json"};
+        QTest::newRow("too large") << qint64(1024 * 1024)
+            << QStringList{"scenario.json", "summary.json"};
+    }
+
+    void largeReportHasASummary()
+    {
+        QFETCH(qint64, kept);
+        QFETCH(QStringList, files);
+        FakeDrone drone;
+        drone.sequences = true;
+        QStringList streams;
+        for (int i = 1; i <= 2600; i++) {
+            drone.statGuids << quint32(i);
+            streams << QStringLiteral(
+                R"({"stream":{"stream_id":{"id":%1},)"
+                R"("core":{"is_enabled":true,"frame_len":64},"protocol":[)"
+                R"({"protocol_id":{"id":100},"[OstProto.mac]":{}},)"
+                R"({"protocol_id":{"id":105},"[OstProto.sign]":)"
+                R"({"stream_guid":%1}}]}})").arg(i);
+        }
+        drone.latency.set_latency_samples(1000);
+        drone.latency.set_latency_min(1000000);
+        drone.latency.set_latency_max(2000000);
+        drone.latency.set_latency_stddev(1234.5);
+        QVERIFY(drone.start());
+        Rig rig;
+        rig.caps.reportBytes = kept;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString id = rig.draft(scenarioOf({QStringLiteral(
+            R"({"agent":"%1","port":"1","stream_stats":true,"streams":[%2]})")
+                .arg(drone.address(), streams.join(','))}));
+
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        QVERIFY(rig.reaches(id, "completed"));
+        QStringList names;
+        const QJsonArray artifacts =
+            rig.jobs->artifacts(id).body.value("artifacts").toArray();
+        for (const QJsonValue &file : artifacts)
+            names << file.toObject().value("name").toString();
+        QCOMPARE(names, files);
+        const ApiReply report = rig.jobs->report(id);
+        QCOMPARE(report.status, 200);
+        const QJsonObject port =
+            report.body.value("ports").toArray().at(0).toObject();
+        QCOMPARE(port.value("tx_pkts").toInt(), 100);
+        QVERIFY(!port.contains("stream_stats"));
+        QVERIFY(report.body.value("warnings").toString().contains("left out"));
+    }
+
     // The files of a job are counted once it has ended: many small drafts could
     // fill the disk with their reports
     void fullStorageStartsNothing()
@@ -894,6 +953,14 @@ private slots:
         QCOMPARE(rig.sql("DROP TRIGGER broken"), QString());
         QVERIFY(rig.restart());
         QCOMPARE(rig.sql("SELECT state FROM jobs"), "lost");
+        // The first one has how it ended: the other one says where it is from
+        QCOMPARE(rig.events("job_ended").size(), 2);
+        QCOMPARE(rig.events("job_ended").at(0).value("code").toString(),
+                 "cancelled");
+        QCOMPARE(rig.events("job_ended").at(1).value("result").toString(),
+                 "lost");
+        QCOMPARE(rig.events("job_ended").at(1).value("code").toString(),
+                 "found_at_start");
         QCOMPARE(rig.jobs->remove(id, kAdmin).status, 204);
     }
 

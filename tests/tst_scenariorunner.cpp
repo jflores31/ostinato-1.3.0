@@ -24,6 +24,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "scenariorunner.h"
 
 #include "protocolmanager.h"
+#include "streamrandom.h"
 
 #include <QElapsedTimer>
 #include <QJsonArray>
@@ -814,6 +815,166 @@ private slots:
         QCOMPARE(offline, result.issues);
         QCOMPARE(offline.isEmpty(), what == "nothing");
         QCOMPARE(fit.streams.stream_size(), 1);
+    }
+
+    // At 1000 pps, (length + 20) * 8000 bit/s
+    void rateCountsWhatIsSent_data()
+    {
+        QTest::addColumn<QString>("core");
+        QTest::addColumn<QString>("control");
+        QTest::addColumn<QString>("mode");
+        QTest::addColumn<double>("fits");   // the least limit that lets it, in
+        QTest::addColumn<double>("over");   // bit/s, and one that does not
+        QTest::addColumn<quint64>("seed");  // 0: none
+
+        const auto range = [](const char *mode, int min, int max) {
+            return QStringLiteral(R"("len_mode":"%1","frame_len_min":%2,)"
+                                  R"("frame_len_max":%3)")
+                .arg(mode).arg(min).arg(max);
+        };
+        const auto list = [](const QList<std::pair<int, int>> &entries) {
+            QStringList items;
+            for (const auto &[length, weight] : entries)
+                items << QStringLiteral(R"({"length":%1,"weight":%2})")
+                             .arg(length).arg(weight);
+            return QStringLiteral(R"("len_mode":"e_fl_list","length_list":[%1])")
+                .arg(items.join(','));
+        };
+        const auto packets = [](int count) {
+            return QStringLiteral(R"({"packets_per_sec":1000,"num_packets":%1})")
+                .arg(count);
+        };
+        const auto bursts = [](double rate, int size) {
+            return QStringLiteral(R"({"unit":"e_su_bursts","bursts_per_sec":%1,)"
+                                  R"("packets_per_burst":%2})")
+                .arg(rate).arg(size);
+        };
+        const QString one = "sequential", all = "interleaved";
+        const quint64 none = 0;
+
+        // Each frame is filled up to 64, not their mean
+        QTest::newRow("short ones of a list")
+            << list({{20, 1}, {124, 1}}) << packets(10) << one
+            << 912000.0 << 911000.0 << none;
+        QTest::newRow("short ones of a range")
+            << range("e_fl_inc", 20, 108) << packets(890) << one
+            << 761000.0 << 760000.0 << none;
+        // The lengths start over with each turn: a short one has only the first
+        QTest::newRow("the longest first")
+            << range("e_fl_dec", 64, 1518) << packets(10) << one
+            << 12268000.0 << 12200000.0 << none;
+        QTest::newRow("a turn and a half")
+            << range("e_fl_dec", 100, 199) << packets(150) << one
+            << 1423000.0 << 1422000.0 << none; // the mean, 149.5, is 157.83 here
+        QTest::newRow("the whole range")
+            << range("e_fl_dec", 64, 1518) << packets(1455) << one
+            << 6488000.0 << 6480000.0 << none;
+        QTest::newRow("the first of a list")
+            << list({{1518, 3}, {64, 2}, {65, 2}, {66, 2}}) << packets(1) << one
+            << 12304000.0 << 12300000.0 << none;
+        QTest::newRow("ten frames of an imix")
+            << R"("len_mode":"e_fl_imix")" << packets(10) << one
+            << 3054667.0 << 3054000.0 << none;
+        QTest::newRow("interleaved, the longest first")
+            << range("e_fl_dec", 64, 1518) << packets(10) << all
+            << 11908000.0 << 11900000.0 << none;
+        QTest::newRow("random")
+            << range("e_fl_random", 64, 1518) << packets(1) << one
+            << 6488000.0 << 6480000.0 << none;
+        quint64 seed = 1;   // whoever writes the scenario can look for one
+        while (streamRandom(streamSeed(streamSeed(seed, 0), 1), 0, 0) % 1455
+               != 1454)
+            seed++;
+        QTest::newRow("random, with a seed that was looked for")
+            << range("e_fl_random", 64, 1518) << packets(1) << one
+            << 12304000.0 << 12300000.0 << seed;
+
+        // A burst goes at top speed: one second at the limit, at most
+        QTest::newRow("a burst that never ends")
+            << R"("frame_len":64)" << bursts(0.001, 1000000) << one
+            << 672e6 << 671e6 << none;
+        QTest::newRow("a burst of a second")
+            << R"("frame_len":64)" << bursts(0.5, 1000) << one
+            << 672000.0 << 671000.0 << none;
+    }
+
+    void rateCountsWhatIsSent()
+    {
+        QFETCH(QString, core);
+        QFETCH(QString, control);
+        QFETCH(QString, mode);
+        QFETCH(double, fits);
+        QFETCH(double, over);
+        QFETCH(quint64, seed);
+        const QString stream = streamOf(1, control).replace(
+            R"("frame_len":64)", core);
+        const auto scenario = scenarioOf({portOf(
+            "127.0.0.1:1", "1", {stream},
+            QStringLiteral(R"(,"transmit_mode":"%1")").arg(mode))});
+        QVERIFY(scenario);
+        const std::optional<quint64> given =
+            seed ? std::optional<quint64>(seed) : std::nullopt;
+        const auto codes = [&](double limit) {
+            QStringList found;
+            const PortFit fit = checkFit(scenario->ports.at(0), 0, given, 1000,
+                                         pcapCapabilities(), limit);
+            for (const ValidationIssue &issue : fit.issues)
+                found << issue.code;
+            return found;
+        };
+
+        QCOMPARE(codes(fits), QStringList());
+        QCOMPARE(codes(over), QStringList{"rate_over_limit"});
+    }
+
+    // Those of an interleaved port can go out together
+    void burstsOfAnInterleavedPortAddUp()
+    {
+        const QString burst = R"({"unit":"e_su_bursts","bursts_per_sec":0.1,)"
+                              R"("packets_per_burst":600})"; // 403200 bits
+        for (const char *mode : {"sequential", "interleaved"}) {
+            const auto scenario = scenarioOf({portOf(
+                "127.0.0.1:1", "1", {streamOf(1, burst), streamOf(2, burst)},
+                QStringLiteral(R"(,"transmit_mode":"%1")").arg(mode))});
+            QVERIFY(scenario);
+            const PortFit fit = checkFit(scenario->ports.at(0), 0, {}, 1000,
+                                         pcapCapabilities(), 672000);
+            const bool together = mode == QByteArray("interleaved");
+            QCOMPARE(fit.issues.size(), together ? 1 : 0);
+            if (together)
+                QCOMPARE(fit.issues.at(0).field, "ports[0]");
+        }
+    }
+
+    // What drone says of others, of another port or twice is not of the report
+    void statsNobodyAskedForAreLeftOut()
+    {
+        FakeDrone drone;
+        drone.statGuids = {1, 2, 3, 999};
+        drone.tellsTooMuch = true;
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({portOf(
+            drone.address(), "1",
+            {streamOf(1, "{}", QString(), 1), streamOf(2, "{}", QString(), 2)},
+            R"(,"stream_stats":true)")});
+        QVERIFY(scenario);
+        RunOptions options = runOptions();
+        options.ownStreamsOnly = true;
+
+        const RunResult result =
+            ScenarioRunner({{drone.address(), DroneAuth()}})
+                .run(*scenario, options);
+
+        QVERIFY2(result.code == RunCode::Ok, qPrintable(result.error.message));
+        const QJsonArray stats = result.report.value("ports").toArray().at(0)
+                                     .toObject().value("stream_stats").toArray();
+        QList<int> guids, sent;
+        for (const QJsonValue &entry : stats) {
+            guids << entry.toObject().value("guid").toInt();
+            sent << entry.toObject().value("tx_pkts").toInt();
+        }
+        QCOMPARE(guids, (QList<int>{1, 2}));
+        QCOMPARE(sent, (QList<int>{100, 100}));
     }
 
     void manyStreamsKeepTheirReport_data()

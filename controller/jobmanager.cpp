@@ -287,7 +287,7 @@ QJsonObject logFields(const QSqlRecord &row, const QString &by)
 }
 
 // The report is serialized and hashed here, in the thread of the job
-JobEnd endOf(const RunResult &result)
+JobEnd endOf(const RunResult &result, qint64 reportBytes)
 {
     JobEnd end;
     end.state = result.code == RunCode::Ok ? "completed"
@@ -317,8 +317,11 @@ JobEnd endOf(const RunResult &result)
     if (!end.warnings.isEmpty())
         report["warnings"] = end.warnings.join('\n');
     add("report.json", report);
-    if (end.files.first().data.size() <= kMaxAnswerBytes)
+    const qsizetype bytes = end.files.first().data.size();
+    if (bytes <= kMaxAnswerBytes)
         return end;
+    if (bytes > reportBytes)
+        end.files.clear();
 
     QJsonArray ports = report.value("ports").toArray();
     for (qsizetype i = 0; i < ports.size(); ++i) {
@@ -352,6 +355,7 @@ public:
     Scenario scenario;
     QHash<QString, DroneAuth> agents;
     RunOptions options;
+    qint64 reportBytes = 0;
 
     // Of the main thread
     QSet<std::pair<QString, quint32>> ports;    // id of the agent, and number
@@ -391,7 +395,7 @@ protected:
                 counters_ = counters;
             };
             end = endOf(ScenarioRunner(agents, kMaxAnswerOfDrone)
-                            .run(scenario, with));
+                            .run(scenario, with), reportBytes);
         } catch (const std::exception &exception) {
             // Its connections are gone: drone stops at the end of the lease
             complain(QString("a job failed: %1").arg(exception.what()));
@@ -438,6 +442,8 @@ bool JobManager::load(QString *error)
         // Before the database: a job is not marked without its job_ended
         QJsonObject fields = logFields(row, row.value("started_by").toString());
         fields["result"] = "lost";
+        // It may have one already: the database could not be written then
+        fields["code"] = "found_at_start";
         QString why;
         if (!log_.append("job_ended", fields, &why)) {
             *error = "the audit log cannot be written: " + why;
@@ -818,6 +824,7 @@ ApiReply JobManager::start(const QString &id, const ApiKey &by)
     job->options.callTimeoutMs = kCallMs;
     job->options.maxBitsPerSec = maxBitsPerSec(override, limits_);
     job->options.ownStreamsOnly = true;
+    job->reportBytes = caps_.reportBytes;
     job->log = logFields(*row, by.id);
     job->files = arrayIn(row->value("files"));
 

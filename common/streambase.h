@@ -121,6 +121,9 @@ public:
     // The same, from the core of a stream (e.g. of a session file)
     static quint16 largestFrameLen(const OstProto::StreamCore &core);
     static bool framesCutByDrone(const OstProto::StreamCore &core);
+    // The lengths of its frames in order, which then start over: of an imix
+    // and of a list; empty for the other modes and for a list with a problem
+    static QList<quint16> lengthSequence(const OstProto::StreamCore &core);
 
     SendUnit sendUnit() const;
     bool setSendUnit(SendUnit sendUnit);

@@ -569,8 +569,16 @@ public:
             const QSet<quint32> wanted(asked.cbegin(), asked.cend());
             guids.clear();
             for (quint32 guid : std::as_const(statGuids))
-                if (wanted.isEmpty() || wanted.contains(guid))
+                if (tellsTooMuch || wanted.isEmpty() || wanted.contains(guid))
                     guids << guid;
+        }
+        if (tellsTooMuch) {
+            for (quint32 guid : std::as_const(guids)) {
+                OstProto::StreamStats *other = response->add_stream_stats();
+                other->mutable_port_id()->set_id(portId + 1);
+                other->mutable_stream_guid()->set_id(guid);
+            }
+            guids += guids;
         }
         for (quint32 guid : std::as_const(guids)) {
             OstProto::StreamStats *stats = response->add_stream_stats();
@@ -657,6 +665,8 @@ public:
     bool ignoresStop{false};    // stopTransmit says yes and the port goes on
     QMap<quint32, int> slowStopMs; // by port id: how late its stop is answered
     QList<quint32> statGuids;   // the stream stats of each port; empty: one, 77
+    bool tellsTooMuch{false};   // all of them whatever is asked, first those of
+                                // another port, and then each one twice
 
     // What a test reads: of each stopTransmit, its ports and when it came
     // (ms of a monotonic clock), and the getStats calls before the last one

@@ -177,6 +177,20 @@ Con el programa real y sin drone, un cuerpo de 1 MiB en `validate`:
 - 16 trabajos a la vez de 2600 streams con firma, en cuatro drones falsos: los 16 acaban en 10 s con su informe (376 KB cada uno), y el hilo principal no para más de 45 ms seguidos.
 - Lo que tarda drone en contestar 1000 GUID no se midió: hace falta uno real. Leído en el código, tras el primero cada GUID solo añade una consulta corta a la tarjeta.
 
+## Tres huecos hallados tras el commit (2026-12-30)
+Los señaló una revisión de seguridad automática de `f556f24`. Los tres eran reales. Los corrigió Opus, con el test primero, en un commit aparte:
+
+- **Una ráfaga larguísima pasaba el tope de velocidad.** Un millón de tramas cada 1000 s tiene una media de 1000 por segundo, y salía a toda velocidad hasta el final del trabajo. Ahora una ráfaga lleva como mucho lo que cabe en un segundo al tope; en un puerto intercalado, todas las suyas juntas. Mismo error, 422 `rate_over_limit`.
+- **La media de varias longitudes se quedaba corta.** Los 64 bytes de mínimo se aplicaban a la media y no a cada trama; y las longitudes vuelven a empezar con cada vuelta del stream, así que uno de un solo paquete con una lista envía siempre la primera. Ahora cuenta la media de lo que de verdad se envía antes de volver a empezar, si es mayor en más de un 2 %.
+- **Un drone hostil decidía cuánto ocupa el informe**, con contadores que nadie le pidió. Ahora solo se guarda lo pedido, una vez cada uno. Un informe de más de 16 MiB no se guarda entero: queda su resumen.
+
+La sesión principal halló lo mismo del informe por su cuenta, y dos detalles:
+
+- **Un trabajo podía tener dos `job_ended`** si la base de datos fallaba justo al acabar. El que se escribe al volver a arrancar lleva ahora el código `found_at_start`, y la guía dice que vale el primero.
+- **Un `stop` espera a las comprobaciones que llegaron antes.** Muchas conexiones pidiendo `validate` pueden retrasarlo más de 10 s. Lo dice la guía, y se corrige en OST-504c.
+
+Comprobar el peor cuerpo de 1 MiB (listas de 256 longitudes) pasa a unos 0,6 s. **El tope `Safety/MaxRate` de drone tiene el mismo hueco con las ráfagas**, y sigue abierto: F-44.
+
 ## Riesgos y rollback
 - **Parar durante la preparación puede tardar hasta 5 minutos** con listas muy largas. No se está enviando nada, y tras pedir parar no se envía. La guía lo dice.
 - **Varios drones mudos suman:** 5 s por cada uno, una sola vez.

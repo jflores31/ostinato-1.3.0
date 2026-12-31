@@ -44,13 +44,21 @@ extern ProtocolManager *OstProtocolManager;
 extern quint64 getDeviceMacAddress(int portId, int streamId, int frameIndex);
 extern quint64 getNeighborMacAddress(int portId, int streamId, int frameIndex);
 
+// 64, 594, 1518 in 7:4:1 ratio; sizes mixed up intentionally
+static const quint16 kImixPattern[12]
+    = {64, 594, 64, 594, 64, 1518, 64, 64, 594, 64, 594, 64};
+
 // Smooth weighted round robin, as nginx does it: each turn every entry gains
 // its weight, and the one with the most (the first of equals) is sent and
 // gives the total back. Empty if the list cannot be used
-static QList<quint16> lengthSequence(const OstProto::StreamCore &core)
+QList<quint16> StreamBase::lengthSequence(const OstProto::StreamCore &core)
 {
+    if (core.len_mode() == OstProto::StreamCore::e_fl_imix)
+        return QList<quint16>(std::begin(kImixPattern),
+                              std::end(kImixPattern));
     QList<quint16> sequence;
-    if (!lengthListProblem(core).isEmpty())
+    if (core.len_mode() != OstProto::StreamCore::e_fl_list
+            || !lengthListProblem(core).isEmpty())
         return sequence;
 
     QList<qint64> current(core.length_list_size(), 0);
@@ -295,14 +303,9 @@ quint16    StreamBase::frameLen(int streamIndex) const
                                  : frameLenMin();
             break;
         }
-        case e_fl_imix: {
-            // 64, 594, 1518 in 7:4:1 ratio
-            // sizes mixed up intentionally below
-            static int imixPattern[12]
-                = {64, 594, 64, 594, 64, 1518, 64, 64, 594, 64, 594, 64};
-            pktLen = imixPattern[streamIndex % 12];
+        case e_fl_imix:
+            pktLen = kImixPattern[streamIndex % 12];
             break;
-        }
         case e_fl_list:
             // A list that cannot be used: as an unknown mode
             pktLen = lengthSequence_.isEmpty() ? 64

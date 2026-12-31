@@ -39,6 +39,7 @@ struct JobCaps
     int running = 16;
     int stored = 10000;
     int closeMs = 10000;    // for all the jobs together, when it closes
+    qint64 reportBytes = 16 * 1024 * 1024;  // a larger one is left out
 };
 
 // What the address of a request asks of a job

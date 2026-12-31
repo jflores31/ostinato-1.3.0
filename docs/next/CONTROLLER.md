@@ -145,7 +145,7 @@ curl -H "Authorization: Bearer <key>" http://127.0.0.1:7880/api/v1/reports/<id>
 - **A job leaves its streams in the port**, so the next one there needs `replace_streams`. **It deletes them all, also those that somebody made with the GUI.**
 - **`Idempotency-Key`** (a header of 1 to 128 characters of `A-Z a-z 0-9 . _ -`): the same value from the same key, with the same body and options, gives the job made before, with 200; with others, 409 `idempotency_conflict`. It lasts as long as the job.
 - `start` of a job that runs and `stop` of one that has ended do nothing, and answer 202. A job runs once: to repeat it, make another.
-- 16 jobs run at once (429 `too_many_jobs`), and 10 000 are kept. Over that, or over `Storage/MaxBytes`, no job is made or started (507 `storage_full`) until an `admin` deletes some: nothing is deleted by itself. The reports of the jobs that already run can go over it.
+- 16 jobs run at once (429 `too_many_jobs`), and 10 000 are kept. Over that, or over `Storage/MaxBytes`, no job is made or started (507 `storage_full`) until an `admin` deletes some: nothing is deleted by itself. The reports of the jobs that already run can go over it, by some 16 MiB each.
 
 ### States
 
@@ -170,7 +170,7 @@ curl -H "Authorization: Bearer <key>" http://127.0.0.1:7880/api/v1/reports/<id>
 
 ### The limits
 
-- **`Limits/MaxRate` is about what the scenario asks, not about what goes out on the wire.** It counts the frame check sequence, the preamble and the gap, with at least 64 bytes for each frame; each stream in a sequential port, the sum in an interleaved one. A stream with no rate goes as fast as it can, so it is over any limit. With bursts it limits the average, not the peak.
+- **`Limits/MaxRate` is about what the scenario asks, not about what goes out on the wire.** It counts the frame check sequence, the preamble and the gap, with at least 64 bytes for each frame; each stream in a sequential port, the sum in an interleaved one. A stream with no rate goes as fast as it can, so it is over any limit. With bursts it limits the average, and each burst, which goes as fast as the port can, to what fits in one second at the limit (in an interleaved port, all its bursts together). With several lengths it counts their mean, or that of the first ones if the stream sends only some of them, longer, before it starts over.
 - **For a guarantee, set `Safety/` in drone too** ([SAFETY.md](SAFETY.md)): it counts frames, limits the destinations, which the Controller does not, and holds for every client.
 
 ### If something breaks, the traffic stops
@@ -184,7 +184,7 @@ curl -H "Authorization: Bearer <key>" http://127.0.0.1:7880/api/v1/reports/<id>
 
 ### The files
 
-`jobs/<id>/` in the data folder has `scenario.json`, as it came, and `report.json`. If the report does not fit in an answer (768 KiB), `summary.json` is the same without the counters of each stream, and it is what the API gives, with a warning; the whole one is in the folder. A job that sent nothing has no report. `start` checks the SHA-256 of `scenario.json`, and does not run one that was changed (409 `scenario_changed`).
+`jobs/<id>/` in the data folder has `scenario.json`, as it came, and `report.json`. If the report does not fit in an answer (768 KiB), `summary.json` is the same without the counters of each stream, and it is what the API gives, with a warning; the whole one is in the folder, unless it is over 16 MiB: then only the summary is kept. A job that sent nothing has no report. `start` checks the SHA-256 of `scenario.json`, and does not run one that was changed (409 `scenario_changed`).
 
 ## Limits
 
@@ -202,7 +202,7 @@ curl -H "Authorization: Bearer <key>" http://127.0.0.1:7880/api/v1/reports/<id>
 
 - On `127.0.0.1` and `::1` there is no limit for each address, because all the programs of the computer share it, and so does everything that comes through a proxy. **A program of the same computer that takes the 64 places keeps the others out.**
 - Qt receives the body before the key can be looked at, and keeps some 12 MB for one of 4 MiB (measured). So a body is received only up to the largest one a route takes, today 1 MiB. **Somebody without a key can make the Controller hold about 200 MB for 30 s**, in 64 connections (194 MiB measured).
-- To check a scenario of 1 MiB takes up to 0.4 s and 90 MiB (measured), and the other requests wait: a client with a key that asks for it all the time makes the API slow. The jobs that run do not notice.
+- To check a scenario of 1 MiB takes up to some 0.6 s and 90 MiB (measured), and the other requests wait, **`stop` too**: a client with a key that asks for it all the time makes the API slow, and with many connections it can put off a `stop` for longer than the 10 s above. To stop the traffic without the API, use the GUI: stopping a port of drone asks nobody. The jobs that run do not notice.
 - Many addresses at once can take the 64 places. For more than a trusted network, use the proxy below.
 
 ## Beyond this computer
@@ -227,7 +227,7 @@ Without a proxy, in a network you trust: an address in `Server/Address` and a ce
 - **Only the user of the Controller can read it. With a folder that others can reach it does not start**, nor do the `key` commands. On Windows it looks at the owner and the permissions of the folder and of `controller.db`: only the user, the administrators and SYSTEM may be there. Let the Controller make the folder, or take the others out of its permissions.
 - On Windows, the folder that the Controller makes leaves out the administrators and SYSTEM too: a backup program has to use its backup privilege, and an administrator has to take ownership.
 - The audit log is always on; if it cannot be opened, the Controller does not start. It is the one of drone, and what it is good for is in [SAFETY.md](SAFETY.md). `ostinato-cli audit verify <folder>` checks each of the two folders.
-- **The entries of a job** have the key, the SHA-256 of the scenario, the drones and ports, whether it goes over the limits, and how it ended. If `job_started` cannot be written, the job does not start (503). Each one has its `job_ended`, also after the Controller died: it is written, as `lost`, when it starts again. If the log cannot be written when a job ends, the traffic stops all the same and the program says it on the standard error.
+- **The entries of a job** have the key, the SHA-256 of the scenario, the drones and ports, whether it goes over the limits, and how it ended. If `job_started` cannot be written, the job does not start (503). Each one has its `job_ended`, also after the Controller died: it is written when it starts again, as `lost` and with the code `found_at_start`. If the database could not be written when the job ended there are two, and the first one is right. If the log cannot be written when a job ends, the traffic stops all the same and the program says it on the standard error.
 - Refused keys are at most 60 entries a minute, with a count of the rest. No key, nor its SHA-256, nor the token or the pin of a drone, is ever in the log.
 - Another program that runs as the same user can read all of it.
 

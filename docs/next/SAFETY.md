@@ -75,7 +75,7 @@ AllowNonIp=false
 - The gaps between packets are whole microseconds, so a high rate comes out faster than asked: bursts of 1 packet at 150 000 a second go at 166 667. The limit counts what comes out.
 - There is 1 % of margin, for a stream that asks for just the limit.
 - A stream at top speed does not start with a limit of rate, whatever the interface can do.
-- It is an average. The frames of a burst go out together, and after a pause of the system drone catches up.
+- It is an average. The frames of a burst go out together, and after a pause of the system drone catches up. **Nothing limits how long a burst is:** a very long one, now and then, passes (F-44). Set `Safety/MaxDuration` too.
 
 ### The destinations
 

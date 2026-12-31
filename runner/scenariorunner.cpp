@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "ratelayers.h"
 #include "rpcframe.h"
 #include "sign.pb.h"
+#include "streambase.h"
 #include "streamrandom.h"
 
 #include <QElapsedTimer>
@@ -31,6 +32,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QTimer>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <map>
 
@@ -44,6 +46,7 @@ const int kMaxStopMs = 5000;
 // later, is the same
 const int kSettleMs = 1200;
 const int kSettleTries = 10;
+const int kFewFrames = 1000;
 // drone updates its counters no more often
 const int kProgressMs = 1000;
 const char kCancelledText[] = "the run was cancelled";
@@ -524,7 +527,18 @@ RunCode readStreamStats(Target &t, const std::optional<QList<quint32>> &own,
             if (!t.client->call(&OstProto::OstService::Stub::getStreamStats,
                                 ask, &part, &error))
                 return droneFailure(*t.client, result, error);
-            stats->MergeFrom(part);
+            if (!own) {
+                stats->MergeFrom(part);
+                continue;
+            }
+            // Only what was asked, and once: else drone says how much is kept
+            QSet<quint32> wanted;
+            for (const auto &guid : ask.stream_guid())
+                wanted.insert(guid.id());
+            for (OstProto::StreamStats &s : *part.mutable_stream_stats())
+                if (s.port_id().id() == t.port.port_id().id()
+                        && wanted.remove(s.stream_guid().id()))
+                    stats->add_stream_stats()->Swap(&s);
         }
         if (!t.streamStats)
             break;
@@ -1014,9 +1028,71 @@ RunCode checkFeatures(Target &t, RunResult &result)
                            "the port cannot send the streams: see issues");
 }
 
-// Bits per second on the wire, preamble and gap included, and no frame under 64
-// bytes (AbstractPort::wireBytes()): of each stream of a sequential port, and of
-// their sum on an interleaved one. Of bursts and of several lengths, the mean
+// The mean of the bytes on the wire of the frames of a stream, each of 64 at
+// least (AbstractPort::wireBytes()). Its lengths start over after 'sent' of them:
+// if the first ones are longer than all of them together, it is their mean.
+// Under 2% it does not count, as that of 10 frames of an imix, the usual number
+double meanWireBytes(const OstProto::StreamCore &core, double sent)
+{
+    const auto larger = [](double all, double first) {
+        return first > 1.02 * all ? first : all;
+    };
+    // Of a frame of each length from 'from' to 'to'
+    const auto total = [](double from, double to) {
+        const double few = qBound(0.0, 64 - from, to - from + 1);
+        return 64 * few + (to - from + 1 - few) * (from + few + to) / 2;
+    };
+    double mean = 64;
+    switch (core.len_mode()) {
+    case OstProto::StreamCore::e_fl_fixed:
+        mean = qMax<double>(core.frame_len(), 64);
+        break;
+    case OstProto::StreamCore::e_fl_imix:
+    case OstProto::StreamCore::e_fl_list: {
+        const QList<quint16> lengths = StreamBase::lengthSequence(core);
+        if (lengths.isEmpty())  // as StreamBase::frameLen()
+            break;
+        const double rest = std::fmod(sent, lengths.size());
+        double all = 0, first = 0;
+        for (qsizetype i = 0; i < lengths.size(); i++) {
+            const double bytes = qMax<double>(lengths.at(i), 64);
+            all += bytes;
+            if (i < rest)
+                first += bytes;
+        }
+        mean = larger(all / lengths.size(),
+                      ((sent - rest) / lengths.size() * all + first) / sent);
+        break;
+    }
+    default: {
+        const double min = core.frame_len_min();
+        const double max = qMax<double>(min, core.frame_len_max());
+        const double count = max - min + 1;
+        const double all = total(min, max);
+        mean = all / count;
+        if (core.len_mode() == OstProto::StreamCore::e_fl_dec) {
+            const double rest = std::fmod(sent, count);
+            mean = larger(mean, ((sent - rest) / count * all
+                                 + total(max - rest + 1, max)) / sent);
+        } else if (core.len_mode() == OstProto::StreamCore::e_fl_random
+                   && core.has_random_seed() && sent < kFewFrames) {
+            // As StreamBase::frameLen(). With more, no seed is far from the mean
+            double first = 0;
+            for (int i = 0; i < sent; i++)
+                first += qMax(min + double(streamRandom(core.random_seed(), 0,
+                                                        quint64(i))
+                                           % quint64(count)), 64.0);
+            mean = larger(mean, first / sent);
+        }
+    }
+    }
+    return mean + Packet::kEthOverhead;
+}
+
+// Bits per second on the wire, preamble and gap included: of each stream of a
+// sequential port, and of their sum on an interleaved one. Of bursts, which go
+// at top speed, the mean, and one holds a second at the limit at most: a longer
+// one, now and then, could go on until the end of the run
 void checkRate(const OstProto::StreamConfigList &streams, bool interleaved,
                double maxBitsPerSec, const QString &at,
                QList<ValidationIssue> *issues)
@@ -1025,34 +1101,61 @@ void checkRate(const OstProto::StreamConfigList &streams, bool interleaved,
     const double limit = maxBitsPerSec * (1 + 1e-9);
     const QString over = QStringLiteral("more than %1 Mbit/s on the wire")
                              .arg(maxBitsPerSec / 1e6);
-    double sum = 0;
+    const QString longBurst =
+        QStringLiteral("a burst of more than one second at %1 Mbit/s")
+            .arg(maxBitsPerSec / 1e6);
+    const auto add = [issues](const QString &field, const QString &reason,
+                              const QString &recommendation) {
+        issues->append({"rate_over_limit", field, reason, recommendation});
+    };
+    const auto rateOf = [](const OstProto::StreamControl &control) {
+        return control.unit() == OstProto::StreamControl::e_su_bursts
+            ? control.bursts_per_sec() : control.packets_per_sec();
+    };
+    // An interleaved port starts over after the longest of its gaps, or 100 of
+    // the shortest (interleavedPlan())
+    double slowest = std::numeric_limits<double>::infinity(), fastest = 0;
+    for (const OstProto::Stream &stream : streams.stream()) {
+        const double rate = rateOf(stream.control());
+        if (!stream.core().is_enabled() || !(rate > 0))
+            continue;
+        slowest = qMin(slowest, rate);
+        fastest = qMax(fastest, rate);
+    }
+    double sum = 0, together = 0;
     for (int i = 0; i < streams.stream_size(); i++) {
         const OstProto::Stream &stream = streams.stream(i);
         if (!stream.core().is_enabled())
             continue;
-        OstProto::StreamConfigList one;
-        *one.add_stream() = stream;
-        // Of one stream, the interleaved rate is its own whatever its count;
-        // none at top speed
-        const std::optional<double> pps =
-            targetPps(one, OstProto::kInterleavedTransmit);
-        const double bytes = qMax(averageFrameLen(stream.core()), 64.0)
-            + Packet::kEthOverhead;
-        const double bps =
-            pps ? 8 * bytes * *pps : std::numeric_limits<double>::infinity();
-        if (pps && interleaved) {
-            sum += bps;
+        const QString field = at + QStringLiteral("streams[%1]").arg(i);
+        const OstProto::StreamControl &control = stream.control();
+        const bool bursts =
+            control.unit() == OstProto::StreamControl::e_su_bursts;
+        const double perBurst = bursts ? control.packets_per_burst() : 1;
+        const double rate = rateOf(control);
+        if (!(perBurst * rate > 0)) {
+            add(field, "the stream is sent at top speed",
+                "give the stream a lower rate");
             continue;
         }
-        if (!pps || bps > limit)
-            issues->append({"rate_over_limit",
-                            at + QStringLiteral("streams[%1]").arg(i),
-                            pps ? over : "the stream is sent at top speed",
-                            "give the stream a lower rate"});
+        const double times = interleaved
+            ? std::ceil(qMax(rate / slowest, 100 * rate / fastest) - 1e-9)
+            : bursts ? control.num_bursts() : control.num_packets();
+        const double bits = 8 * perBurst
+            * meanWireBytes(stream.core(), qMax(perBurst * times, 1.0));
+        if (interleaved) {
+            sum += bits * rate;
+            together += bursts ? bits : 0;
+        } else if (bits * rate > limit) {
+            add(field, over, "give the stream a lower rate");
+        } else if (bursts && bits > limit) {
+            add(field, longBurst, "use shorter bursts");
+        }
     }
     if (sum > limit)
-        issues->append({"rate_over_limit", at.chopped(1), over,
-                        "lower the rates of its streams"});
+        add(at.chopped(1), over, "lower the rates of its streams");
+    else if (together > limit)
+        add(at.chopped(1), longBurst, "use shorter bursts");
 }
 
 // What the port of the scenario takes of the port of drone: the streams to send

@@ -436,7 +436,7 @@ HttpReply send(const Controller &controller, const QByteArray &method,
 {
     Client client(controller.port());
     client.send(request(method, path, key, body));
-    return client.read();
+    return client.read(60000);  // a large scenario takes long under ASan
 }
 
 QByteArray addBody(const QString &address, const QByteArray &token = {},
@@ -3710,18 +3710,31 @@ private slots:
     void reportTooLargeIsCut()
     {
         FakeDrone drone;
+        drone.sequences = true;
+        drone.latency.set_latency_samples(1000);
+        drone.latency.set_latency_min(1000000);
+        drone.latency.set_latency_max(2000000);
+        drone.latency.set_latency_stddev(1234.5);
+        QStringList streams;
+        for (int i = 1; i <= 2600; i++) {
+            drone.statGuids << quint32(i);
+            streams << QStringLiteral(
+                R"({"stream":{"stream_id":{"id":%1},)"
+                R"("core":{"is_enabled":true,"frame_len":64},"protocol":[)"
+                R"({"protocol_id":{"id":100},"[OstProto.mac]":{}},)"
+                R"({"protocol_id":{"id":105},"[OstProto.sign]":)"
+                R"({"stream_guid":%1}}]}})").arg(i);
+        }
         QVERIFY(drone.start());
-        drone.statGuids = QList<quint32>(8000, 77);
         Controller controller;
         controller.times.beatMs = 600000;
         QVERIFY(controller.start());
         addDrone(controller, drone);
         const QByteArray key = controller.key(Role::Admin);
         const HttpReply made = send(controller, "POST", kJobs, key,
-            scenarioOf({sending(drone.address(), "1", {},
-                R"(,{"protocol_id":{"id":105},)"
-                R"("[OstProto.sign]":{"stream_guid":77}})",
-                R"(,"stream_stats":true)")}));
+            scenarioOf({QStringLiteral(
+                R"({"agent":"%1","port":"1","stream_stats":true,"streams":[%2]})")
+                    .arg(drone.address(), streams.join(','))}));
         QVERIFY2(made.status == 201, made.body.constData());
         const QString id = objectOf(made).value("id").toString();
         const QByteArray job = QByteArray(kJobs) + '/' + id.toLatin1();
@@ -3742,7 +3755,7 @@ private slots:
         QVERIFY(whole.size() > 768 * 1024);
         QCOMPARE(QJsonDocument::fromJson(whole).object().value("ports")
                      .toArray().at(0).toObject().value("stream_stats")
-                     .toArray().size(), 8000);
+                     .toArray().size(), 2600);
         const QJsonArray files = objectOf(send(controller, "GET",
             job + "/artifacts", key)).value("artifacts").toArray();
         QCOMPARE(files.size(), 3);
