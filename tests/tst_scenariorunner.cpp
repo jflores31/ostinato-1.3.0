@@ -883,8 +883,19 @@ private slots:
             << range("e_fl_dec", 100, 199) << packets(150) << one
             << 1423000.0 << 1422000.0 << none; // the mean, 149.5, is 157.83 here
         QTest::newRow("the whole range")
+            << range("e_fl_dec", 64, 1000) << packets(937) << one
+            << 4416000.0 << 4410000.0 << none;
+        // It goes most of a second or more, or of 18 minutes, with the longest
+        QTest::newRow("a range of more than a second, the longest first")
             << range("e_fl_dec", 64, 1518) << packets(1455) << one
-            << 6488000.0 << 6480000.0 << none;
+            << 12304000.0 << 12300000.0 << none;
+        QTest::newRow("a range of more than a second, the longest last")
+            << range("e_fl_inc", 64, 1518) << packets(1455) << one
+            << 12304000.0 << 12300000.0 << none;
+        QTest::newRow("a range of 18 minutes")
+            << range("e_fl_dec", 64, 16384)
+            << R"({"packets_per_sec":15,"num_packets":16321})" << one
+            << 1968480.0 << 1968000.0 << none;
         QTest::newRow("the first of a list")
             << list({{1518, 3}, {64, 2}, {65, 2}, {66, 2}}) << packets(1) << one
             << 12304000.0 << 12300000.0 << none;
@@ -978,6 +989,29 @@ private slots:
         }
     }
 
+    // The first frame of every stream goes out at the start of each turn
+    void packetsOfAnInterleavedPortGoTogether()
+    {
+        QStringList streams;
+        for (int i = 1; i <= 100; i++)  // 123 kbit/s in all, and 1.23 Mbit at once
+            streams << streamOf(i, R"({"packets_per_sec":0.1})")
+                           .replace(R"("frame_len":64)", R"("frame_len":1518)");
+        for (const char *mode : {"sequential", "interleaved"}) {
+            const auto scenario = scenarioOf({portOf(
+                "127.0.0.1:1", "1", streams,
+                QStringLiteral(R"(,"transmit_mode":"%1")").arg(mode))});
+            QVERIFY(scenario);
+            const bool together = mode == QByteArray("interleaved");
+            for (const double limit : {1230400.0, 1230000.0}) {
+                const PortFit fit = checkFit(scenario->ports.at(0), 0, {}, 1000,
+                                             pcapCapabilities(), limit);
+                QCOMPARE(fit.issues.size(), together && limit < 1230400 ? 1 : 0);
+                if (!fit.issues.isEmpty())
+                    QCOMPARE(fit.issues.at(0).field, "ports[0]");
+            }
+        }
+    }
+
     // An interleaved port repeats a turn, which can hold more than the rates ask
     void turnOfAnInterleavedPortIsCounted_data()
     {
@@ -998,7 +1032,7 @@ private slots:
         QTest::newRow("two bursts together")
             << R"({"unit":"e_su_bursts","bursts_per_sec":0.0304,)"
                R"("packets_per_burst":600})"
-            << R"({"packets_per_sec":1})" << false << 806400.0 << 806000.0;
+            << R"({"packets_per_sec":1})" << false << 807072.0 << 807000.0;
     }
 
     void turnOfAnInterleavedPortIsCounted()

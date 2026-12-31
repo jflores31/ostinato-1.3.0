@@ -200,6 +200,12 @@ Los señaló la misma revisión automática en el arreglo anterior (`dbdf20a`). 
 
 Peor escenario de 1 MiB con longitudes al azar: 175 ms.
 
+## Dos huecos más en el límite de velocidad (2026-12-30)
+Los halló la sesión principal en `9e389ca`, con una simulación de lo que envía drone:
+
+- **En intercalado, todos los streams empiezan a la vez, también los de paquetes.** Solo se sumaban las ráfagas: 1000 streams de 1518 bytes a 0,1 por segundo cuentan 1,23 Mbit/s y salen 12,3 Mbit seguidos. Ahora un paquete cuenta como una ráfaga de una trama.
+- **Un rango de longitudes en orden puede ir minutos por encima de su media.** De 16384 a 64 bytes a 15 por segundo, casi el doble durante el primer minuto. Si el rango dura más de un segundo, se cuenta la trama más larga. Las listas y el IMIX no lo necesitan, porque drone reparte sus longitudes.
+
 ## Riesgos y rollback
 - **Parar durante la preparación puede tardar hasta 5 minutos** con listas muy largas. No se está enviando nada, y tras pedir parar no se envía. La guía lo dice.
 - **Varios drones mudos suman:** 5 s por cada uno, una sola vez.
