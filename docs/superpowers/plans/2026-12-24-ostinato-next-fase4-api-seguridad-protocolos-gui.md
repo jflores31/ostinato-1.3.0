@@ -614,9 +614,10 @@ Sale de OST-504a. Va antes de OST-506, cuyo SDK las usa (Master Plan §31.4). Ne
 **Commit:** `feat: Python SDK for the REST API`
 
 ### Cierre de 4B (Opus)
-- [ ] `cmake --install` en una carpeta nueva; arrancar desde ahí el Controller, crear una clave y listar puertos.
+- [x] `cmake --install` en una carpeta nueva; arrancar desde ahí el Controller, crear una clave y listar puertos. **Hecho (2026-12-31):** sin Qt en el `PATH`, con y sin TLS, contra `fakedronetool`: claves, puertos y un trabajo completo con los dos ejemplos del SDK, y el registro se verifica con la `ostinato-cli` instalada.
 - [ ] En vivo, **con tu aprobación**: un trabajo por la API en el loopback; matar el Controller a mitad y ver que drone para.
-- [ ] `ecc:security-review` de la entrega entera. Documentos al día. Permiso para push y PR.
+- [x] `ecc:security-review` de la entrega entera. Documentos al día. **Hecho (2026-12-31):** sin hallazgos nuevos. Contra el programa instalado, las 22 rutas de `openapi.json` rechazan a quien no trae clave o trae una falsa, y a `viewer` donde no llega; rutas, cabeceras y cuerpos hostiles reciben su error.
+- [ ] Permiso para push y PR.
 
 ---
 
