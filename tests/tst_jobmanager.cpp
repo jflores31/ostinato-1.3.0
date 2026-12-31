@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "agentregistry.h"
 #include "jobmanager.h"
+#include "leasemanager.h"
 #include "store.h"
 
 #include "auditlog.h"
@@ -106,7 +107,8 @@ struct Rig
     Store store;
     AuditLog log{1024 * 1024, 0};
     std::unique_ptr<AgentRegistry> agents;
-    std::unique_ptr<JobManager> jobs;
+    std::unique_ptr<LeaseManager> leases;
+    std::unique_ptr<JobManager> jobs;   // goes first: it gives leases back
     JobLimits limits;
     JobCaps caps;
 
@@ -129,6 +131,9 @@ struct Rig
         agents = std::make_unique<AgentRegistry>(store, log, times);
         if (!agents->load(&error))
             return fail(error);
+        LeaseCaps leaseCaps;
+        leaseCaps.closeMs = 100;    // the drones are in this thread
+        leases = std::make_unique<LeaseManager>(log, *agents, leaseCaps);
         return restart();
     }
     // The jobs again, as after a restart of the Controller
@@ -136,8 +141,56 @@ struct Rig
     {
         QString error;
         jobs.reset();
-        jobs = std::make_unique<JobManager>(store, log, *agents, limits, caps);
+        jobs = std::make_unique<JobManager>(store, log, *agents, *leases,
+                                            limits, caps);
         return jobs->load(&error) || fail(error);
+    }
+
+    // A lease of the key, once drone has granted it
+    QString reserve(const FakeDrone &drone, int port, int ttlSec = 60,
+                    const ApiKey &key = kOperator)
+    {
+        const QString id = ask(drone, port, ttlSec, key);
+        (void)QTest::qWaitFor(
+            [&] { return lease(id).value("expires").isString(); }, 20000);
+        return id;
+    }
+    // The same, without the wait
+    QString ask(const FakeDrone &drone, int port, int ttlSec = 60,
+                const ApiKey &key = kOperator)
+    {
+        QString agent;
+        const auto all = agents->list().body.value("agents").toArray();
+        for (const QJsonValue &one : all)
+            if (one.toObject().value("address") == drone.address())
+                agent = one.toObject().value("id").toString();
+        return post(agent + ':' + QString::number(port), ttlSec, key)
+            .body.value("id").toString();
+    }
+    ApiReply post(const QString &port, int ttlSec,
+                  const ApiKey &key = kOperator)
+    {
+        return leases->acquire(
+            port, QUrlQuery("ttl_sec=" + QString::number(ttlSec)), key);
+    }
+    // {}: it is not in the table
+    QJsonObject lease(const QString &id)
+    {
+        const auto all = leases->list().body.value("leases").toArray();
+        for (const QJsonValue &one : all)
+            if (one.toObject().value("id") == id)
+                return one.toObject();
+        return {};
+    }
+    QString leaseState(const QString &id)
+    {
+        return lease(id).value("state").toString();
+    }
+    // Whole seconds it has left
+    qint64 secondsLeft(const QString &id)
+    {
+        return QDateTime::currentDateTimeUtc().secsTo(QDateTime::fromString(
+            lease(id).value("expires").toString(), Qt::ISODate));
     }
     static bool fail(const QString &error)
     {
@@ -494,7 +547,7 @@ private slots:
                 "started_by = '0b000001'");
         // Without the log nothing is marked, or its end would never be told
         AuditLog closed;
-        JobManager silent(rig.store, closed, *rig.agents);
+        JobManager silent(rig.store, closed, *rig.agents, *rig.leases);
         QString error;
         QVERIFY(!silent.load(&error));
         QVERIFY(!error.isEmpty());
@@ -1033,6 +1086,377 @@ private slots:
         QCOMPARE(errorCodeOf(rig.job(id)), "tls_pin_mismatch");
         const QByteArray job = QJsonDocument(rig.job(id)).toJson();
         QVERIFY2(!job.contains(pin) && !job.contains(wrong), job.constData());
+    }
+
+    // --- The leases of who starts it ----------------------------------------
+
+    void jobUsesTheLeaseOfItsStarter_data()
+    {
+        QTest::addColumn<QString>("second");    // what port 2 does in it
+        QTest::addColumn<int>("reserved");
+        QTest::addColumn<int>("asked");     // to drone: acquisitions in all
+        QTest::newRow("one port") << QString() << 1 << 1;
+        QTest::newRow("one of two") << "sends" << 2 << 2;
+        QTest::newRow("one that only receives") << "receives" << 2 << 2;
+    }
+
+    void jobUsesTheLeaseOfItsStarter()
+    {
+        QFETCH(QString, second);
+        QFETCH(int, reserved);
+        QFETCH(int, asked);
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        QStringList ports{sending(drone.address(), "1")};
+        if (second == "sends")
+            ports << sending(drone.address(), "2");
+        else if (second == "receives")
+            ports << receiving(drone.address(), "2");
+        const QString lease = rig.reserve(drone, reserved);
+        QCOMPARE(rig.leaseState(lease), "active");
+        const QString id = rig.draft(scenarioOf(ports));
+
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        QVERIFY(rig.reaches(id, "completed"));
+        // Its own is renewed, not asked for again, and is not released
+        QCOMPARE(drone.leaseCalls.count("acquire"), asked);
+        QVERIFY(drone.isLeased(quint32(reserved)));
+        QVERIFY(!drone.isLeased(quint32(3 - reserved)));
+        QCOMPARE(rig.leaseState(lease), "active");
+        QVERIFY(!rig.lease(lease).contains("job"));
+        const QByteArray told = QJsonDocument(rig.job(id)).toJson()
+            + QJsonDocument(rig.jobs->report(id).body).toJson()
+            + readFile(rig.folder() + "/audit/audit-000001.jsonl");
+        QVERIFY2(!told.contains(FakeDrone::kFakeLeaseId), told.constData());
+        QCOMPARE(rig.leases->release(lease, kOperator).status, 202);
+        QTRY_VERIFY_WITH_TIMEOUT(rig.lease(lease).isEmpty(), 20000);
+        QVERIFY(!drone.isLeased(quint32(reserved)));
+    }
+
+    void leaseGoesBackAfterTheJob_data()
+    {
+        QTest::addColumn<QString>("end");
+        QTest::newRow("completed") << "completed";
+        QTest::newRow("stopped") << "cancelled";
+        QTest::newRow("failed") << "failed";
+    }
+
+    void leaseGoesBackAfterTheJob()
+    {
+        QFETCH(QString, end);
+        FakeDrone drone;
+        drone.leaseTtlMs = 60000;   // what is asked
+        if (end == "cancelled")
+            drone.txPolls = -1;
+        if (end == "failed")
+            drone.streamIds = {5};  // the port has a stream
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString lease = rig.reserve(drone, 1);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+        QTest::qWait(3000);     // what is left of it is no longer 60 s
+
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        if (end == "cancelled") {
+            QTRY_VERIFY_WITH_TIMEOUT(drone.calls("startTransmit") == 1, 20000);
+            QCOMPARE(rig.jobs->stop(id, kOperator).status, 202);
+        }
+        QVERIFY(rig.reaches(id, end));
+        QCOMPARE(rig.leaseState(lease), "active");
+        QVERIFY(!rig.lease(lease).contains("job"));
+        QVERIFY(rig.lease(lease).value("error").isNull());
+        QCOMPARE(rig.lease(lease).value("ttl_sec").toInt(), 60);
+        // Its ttl_sec again, from the end of the job
+        QCOMPARE(drone.askedTtlMs, 60000u);
+        QVERIFY2(rig.secondsLeft(lease) >= 58,
+                 QByteArray::number(rig.secondsLeft(lease)).constData());
+        QVERIFY(drone.isLeased(1));
+    }
+
+    void otherKeysJobGets409_data()
+    {
+        QTest::addColumn<QString>("key");
+        QTest::addColumn<bool>("admin");
+        QTest::newRow("another operator") << "0b000002" << false;
+        QTest::newRow("an admin") << kAdmin.id << true;
+    }
+
+    void otherKeysJobGets409()
+    {
+        QFETCH(QString, key);
+        QFETCH(bool, admin);
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString lease = rig.reserve(drone, 1);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+
+        const ApiReply refused = rig.jobs->start(
+            id, {key, admin ? Role::Admin : Role::Operator, {}, 0, 0, 0});
+        QCOMPARE(refused.status, 409);
+        QCOMPARE(codeOf(refused), "port_reserved");
+        QCOMPARE(rig.state(id), "draft");
+        QCOMPARE(rig.events("job_started").size(), 0);
+        // Those of the reservation alone
+        QCOMPARE(drone.leaseCalls, (QStringList{"acquire", "renew"}));
+        QVERIFY(drone.changes.isEmpty());
+        QVERIFY(!rig.lease(lease).contains("job"));
+    }
+
+    // drone let it go before the job asked for it
+    void lostLeaseSendsNothing()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString lease = rig.reserve(drone, 1);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+        drone.breakLease(1);
+
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        QVERIFY(rig.reaches(id, "failed"));
+        QCOMPARE(errorCodeOf(rig.job(id)), "lease_expired");
+        QVERIFY(drone.changes.isEmpty());
+        QCOMPARE(rig.leaseState(lease), "lost");
+        const QJsonObject error = rig.lease(lease).value("error").toObject();
+        QCOMPARE(error.value("code").toString(), "not_returned");
+        QVERIFY(error.value("message").toString().contains("30 s"));
+        QVERIFY(rig.lease(lease).value("expires").isNull());
+        QCOMPARE(rig.events("lease_ended").size(), 1);
+        const QJsonObject entry = rig.events("lease_ended").at(0);
+        QCOMPARE(entry.value("reason").toString(), "lost");
+        QCOMPARE(entry.value("code").toString(), "not_returned");
+    }
+
+    void startDuringARenewalIs409_data()
+    {
+        QTest::addColumn<QString>("doing");
+        QTest::newRow("pending") << "pending";
+        QTest::newRow("renewing") << "renewing";
+        QTest::newRow("releasing") << "releasing";
+    }
+
+    void startDuringARenewalIs409()
+    {
+        QFETCH(QString, doing);
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+        if (doing == "pending") {
+            drone.change([&drone] { drone.silent["acquireLease"] = -1; });
+            rig.ask(drone, 1);
+        } else {
+            const QString lease = rig.reserve(drone, 1);
+            const QString port = rig.lease(lease).value("port").toString();
+            drone.change([&drone] {
+                drone.slowMs["acquireLease"] = 3000;
+                drone.slowMs["releaseLease"] = 3000;
+            });
+            if (doing == "renewing")
+                QCOMPARE(rig.post(port, 60).status, 202);
+            else
+                QCOMPARE(rig.leases->release(lease, kOperator).status, 202);
+        }
+
+        const ApiReply refused = rig.jobs->start(id, kOperator);
+        QCOMPARE(refused.status, 409);
+        QCOMPARE(codeOf(refused), "lease_not_ready");
+        QCOMPARE(rig.state(id), "draft");
+        QCOMPARE(rig.events("job_started").size(), 0);
+    }
+
+    // The one that ends first is renewed first, before the slow drone is
+    // waited for
+    void shortLeaseOutlivesASlowDrone()
+    {
+        FakeDrone slow, drone;
+        drone.leaseTtlMs = 5000;    // it ends the lease as asked
+        QVERIFY(slow.start());
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(slow);
+        rig.addAgent(drone);
+        const QString first = rig.reserve(slow, 1);
+        const QString second = rig.reserve(drone, 1, 5);
+        const QString id = rig.draft(scenarioOf(
+            {sending(slow.address(), "1"), sending(drone.address(), "1")}));
+        QTest::qWait(1500);
+        slow.change([&slow] { slow.slowMs["acquireLease"] = 4500; });
+
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        QVERIFY(rig.reaches(id, "completed"));
+        QCOMPARE(rig.leaseState(first), "active");
+        QCOMPARE(rig.leaseState(second), "active");
+    }
+
+    // The job fails at the first one: the second was never asked for
+    void leasesNotAskedForStayActive()
+    {
+        FakeDrone first, second;
+        QVERIFY(first.start());
+        QVERIFY(second.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(first);
+        rig.addAgent(second);
+        const QString broken = rig.reserve(first, 1, 60);
+        const QString kept = rig.reserve(second, 1, 100);
+        const auto endOfKept = [&] {
+            return QDateTime::fromString(
+                rig.lease(kept).value("expires").toString(), Qt::ISODate);
+        };
+        const QDateTime before = endOfKept();
+        const QString id = rig.draft(scenarioOf(
+            {sending(second.address(), "1"), sending(first.address(), "1")}));
+        first.breakLease(1);
+
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        QVERIFY(rig.reaches(id, "failed"));
+        QCOMPARE(errorCodeOf(rig.job(id)), "lease_expired");
+        QCOMPARE(rig.leaseState(broken), "lost");
+        QCOMPARE(rig.leaseState(kept), "active");
+        QVERIFY(!rig.lease(kept).contains("job"));
+        QVERIFY(qAbs(before.secsTo(endOfKept())) <= 1);
+        // Those of the reservation alone
+        QCOMPARE(second.leaseCalls, (QStringList{"acquire", "renew"}));
+        QCOMPARE(rig.leases->release(kept, kOperator).status, 202);
+        QTRY_VERIFY_WITH_TIMEOUT(rig.lease(kept).isEmpty(), 20000);
+        QVERIFY(!second.isLeased(1));
+    }
+
+    // It ends with its port on: the lease is left to drone, which stops it
+    void portStillSendingIsNotGivenBack()
+    {
+        FakeDrone drone;
+        drone.txPolls = -1;
+        drone.ignoresStop = true;
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString lease = rig.reserve(drone, 1);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        QTRY_VERIFY_WITH_TIMEOUT(drone.calls("startTransmit") == 1, 20000);
+        QCOMPARE(rig.jobs->stop(id, kOperator).status, 202);
+        QVERIFY(rig.reaches(id, "cancelled"));
+        QCOMPARE(rig.leaseState(lease), "lost");
+        QCOMPARE(rig.lease(lease).value("error").toObject()
+                     .value("code").toString(), "not_returned");
+        QVERIFY(!drone.leaseCalls.contains("release"));
+    }
+
+    void leaseInUseIsNotReleased()
+    {
+        FakeDrone drone;
+        drone.txPolls = -1;
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        const QString agent = rig.addAgent(drone);
+        const QString lease = rig.reserve(drone, 1);
+        const QString port = rig.lease(lease).value("port").toString();
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        QTRY_VERIFY_WITH_TIMEOUT(drone.calls("startTransmit") == 1, 20000);
+
+        const QJsonObject used = rig.lease(lease);
+        QCOMPARE(used.value("state").toString(), "active");
+        QCOMPARE(used.value("job").toString(), id);
+        QVERIFY(used.value("expires").isNull());
+        QVERIFY(rig.leases->usesAgent(agent));
+
+        // Its own key: nothing is asked and nothing changes
+        const int versions = drone.calls("checkVersion");
+        const ApiReply again = rig.post(port, 5);
+        QCOMPARE(again.status, 202);
+        QCOMPARE(again.body.value("job").toString(), id);
+        QCOMPARE(again.body.value("ttl_sec").toInt(), 60);
+        QTest::qWait(500);
+        QCOMPARE(drone.calls("checkVersion"), versions);
+        QCOMPARE(codeOf(rig.post(port, 5, kAdmin)), "port_reserved");
+
+        for (const ApiKey &key : {kOperator, kAdmin}) {
+            const ApiReply refused = rig.leases->release(lease, key);
+            QCOMPARE(refused.status, 409);
+            QCOMPARE(codeOf(refused), "lease_in_use");
+            QCOMPARE(refused.body.value("error").toObject().value("job")
+                         .toString(), id);
+        }
+        QCOMPARE(rig.leaseState(lease), "active");
+
+        QCOMPARE(rig.jobs->stop(id, kOperator).status, 202);
+        QVERIFY(rig.reaches(id, "cancelled"));
+        QVERIFY(!rig.lease(lease).contains("job"));
+        QCOMPARE(rig.leases->release(lease, kOperator).status, 202);
+        QTRY_VERIFY_WITH_TIMEOUT(rig.lease(lease).isEmpty(), 20000);
+    }
+
+    // It did not stop in time: its thread may still be using the lease
+    void cutJobReturnsNothing()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Rig rig;
+        rig.caps.closeMs = 2000;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString lease = rig.reserve(drone, 1);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+        const int before = drone.calls("getPortConfig");
+        drone.change([&drone] { drone.silent["getPortConfig"] = -1; });
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            drone.calls("getPortConfig") == before + 1, 20000);
+
+        rig.jobs->close();
+        QCOMPARE(rig.state(id), "lost");
+        QCOMPARE(rig.leaseState(lease), "lost");
+        QCOMPARE(rig.lease(lease).value("error").toObject()
+                     .value("code").toString(), "not_returned");
+        QCOMPARE(rig.events("lease_ended").size(), 1);
+    }
+
+    void expiredLeaseIsNotUsed()
+    {
+        FakeDrone drone;
+        drone.leaseTtlMs = 5000;
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString lease = rig.reserve(drone, 1, 5);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+        QTest::qSleep(5500);    // no event loop: only the start sweeps
+
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        QVERIFY(rig.reaches(id, "completed"));
+        QCOMPARE(drone.leaseCalls.count("acquire"), 2);  // one of its own
+        QCOMPARE(rig.leaseState(lease), "lost");
+        QCOMPARE(rig.lease(lease).value("error").toObject()
+                     .value("code").toString(), "lease_expired");
     }
 };
 

@@ -256,7 +256,7 @@ int main(int argc, char *argv[])
     if (!agents.load(&error))
         return fail(Input, error);
     LeaseManager leases(log, agents);
-    JobManager jobs(store, log, agents, settings->jobs);
+    JobManager jobs(store, log, agents, leases, settings->jobs);
     if (!jobs.load(&error))
         return fail(Input, error);
     HttpApi api(apiRoutes(agents, jobs, leases), store, log,

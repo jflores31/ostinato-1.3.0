@@ -29,17 +29,22 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QHash>
 #include <QList>
 #include <QObject>
+#include <QStringList>
 #include <QTimer>
 
 #include <memory>
+#include <optional>
+#include <utility>
 #include <vector>
 
 class AgentRegistry;
+struct BorrowedLease;
 
 struct LeaseCaps
 {
     int leases = 256;       // in the table
     int requests = 16;      // to drones at once
+    int perDrone = 4;       // of them to one: a mute one keeps no more
     int perMinute = 60;     // new ones of one key
     int keptMs = 300000;    // a failed or lost one stays in sight
     int connectMs = 4000;
@@ -68,6 +73,20 @@ public:
     // Whether one that is pending or active is of a port of the agent
     bool usesAgent(const QString &agentId);
 
+    // For a job of the key 'by' that is to have these ports (agent id and
+    // number; the value is how its scenario writes the agent): what refuses
+    // it. Else its own leases of them go to *borrowed, the one that ends
+    // first, first, and their ids to *ids
+    std::optional<ApiReply> borrow(
+        const QHash<std::pair<QString, quint32>, QString> &ports,
+        const QString &by, QList<BorrowedLease> *borrowed, QStringList *ids);
+    // The job has them: nothing here touches them until they are given back
+    void lend(const QStringList &ids, const QString &job);
+    // One of them, once the job has ended: with the term it was 'returned'
+    // with; as it was if the job never 'asked' drone for it; else lost
+    void giveBack(const QString &id,
+                  const std::optional<QDeadlineTimer> &returned, bool asked);
+
 private:
     struct Lease;
     class Request;
@@ -86,7 +105,10 @@ private:
              const QString &message);
     void erase(const Lease &lease);
     Lease *find(const QString &id) const;
-    int requests() const;
+    // In progress: of all, or of one drone
+    int requests(const QString &agent = {}) const;
+    // Why no other can be sent to the drone now
+    std::optional<ApiReply> noTurn(const QString &agent) const;
 
     AuditLog &log_;
     const AgentRegistry &agents_;

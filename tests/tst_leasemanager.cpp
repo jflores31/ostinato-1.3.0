@@ -821,6 +821,7 @@ private slots:
             drone.portIds << id;
         QVERIFY(drone.start());
         Rig rig;
+        rig.caps.perDrone = 16;     // the cap of them all is the one met here
         QVERIFY(rig.start());
         const QString agent = rig.addAgent(drone);
         drone.change([&drone] { drone.silent["checkVersion"] = -1; });
@@ -841,11 +842,74 @@ private slots:
                  QByteArray::number(timer.elapsed()).constData());
     }
 
+    void muteDroneLeavesTurnsForTheOthers_data()
+    {
+        QTest::addColumn<QString>("what");
+        for (const char *what : {"renew", "release", "close"})
+            QTest::newRow(what) << QString::fromLatin1(what);
+    }
+
+    // A mute drone takes its turns and no more
+    void muteDroneLeavesTurnsForTheOthers()
+    {
+        QFETCH(QString, what);
+        FakeDrone mute;
+        mute.leaseTtlMs = 300000;
+        mute.portIds = {1, 2, 3};
+        QVERIFY(mute.start());
+        DroneApart other;   // it answers while close() holds this thread
+        QVERIFY(other.drone);
+        Rig rig;
+        rig.caps.requests = 3;
+        rig.caps.perDrone = 2;
+        rig.caps.connectMs = 8000;  // how long the mute one keeps a turn
+        rig.caps.closeMs = 3000;
+        QVERIFY(rig.start());
+        const QString silent = rig.addAgent(mute);
+        const QString answering = rig.addAgent(*other.drone);
+        QStringList stuck;
+        for (int port = 1; port <= 3; ++port)
+            stuck << rig.active(Rig::port(silent, port));
+        const QString good = rig.active(Rig::port(answering, 1));
+        QVERIFY(!stuck.contains(QString()) && !good.isEmpty());
+        mute.change([&mute] { mute.silent["checkVersion"] = -1; });
+
+        QElapsedTimer timer;
+        timer.start();
+        if (what == "renew") {
+            QCOMPARE(rig.post(Rig::port(silent, 1)).status, 202);
+            QCOMPARE(rig.post(Rig::port(silent, 2)).status, 202);
+            const ApiReply third = rig.post(Rig::port(silent, 3));
+            QCOMPARE(third.status, 429);
+            QCOMPARE(codeOf(third), "too_many_leases");
+            const int asked = other.drone->calls("acquireLease");
+            QCOMPARE(rig.post(Rig::port(answering, 1)).status, 202);
+            QTRY_COMPARE_WITH_TIMEOUT(other.drone->calls("acquireLease"),
+                                      asked + 1, 20000);
+        } else if (what == "release") {
+            for (const QString &id : std::as_const(stuck))
+                QCOMPARE(rig.leases->release(id, kOperator).status, 202);
+            QCOMPARE(rig.leases->release(good, kOperator).status, 202);
+            QVERIFY(rig.reaches(good, ""));
+        } else {
+            rig.leases->close(rig.caps.closeMs);
+            const auto ended = rig.events("lease_ended");
+            QCOMPARE(ended.size(), 4);
+            for (const QJsonObject &entry : ended)
+                QCOMPARE(entry.value("reason").toString(),
+                         entry.value("lease") == good ? "released" : "lost");
+            return;
+        }
+        // While the mute one still has its turns
+        QVERIFY2(timer.elapsed() < 4000,
+                 QByteArray::number(timer.elapsed()).constData());
+    }
+
     void capsOfLeases_data()
     {
         QTest::addColumn<QString>("what");
 
-        for (const char *what : {"full", "requests", "per minute",
+        for (const char *what : {"full", "requests", "per drone", "per minute",
                                  "ended leave room", "ended are not kept"})
             QTest::newRow(what) << QString::fromLatin1(what);
     }
@@ -854,6 +918,7 @@ private slots:
     {
         QCOMPARE(LeaseCaps().leases, 256);
         QCOMPARE(LeaseCaps().requests, 16);
+        QCOMPARE(LeaseCaps().perDrone, 4);
         QCOMPARE(LeaseCaps().perMinute, 60);
         QCOMPARE(LeaseCaps().keptMs, 300000);
         QFETCH(QString, what);
@@ -864,10 +929,12 @@ private slots:
         Rig rig;
         if (what == "full" || what == "ended leave room")
             rig.caps.leases = 2;
-        if (what == "requests") {
+        if (what == "requests")
             rig.caps.requests = 2;
+        if (what == "per drone")
+            rig.caps.perDrone = 2;
+        if (what == "requests" || what == "per drone")
             rig.caps.callMs = 3000;
-        }
         if (what == "per minute")
             rig.caps.perMinute = 2;
         if (what == "ended are not kept")
@@ -888,7 +955,7 @@ private slots:
             QVERIFY(tooMany(rig.post(port(3))));
             QCOMPARE(rig.post(port(1)).status, 202);
             QCOMPARE(rig.events("lease_requested").size(), 2);
-        } else if (what == "requests") {
+        } else if (what == "requests" || what == "per drone") {
             const QString held = rig.active(port(1));
             drone.change([&drone] { drone.silent["checkVersion"] = -1; });
             const int asked = drone.calls("checkVersion");
@@ -897,7 +964,11 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(drone.calls("checkVersion"), asked + 2,
                                       20000);
             drone.change([&drone] { drone.silent.clear(); });
-            QVERIFY(tooMany(rig.post(port(4))));
+            const ApiReply one = rig.post(port(4));
+            QVERIFY(tooMany(one));
+            QCOMPARE(one.body.value("error").toObject().value("message")
+                         .toString().contains("that drone"),
+                     what == "per drone");
             QVERIFY(tooMany(rig.post(port(1))));
             // One with its request in progress takes no other
             QCOMPARE(rig.post(port(2)).status, 202);
@@ -949,6 +1020,7 @@ private slots:
             drone.portIds << id;
         QVERIFY(drone.start());
         Rig rig;
+        rig.caps.perDrone = 16;     // one drone for all, 16 at a time
         QVERIFY(rig.start());
         const QString agent = rig.addAgent(drone);
         drone.change([&drone] {

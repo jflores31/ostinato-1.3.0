@@ -32,6 +32,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <utility>
 
 class AgentRegistry;
+class LeaseManager;
 class QSqlRecord;
 
 struct JobCaps
@@ -53,9 +54,10 @@ struct JobOptions
 class JobManager
 {
 public:
-    // 'store', 'log' (open) and 'agents' have to outlive it
+    // 'store', 'log' (open), 'agents' and 'leases' have to outlive it
     JobManager(const Store &store, AuditLog &log, const AgentRegistry &agents,
-               const JobLimits &limits = {}, const JobCaps &caps = {});
+               LeaseManager &leases, const JobLimits &limits = {},
+               const JobCaps &caps = {});
     ~JobManager();          // close()
 
     // Marks as lost what was running, each with its job_ended. false: why in
@@ -97,6 +99,7 @@ private:
     const Store &store_;
     AuditLog &log_;
     const AgentRegistry &agents_;
+    LeaseManager &leases_;  // those of who starts a job are lent to it
     const JobLimits limits_;
     const JobCaps caps_;
     bool closing_ = false;

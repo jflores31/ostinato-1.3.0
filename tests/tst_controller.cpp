@@ -343,8 +343,8 @@ struct Controller
         if (!agents->load(&error))
             return fail(error);
         leases = std::make_unique<LeaseManager>(*log, *agents, leaseCaps);
-        jobs = std::make_unique<JobManager>(store, *log, *agents, jobLimits,
-                                            jobCaps);
+        jobs = std::make_unique<JobManager>(store, *log, *agents, *leases,
+                                            jobLimits, jobCaps);
         if (!jobs->load(&error))
             return fail(error);
         api = std::make_unique<HttpApi>(
@@ -4294,7 +4294,13 @@ private slots:
 
     // The process is killed: it renews no more, and the lease runs out in drone,
     // which then stops the ports (tst_myservice checks that half)
-    void controllerDeathStopsTraffic()
+    void controllerDeathStopsTraffic() { killedWithAJob(false); }
+    // Also a lease that was reserved, for a long term: the job asks for it as
+    // for its own, or it would outlive the Controller for that long
+    void controllerDeathEndsTheAdoptedLease() { killedWithAJob(true); }
+
+private:
+    void killedWithAJob(bool reserved)
     {
         FakeDrone drone;
         drone.txPolls = -1;
@@ -4335,10 +4341,23 @@ private slots:
                      created.body + serve.process.readAllStandardError());
             job = QByteArray(kJobs) + '/'
                 + objectOf(created).value("id").toString().toLatin1();
+            if (reserved) {
+                const QByteArray lease = "/api/v1/ports/"
+                    + objectOf(agent).value("id").toString().toLatin1()
+                    + ":1/leases?ttl_sec=300";
+                QCOMPARE(post(lease).status, 202);
+                QTRY_VERIFY_WITH_TIMEOUT(get(port, "/api/v1/leases", key).body
+                    .contains("\"active\""), 30000);
+            }
             QCOMPARE(post(job + "/start").status, 202);
             QTRY_COMPARE_WITH_TIMEOUT(drone.calls("startTransmit"), 1, 20000);
             QTRY_VERIFY_WITH_TIMEOUT(renewals() >= 2, 20000);
             QVERIFY(!drone.leaseHasEnded());
+            // Its own or the reserved one, one acquisition; 30 s at a time
+            drone.change([&] {
+                QCOMPARE(drone.leaseCalls.count("acquire"), 1);
+                QCOMPARE(drone.askedTtlMs, 30000u);
+            });
         }
         QTRY_VERIFY_WITH_TIMEOUT(drone.leaseHasEnded(), 30000);
         const qsizetype last = renewals();
@@ -4358,6 +4377,7 @@ private slots:
                  1);
     }
 
+private slots:
     // --- Leases -----------------------------------------------------------
 
     // Who gets to them, and what only HTTP has

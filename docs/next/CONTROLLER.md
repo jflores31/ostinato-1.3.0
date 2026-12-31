@@ -153,9 +153,11 @@ curl -H "Authorization: Bearer <key>" -X DELETE http://127.0.0.1:7880/api/v1/lea
 
 - One that is released is gone from the list. `failed` and `lost` stay 5 minutes, or until the same key asks for the port again; `DELETE` takes them off the list.
 - **It belongs to the key that asked for it.** Another key gets 409 `port_reserved`, and cannot release it unless it is an `admin`. The other clients of drone see the owner `controller lease` and the first 8 characters of its id.
-- Answers of `POST`: 404 if there is no such port; 409 `agent_not_ready` if drone has not told its ports yet, `agent_refused_token` if it refused the token, `lease_not_ready` while your lease of that port is being released; **429 `too_many_leases`** with 256 leases, with 16 drones being asked at once, or after 60 new ones of a key in a minute. `Retry-After` says how long to wait. Releasing is never refused for lack of room: it waits for its turn.
+- Answers of `POST`: 404 if there is no such port; 409 `agent_not_ready` if drone has not told its ports yet, `agent_refused_token` if it refused the token, `lease_not_ready` while your lease of that port is being released; **429 `too_many_leases`** with 256 leases, with 16 requests to drones in progress or 4 to the same one, or after 60 new ones of a key in a minute. `Retry-After` says how long to wait. Releasing is never refused for lack of room: it waits for its turn, 4 at a time for each drone.
 - **If the answer of drone to a new lease is lost**, it is `failed` with `connection_lost`, and drone may hold the port for up to 30 s: nobody knows the id it gave.
 - An agent with a `pending` or `active` lease is not removed (409 `agent_in_use`).
+- **A job uses the leases of the key that starts it,** also those of ports that only receive. While it runs, the lease has its id in `job` and `expires` is `null`, because the job renews it: `POST` of your key answers 202 and changes nothing, and `DELETE` is 409 `lease_in_use`, also for an `admin`: stop the job first. When the job ends you have the lease again, with its whole `ttl_sec` from that moment.
+- **The job does not give it back**, and it is `lost` with `not_returned`, if drone had ended it, if drone does not answer, or if the port still sends: drone stops the port at the end of the lease.
 - **They are kept only in memory.** When the Controller closes, after the jobs, it releases them in what is left of the same 10 s; what is not released, and all of them if the Controller dies, ends at its `expires`.
 
 ## Jobs
@@ -197,7 +199,8 @@ curl -H "Authorization: Bearer <key>" http://127.0.0.1:7880/api/v1/reports/<id>
 - **When it is made, without asking any drone:** the document, that each drone is an agent, the limits, and, with what each drone last told, that its ports exist and can do what is asked. What cannot be known goes in `warnings`. The answer has every problem found in `issues`, 100 at most.
 - **When it starts, with drone in front:** all of it again, before anything is changed there. A job that does not pass is `failed`.
 - `start` answers 409 `port_in_use` if another job of this Controller uses one of its ports, also only to receive, with the id of that job in `error.job`; `agent_not_ready` if it is not known which port is meant; and `agent_refused_token` if drone has refused the token.
-- **A port that somebody else has reserved is not known until the job runs:** it is `failed` with `port_leased`, and the message says who has it.
+- **With a lease of this Controller on one of its ports** ([Port leases](#port-leases)), `start` answers 409 `port_reserved` if it is of another key, also when an `admin` starts the job, and `lease_not_ready` if it is yours and is being asked for, renewed or released: try again in a moment.
+- **A port that another program has reserved is not known until the job runs:** it is `failed` with `port_leased`, and the message says who has it.
 - **The same drone added with two addresses** (`127.0.0.1` and `localhost`) is two agents, and `port_in_use` does not see it. Two jobs cannot send on one port then either, because of the lease; but one that only receives can clear the counters of the other.
 
 ### The limits

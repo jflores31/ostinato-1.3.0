@@ -310,7 +310,8 @@
           },
           "401": { "$ref": "#/components/responses/Error" },
           "403": { "$ref": "#/components/responses/Error" },
-          "404": { "$ref": "#/components/responses/Error" }
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
         }
       }
     },
@@ -691,8 +692,9 @@
           "ttl_sec": { "type": "integer" },
           "expires": {
             "type": [ "string", "null" ],
-            "description": "UTC: drone holds the port no longer than this unless it is renewed; null while drone has granted nothing"
+            "description": "UTC: drone holds the port no longer than this unless it is renewed; null while drone has granted nothing, and while a job uses it"
           },
+          "job": { "type": "string", "description": "Id of the job that uses it, which renews it; absent if none does" },
           "error": {
             "type": [ "object", "null" ],
             "description": "Why it failed or was lost, or why its last request did",
@@ -713,7 +715,7 @@
               "code": { "type": "string" },
               "message": { "type": "string" },
               "issues": { "type": "array" },
-              "job": { "type": "string", "description": "port_in_use: the other" }
+              "job": { "type": "string", "description": "port_in_use: the other; lease_in_use: the one that uses it" }
             }
           }
         }

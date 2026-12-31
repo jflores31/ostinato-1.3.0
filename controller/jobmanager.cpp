@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "agentregistry.h"
 #include "auditlog.h"
+#include "leasemanager.h"
 #include "scenario.h"
 #include "scenariorunner.h"
 #include "store.h"
@@ -74,6 +75,10 @@ struct JobEnd
     QJsonArray issues;
     QStringList warnings;
     QList<File> files;
+    // Of the leases lent to it. No 'asked': it said nothing (cut, or an
+    // exception), and drone may have been asked for them all
+    QList<ReturnedLease> returned;
+    std::optional<qsizetype> asked;
 };
 
 void complain(const QString &what)
@@ -290,6 +295,8 @@ QJsonObject logFields(const QSqlRecord &row, const QString &by)
 JobEnd endOf(const RunResult &result, qint64 reportBytes)
 {
     JobEnd end;
+    end.returned = result.returned;
+    end.asked = result.borrowedAsked;
     end.state = result.code == RunCode::Ok ? "completed"
         : result.code == RunCode::Cancelled ? "cancelled" : "failed";
     end.error = {};
@@ -359,6 +366,7 @@ public:
 
     // Of the main thread
     QSet<std::pair<QString, quint32>> ports;    // id of the agent, and number
+    QStringList lent;       // ids of the leases, as options.borrowed
     QJsonObject log;        // what its events say
     QJsonArray files;       // those it has
     bool stopAsked = false;
@@ -416,9 +424,10 @@ struct JobManager::Checked
 };
 
 JobManager::JobManager(const Store &store, AuditLog &log,
-                       const AgentRegistry &agents, const JobLimits &limits,
-                       const JobCaps &caps)
-    : store_(store), log_(log), agents_(agents), limits_(limits), caps_(caps)
+                       const AgentRegistry &agents, LeaseManager &leases,
+                       const JobLimits &limits, const JobCaps &caps)
+    : store_(store), log_(log), agents_(agents), leases_(leases),
+      limits_(limits), caps_(caps)
 {
 }
 
@@ -788,6 +797,8 @@ ApiReply JobManager::start(const QString &id, const ApiKey &by)
         return storageFull();
 
     auto job = std::make_unique<Job>();
+    // How the scenario writes the agent of each port
+    QHash<std::pair<QString, quint32>, QString> written;
     for (qsizetype p = 0; p < scenario->ports.size(); ++p) {
         const ScenarioPort &port = scenario->ports.at(p);
         const auto link = agents_.link(port.agent);
@@ -804,6 +815,7 @@ ApiReply JobManager::start(const QString &id, const ApiKey &by)
                             "which port is meant is not known: see the agent");
         job->agents.insert(port.agent, link->auth);
         job->ports.insert({link->id, copy.number});
+        written.insert({link->id, copy.number}, port.agent);
     }
     // Also those that only receive: the second would clear the counts
     for (const auto &[other, running] : running_) {
@@ -816,6 +828,10 @@ ApiReply JobManager::start(const QString &id, const ApiKey &by)
         reply.body["error"] = error;
         return reply;
     }
+    // Who starts it uses its own leases of those ports, and nobody else's
+    if (const auto refused = leases_.borrow(written, by.id,
+                                            &job->options.borrowed, &job->lent))
+        return *refused;
 
     job->scenario = *scenario;
     job->options.timeoutMs = timeoutSec * 1000;
@@ -849,11 +865,14 @@ ApiReply JobManager::start(const QString &id, const ApiKey &by)
 
     Job *thread = job.get();
     running_.emplace(key, std::move(job));
+    leases_.lend(thread->lent, key);
     QObject::connect(thread, &QThread::finished, &context_,
                      [this, key] { ended(key); }, Qt::QueuedConnection);
     thread->start();
-    if (!thread->isRunning() && !thread->isFinished())
-        ended(key);     // the system gave no thread
+    if (!thread->isRunning() && !thread->isFinished()) {
+        thread->end.asked = 0;  // no thread: its leases are as they were
+        ended(key);
+    }
     return {202, show(key).body};
 }
 
@@ -911,6 +930,16 @@ void JobManager::ended(const QString &id)
         fields["code"] = end.error.value("code");
     if (!log_.append("job_ended", fields))
         complain("the end of job " + id + " cannot be logged");
+
+    for (qsizetype i = 0; i < job.lent.size(); ++i) {
+        const BorrowedLease &lent = job.options.borrowed.at(i);
+        std::optional<QDeadlineTimer> returned;
+        for (const ReturnedLease &back : std::as_const(end.returned))
+            if (back.agent == lent.agent && back.portId == lent.portId)
+                returned = back.expires;
+        leases_.giveBack(job.lent.at(i), returned,
+                         !end.asked || i < *end.asked);
+    }
 
     QJsonArray files = job.files;
     for (const JobEnd::File &made : std::as_const(end.files)) {

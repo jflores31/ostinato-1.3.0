@@ -213,6 +213,8 @@ A lease (OST-505, [ADR-0006](ADR-0006-controller.md), decision 2) reserves ports
 - **Threads.** The table is in the main thread and only in memory. Each request to a drone is a short `QThread` with a `DroneClient` of its own, which gets a copy of what it needs and leaves its result; the main thread reads it once the thread has ended (`LeaseManager::take()`). A lease has one request at a time, and `next` says what comes after it. A release waits for its turn and goes before the renewals (`pump()`).
 - **The Controller never believes in a lease for longer than drone:** the term counts from before drone is asked, and a renewal without an answer leaves the end that comes first.
 - **A new lease is asked for 30 s, and then renewed with the term that was asked for,** in the same connection: only drone knows the `lease_id` of an answer that is lost, so nobody could release it.
+- **A job borrows the leases of the key that starts it.** `borrow()` says no or gives them, the one that ends first, first; `lend()` marks them once the job is in the table of those that run, and from then on nothing in the manager touches them. `JobManager::ended()` gives each one back: with the term that the runner says (`RunResult::returned`), as it was if the job did not get to ask for it (`borrowedAsked`), or lost. A job that was cut or threw says nothing, so all of its leases are lost. The Controller closes the jobs before the leases.
+- **16 requests at once, and 4 for each drone:** a mute one keeps its turns for some 9 s, and with only the first limit it left the leases of the others without renewal.
 - **The `lease_id` leaves the Controller for drone only.** `rpcRedactedDebugString()` hides it in the log of the RPC.
 
 ## Who gets in

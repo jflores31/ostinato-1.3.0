@@ -22,6 +22,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "droneclient.h"
 #include "rpcframe.h"
 #include "scenario.h"
+#include "scenariorunner.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -54,6 +55,11 @@ void complain(const QString &what)
 ApiReply noSuchPort()
 {
     return apiError(404, "not_found", "there is no such port");
+}
+
+ApiReply portReserved()
+{
+    return apiError(409, "port_reserved", "another key has a lease of the port");
 }
 
 ApiReply tooMany(const char *message, int retryAfterSec = 1)
@@ -100,6 +106,7 @@ struct LeaseManager::Lease
     QDeadlineTimer expires; // never later than drone ends it
     QDeadlineTimer gone;    // failed or lost: out of sight then
     QString code, message;  // why it is not as it was asked
+    QString job;            // the one it is lent to, which renews it
     std::unique_ptr<Request> request;   // the one in progress
 
     QString portId() const { return agent + ':' + QString::number(port); }
@@ -110,23 +117,27 @@ struct LeaseManager::Lease
 
 QJsonObject LeaseManager::Lease::json() const
 {
-    // Without a secret drone has granted nothing yet
+    // Without a secret drone has granted nothing yet; of a lent one, the term
+    // the job gives it is not known here
     const bool held = (state == Active || state == Releasing)
-        && !secret.isEmpty();
-    return {{"id", id},
-            {"port", portId()},
-            {"by", by},
-            {"state", kStates[state]},
-            {"ttl_sec", ttlSec},
-            {"expires", held
-                 ? QJsonValue(QDateTime::currentDateTimeUtc()
-                       .addMSecs(expires.remainingTime())
-                       .toString(Qt::ISODate))
-                 : QJsonValue(QJsonValue::Null)},
-            {"error", code.isEmpty()
-                 ? QJsonValue(QJsonValue::Null)
-                 : QJsonValue(QJsonObject{{"code", code},
-                                          {"message", message}})}};
+        && !secret.isEmpty() && job.isEmpty();
+    QJsonObject object{
+        {"id", id},
+        {"port", portId()},
+        {"by", by},
+        {"state", kStates[state]},
+        {"ttl_sec", ttlSec},
+        {"expires", held ? QJsonValue(QDateTime::currentDateTimeUtc()
+                               .addMSecs(expires.remainingTime())
+                               .toString(Qt::ISODate))
+                         : QJsonValue(QJsonValue::Null)},
+        {"error", code.isEmpty()
+             ? QJsonValue(QJsonValue::Null)
+             : QJsonValue(QJsonObject{{"code", code},
+                                      {"message", message}})}};
+    if (!job.isEmpty())
+        object["job"] = job;
+    return object;
 }
 
 // One request to a drone, in its own connection
@@ -311,8 +322,9 @@ void LeaseManager::sweep()
 {
     for (auto it = leases_.begin(); it != leases_.end();) {
         Lease &lease = **it;
-        // With a request in progress, its answer says what became of it
-        if (!lease.request) {
+        // With a request in progress, its answer says what became of it; with
+        // a job, the job does
+        if (!lease.request && lease.job.isEmpty()) {
             if (lease.state == Lease::Active && lease.expires.hasExpired()) {
                 end(lease, true, kExpired, "the lease expired");
             } else if (lease.state == Lease::Releasing
@@ -332,10 +344,21 @@ void LeaseManager::sweep()
         everySecond_.stop();
 }
 
-int LeaseManager::requests() const
+int LeaseManager::requests(const QString &agent) const
 {
     return int(std::count_if(leases_.begin(), leases_.end(),
-        [](const auto &lease) { return lease->request != nullptr; }));
+        [&agent](const auto &lease) {
+            return lease->request && (agent.isEmpty() || lease->agent == agent);
+        }));
+}
+
+std::optional<ApiReply> LeaseManager::noTurn(const QString &agent) const
+{
+    if (requests(agent) >= caps_.perDrone)
+        return tooMany("too many requests wait for that drone");
+    if (requests() >= caps_.requests)
+        return tooMany("too many drones are being asked");
+    return std::nullopt;
 }
 
 LeaseManager::Lease *LeaseManager::find(const QString &id) const
@@ -359,7 +382,8 @@ void LeaseManager::pump()
         for (const auto &lease : leases_) {
             if (requests() >= caps_.requests)
                 return;
-            if (!lease->request && lease->next == what)
+            if (!lease->request && lease->next == what
+                    && requests(lease->agent) < caps_.perDrone)
                 send(*lease);
         }
 }
@@ -509,13 +533,15 @@ ApiReply LeaseManager::acquire(const QString &portId, const QUrlQuery &query,
     if (held != leases_.end()) {
         Lease &lease = **held;
         if (lease.by != by.id)
-            return apiError(409, "port_reserved",
-                            "another key has a lease of the port");
+            return portReserved();
+        if (!lease.job.isEmpty())
+            return {202, lease.json()};     // the job renews it
         if (lease.state == Lease::Releasing)
             return apiError(409, "lease_not_ready",
                             "the lease is being released");
-        if (!lease.request && requests() >= caps_.requests)
-            return tooMany("too many drones are being asked");
+        if (!lease.request)
+            if (const auto refused = noTurn(lease.agent))
+                return *refused;
         lease.ttlSec = *ttl;
         lease.next = Lease::Renew;  // after the request in progress, if any
         if (!lease.request)
@@ -541,8 +567,8 @@ ApiReply LeaseManager::acquire(const QString &portId, const QUrlQuery &query,
     if (recent.size() >= caps_.perMinute)
         return tooMany("the key has asked for too many leases",
                        int((recent.first().remainingTime() + 999) / 1000));
-    if (requests() >= caps_.requests)
-        return tooMany("too many drones are being asked");
+    if (const auto refused = noTurn(link->id))
+        return *refused;
 
     auto made = std::make_unique<Lease>();
     made->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -584,6 +610,14 @@ ApiReply LeaseManager::release(const QString &id, const ApiKey &by)
     if (lease->by != by.id && by.role != Role::Admin)
         return apiError(403, "forbidden",
                         "only who asked for a lease, or an admin, releases it");
+    if (!lease->job.isEmpty()) {
+        ApiReply reply =
+            apiError(409, "lease_in_use", "a job uses it: stop it first");
+        QJsonObject error = reply.body.value("error").toObject();
+        error["job"] = lease->job;
+        reply.body["error"] = error;
+        return reply;
+    }
     if (!lease->live()) {   // nothing to let go: out of sight
         const QJsonObject last = lease->json();
         erase(*lease);
@@ -597,6 +631,61 @@ ApiReply LeaseManager::release(const QString &id, const ApiKey &by)
         pump();
     }
     return {202, lease->json()};
+}
+
+std::optional<ApiReply> LeaseManager::borrow(
+    const QHash<std::pair<QString, quint32>, QString> &ports,
+    const QString &by, QList<BorrowedLease> *borrowed, QStringList *ids)
+{
+    sweep();    // what has expired is as if there were none
+    std::vector<const Lease *> own;
+    for (const auto &lease : leases_) {
+        if (!lease->live() || !ports.contains({lease->agent, lease->port}))
+            continue;
+        if (lease->by != by)
+            return portReserved();
+        if (lease->state != Lease::Active || lease->request
+                || lease->next != Lease::Nothing)
+            return apiError(409, "lease_not_ready",
+                            "a lease of one of its ports is being asked for "
+                            "or released");
+        own.push_back(lease.get());
+    }
+    // The runner renews them in this order, before it looks at any port
+    std::stable_sort(own.begin(), own.end(),
+        [](const Lease *a, const Lease *b) { return a->expires < b->expires; });
+    for (const Lease *lease : own) {
+        borrowed->append({ports.value({lease->agent, lease->port}),
+                          lease->port, lease->secret, lease->ttlSec});
+        *ids << lease->id;
+    }
+    return std::nullopt;
+}
+
+void LeaseManager::lend(const QStringList &ids, const QString &job)
+{
+    for (const QString &id : ids)
+        if (Lease *lease = find(id))
+            lease->job = job;
+}
+
+void LeaseManager::giveBack(const QString &id,
+                            const std::optional<QDeadlineTimer> &returned,
+                            bool asked)
+{
+    Lease *lease = find(id);
+    if (!lease)
+        return;
+    lease->job.clear();
+    if (returned) {
+        lease->expires = *returned;
+        lease->code.clear();
+        lease->message.clear();
+    } else if (asked) {
+        end(*lease, true, QStringLiteral("not_returned"),
+            QStringLiteral("the job did not give it back: drone lets it go "
+                           "within 30 s at most"));
+    }
 }
 
 bool LeaseManager::usesAgent(const QString &agentId)

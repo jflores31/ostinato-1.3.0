@@ -133,11 +133,18 @@ Tres partes, tres commits, en este orden: **A**, la puerta de entrada (la clave 
 - El tiempo entre tramas es el que recibe el hilo que envía, cortado a microsegundos (`listUsecs()`), y el del final del juego.
 - Va después de `rateProblem()`, que no cambia: lo que va a tope ya se ha rechazado. En secuencial dice el stream; en intercalado, el puerto.
 - El cálculo va en `server/safetypolicy.*`, con sus tests en `tst_safetypolicy` sin puertos; los de las listas, donde los de hoy (`tst_pcapbackend`).
+- **La cuenta, exacta.** Un trozo de lista son cuatro números: `d`, lo que cambia lo acumulado si nunca llegara a cero; `e`, con cuánto acaba si empieza en cero; `p`, su máximo si empieza en cero; `q`, cuánto sube como mucho por encima de lo que hubiera al empezar.
+  - Una trama de `a`: `d = e = p = q = a`. Una espera de `t` segundos: `d = -v*t`, `e = p = q = 0`.
+  - A y después B: `d = dA+dB`; `e = max(eA+dB, eB)`; `p = max(pA, eA+qB, pB)`; `q = max(qA, dA+qB)`.
+  - Un trozo repetido `n` veces, con `g = max(d, 0)`: `d = n*d`; `e = e+(n-1)*g`; `p = max(p, e+(n-2)*g+q)` si `n > 1`; `q = q+(n-1)*g`.
+  - **`v` es el límite con su 1 %,** el mismo con el que `rateProblem()` deja pasar la media. Con el límite pelado, una lista que va un 0,5 % por encima, que hoy vale, acumularía sin fin al repetirse.
+- **La lista que vuelve a empezar** (`goto`, y siempre en intercalado) se mira repetida dos veces: basta, porque su media cabe.
+- **Los motores externos también:** `safetyRefusal()` (`server/engines/scriptbackend.cpp`) mira solo la media, y TRex y MoonGen mandan las ráfagas a toda velocidad. Allí las tramas son de longitud fija: en secuencial, cada ráfaga del stream; en intercalado, una trama de cada stream, que salen todas a la vez. Lo halló Opus al preparar el encargo.
 
 ## Alcance permitido
 - **A:** `controller/httpapi.{h,cpp}`, `controller/settings.h` (solo el crédito), `controller/jobmanager.cpp` (solo el orden de `start()`), `controller/openapi.json`, `tests/tst_controller.cpp`
 - **B:** crear `controller/leasemanager.{h,cpp}`, `tests/tst_leasemanager.cpp`; modificar `controller/{httpapi,jobmanager,agentregistry}.{h,cpp}`, `controller/main.cpp`, `controller/openapi.json`, `controller/CMakeLists.txt`, `runner/{droneclient,scenariorunner}.{h,cpp}`, `tests/{tst_controller,tst_jobmanager,tst_scenariorunner}.cpp`, `tests/fakedrone.h`, `tests/CMakeLists.txt`
-- **C:** `server/safetypolicy.{h,cpp}`, `server/abstractport.cpp`, y los tests que ya tienen
+- **C:** `server/safetypolicy.{h,cpp}`, `server/abstractport.cpp`, `server/engines/scriptbackend.cpp`, y los tests que ya tienen
 - Encargos, uno detrás de otro: A; B en el runner; B en el Controller; C
 - **Documentos (los hace Opus):** `CONTROLLER.md`, `SAFETY.md`, `SECURITY_MODEL.md`, `ARCHITECTURE.md`, `FINDINGS-1.3.0.md`, `README.md`, `CLAUDE.md`, ADR-0006 y el plan de la fase
 
