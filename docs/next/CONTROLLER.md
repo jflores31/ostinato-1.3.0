@@ -170,7 +170,10 @@ curl -H "Authorization: Bearer <key>" http://127.0.0.1:7880/api/v1/reports/<id>
 
 ### The limits
 
-- **`Limits/MaxRate` is about what the scenario asks, not about what goes out on the wire.** It counts the frame check sequence, the preamble and the gap, with at least 64 bytes for each frame; each stream in a sequential port, the sum in an interleaved one. A stream with no rate goes as fast as it can, so it is over any limit. With bursts it limits the average, and each burst, which goes as fast as the port can, to what fits in one second at the limit (in an interleaved port, all its bursts together). With several lengths it counts their mean, or that of the first ones if the stream sends only some of them, longer, before it starts over.
+- **`Limits/MaxRate` is about what the scenario asks, not about what goes out on the wire.** It counts the frame check sequence, the preamble and the gap, with at least 64 bytes for each frame; each stream in a sequential port, the sum in an interleaved one. A stream with no rate goes as fast as it can, so it is over any limit.
+  - **Bursts:** it limits the average, and each burst, which goes as fast as the port can, to what fits in one second at the limit, as if all its frames were the longest of the stream. In an interleaved port, all its bursts together.
+  - **Several lengths:** it counts their mean, or that of the frames that drone repeats if it is longer.
+  - **An interleaved port is counted as drone sends it.** It repeats one turn, which can hold up to twice what a slow stream asks for; `exact_rates` keeps it within 1 %.
 - **For a guarantee, set `Safety/` in drone too** ([SAFETY.md](SAFETY.md)): it counts frames, limits the destinations, which the Controller does not, and holds for every client.
 
 ### If something breaks, the traffic stops

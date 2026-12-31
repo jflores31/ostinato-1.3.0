@@ -889,6 +889,19 @@ private slots:
             << range("e_fl_random", 64, 1518) << packets(1) << one
             << 12304000.0 << 12300000.0 << seed;
 
+        // drone sends the same frames again and again: a set of 301, or a few
+        const auto wireOf = [](quint64 given) { // the mean of the first set
+            double bytes = 0;
+            for (int i = 0; i < 301; i++)
+                bytes += 84 + double(streamRandom(
+                    streamSeed(streamSeed(given, 0), 1), 0, quint64(i)) % 301);
+            return bytes / 301;
+        };
+        for (seed = 1; wireOf(seed) < 1.05 * 234; seed++) {}
+        QTest::newRow("random, a set with a seed that was looked for")
+            << range("e_fl_random", 64, 364) << packets(1000000) << one
+            << 1.3 * 234 * 8000 << 1.04 * 234 * 8000 << seed;
+
         // A burst goes at top speed: one second at the limit, at most
         QTest::newRow("a burst that never ends")
             << R"("frame_len":64)" << bursts(0.001, 1000000) << one
@@ -896,6 +909,9 @@ private slots:
         QTest::newRow("a burst of a second")
             << R"("frame_len":64)" << bursts(0.5, 1000) << one
             << 672000.0 << 671000.0 << none;
+        QTest::newRow("the longest burst, not their mean")
+            << list({{1518, 100}, {64, 100}}) << bursts(0.1, 100) << one
+            << 1230400.0 << 1230000.0 << none;
     }
 
     void rateCountsWhatIsSent()
@@ -943,6 +959,50 @@ private slots:
             QCOMPARE(fit.issues.size(), together ? 1 : 0);
             if (together)
                 QCOMPARE(fit.issues.at(0).field, "ports[0]");
+        }
+    }
+
+    // An interleaved port repeats a turn, which can hold more than the rates ask
+    void turnOfAnInterleavedPortIsCounted_data()
+    {
+        QTest::addColumn<QString>("first");
+        QTest::addColumn<QString>("second");
+        QTest::addColumn<bool>("exact");
+        QTest::addColumn<double>("fits");
+        QTest::addColumn<double>("over");
+
+        // 100 ms: 100 frames of the first, and 2 of the second, not 1.02
+        const QString fast = R"({"packets_per_sec":1000})";
+        const QString slow = R"({"packets_per_sec":10.2})";
+        QTest::newRow("a slow stream") << fast << slow << false
+                                       << 685440.0 << 685000.0;
+        QTest::newRow("a slow stream, exact rates") << fast << slow << true
+                                                    << 683000.0 << 678000.0;
+        // 4 bursts in 100 s, the last of them a second before the next turn
+        QTest::newRow("two bursts together")
+            << R"({"unit":"e_su_bursts","bursts_per_sec":0.0304,)"
+               R"("packets_per_burst":600})"
+            << R"({"packets_per_sec":1})" << false << 806400.0 << 806000.0;
+    }
+
+    void turnOfAnInterleavedPortIsCounted()
+    {
+        QFETCH(QString, first);
+        QFETCH(QString, second);
+        QFETCH(bool, exact);
+        QFETCH(double, fits);
+        QFETCH(double, over);
+        const auto scenario = scenarioOf({portOf(
+            "127.0.0.1:1", "1", {streamOf(1, first), streamOf(2, second)},
+            QStringLiteral(R"(,"transmit_mode":"interleaved","exact_rates":%1)")
+                .arg(exact ? "true" : "false"))});
+        QVERIFY(scenario);
+        for (const double limit : {fits, over}) {
+            const PortFit fit = checkFit(scenario->ports.at(0), 0, {}, 1000,
+                                         pcapCapabilities(), limit);
+            QCOMPARE(fit.issues.size(), limit == fits ? 0 : 1);
+            if (!fit.issues.isEmpty())
+                QCOMPARE(fit.issues.at(0).code, "rate_over_limit");
         }
     }
 

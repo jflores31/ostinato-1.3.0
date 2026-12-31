@@ -9,8 +9,9 @@ add_library(ostrunner STATIC
     scenariorunner.cpp
 )
 target_include_directories(ostrunner PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-# client/ for framecutwarning.h, a header without code of the GUI
-target_include_directories(ostrunner PRIVATE ${PROJECT_SOURCE_DIR}/client)
+# framecutwarning.h and packetlistcount.h, headers without code of the GUI nor of drone
+target_include_directories(ostrunner PRIVATE
+    ${PROJECT_SOURCE_DIR}/client ${PROJECT_SOURCE_DIR}/server)
 target_link_libraries(ostrunner
     PUBLIC pbrpc ostproto
     PRIVATE ostversion)

@@ -191,6 +191,15 @@ La sesión principal halló lo mismo del informe por su cuenta, y dos detalles:
 
 Comprobar el peor cuerpo de 1 MiB (listas de 256 longitudes) pasa a unos 0,6 s. **El tope `Safety/MaxRate` de drone tiene el mismo hueco con las ráfagas**, y sigue abierto: F-44.
 
+## Tres huecos más en el límite de velocidad (2026-12-30)
+Los señaló la misma revisión automática en el arreglo anterior (`dbdf20a`). Eran reales, comprobados con las listas que hace drone:
+
+- **La vuelta de un puerto intercalado puede llevar casi el doble de lo pedido por un stream lento.** Se cuenta con `interleavedPlan()`, la función de drone, en vez de imitarla.
+- **Con longitudes al azar y semilla, drone repite un juego de tramas,** y se puede buscar una semilla que lo haga más largo. Se cuenta el más largo de los que puede repetir, hasta 4096 tramas; con más, una semilla rebuscada aún puede pasarse un 3 o 4 % (calculado).
+- **Se medía la ráfaga media, no la mayor.** Ahora cuenta como si todas sus tramas fueran la más larga, y dos seguidas al juntarse dos vueltas cuentan juntas. A cambio, una ráfaga mixta de más de medio segundo al tope puede rechazarse aunque cupiera.
+
+Peor escenario de 1 MiB con longitudes al azar: 175 ms.
+
 ## Riesgos y rollback
 - **Parar durante la preparación puede tardar hasta 5 minutos** con listas muy largas. No se está enviando nada, y tras pedir parar no se envía. La guía lo dice.
 - **Varios drones mudos suman:** 5 s por cada uno, una sola vez.

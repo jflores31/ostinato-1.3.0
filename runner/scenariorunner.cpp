@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "enginecapabilities.h"
 #include "framecutwarning.h"
 #include "packet.h"
+#include "packetlistcount.h"
 #include "ratelayers.h"
 #include "rpcframe.h"
 #include "sign.pb.h"
@@ -46,7 +47,7 @@ const int kMaxStopMs = 5000;
 // later, is the same
 const int kSettleMs = 1200;
 const int kSettleTries = 10;
-const int kFewFrames = 1000;
+const int kFewFrames = 4096;
 // drone updates its counters no more often
 const int kProgressMs = 1000;
 const char kCancelledText[] = "the run was cancelled";
@@ -1075,14 +1076,20 @@ double meanWireBytes(const OstProto::StreamCore &core, double sent)
             mean = larger(mean, ((sent - rest) / count * all
                                  + total(max - rest + 1, max)) / sent);
         } else if (core.len_mode() == OstProto::StreamCore::e_fl_random
-                   && core.has_random_seed() && sent < kFewFrames) {
-            // As StreamBase::frameLen(). With more, no seed is far from the mean
-            double first = 0;
-            for (int i = 0; i < sent; i++)
+                   && core.has_random_seed()) {
+            // As StreamBase::frameLen(). drone repeats a set of 'count' of them
+            // or more: the longest of those it can take, because the seed can
+            // be looked for. With more frames, no seed is far from the mean
+            const int last = int(qMin<double>(sent, kFewFrames));
+            double first = 0, longest = 0;
+            for (int i = 1; i <= last; i++) {
                 first += qMax(min + double(streamRandom(core.random_seed(), 0,
-                                                        quint64(i))
+                                                        quint64(i - 1))
                                            % quint64(count)), 64.0);
-            mean = larger(mean, first / sent);
+                if (i >= count || i == last)
+                    longest = qMax(longest, first / i);
+            }
+            mean = larger(mean, longest);
         }
     }
     }
@@ -1090,11 +1097,12 @@ double meanWireBytes(const OstProto::StreamCore &core, double sent)
 }
 
 // Bits per second on the wire, preamble and gap included: of each stream of a
-// sequential port, and of their sum on an interleaved one. Of bursts, which go
-// at top speed, the mean, and one holds a second at the limit at most: a longer
-// one, now and then, could go on until the end of the run
+// sequential port, and of their sum on an interleaved one, as drone sends them.
+// Of bursts, which go at top speed, the mean, and one holds a second at the
+// limit at most, as if all its frames were the longest: a longer one, now and
+// then, could go on until the end of the run
 void checkRate(const OstProto::StreamConfigList &streams, bool interleaved,
-               double maxBitsPerSec, const QString &at,
+               bool exactRates, double maxBitsPerSec, const QString &at,
                QList<ValidationIssue> *issues)
 {
     // A rate that comes to the limit through a percentage is not over it
@@ -1108,47 +1116,62 @@ void checkRate(const OstProto::StreamConfigList &streams, bool interleaved,
                               const QString &recommendation) {
         issues->append({"rate_over_limit", field, reason, recommendation});
     };
-    const auto rateOf = [](const OstProto::StreamControl &control) {
-        return control.unit() == OstProto::StreamControl::e_su_bursts
-            ? control.bursts_per_sec() : control.packets_per_sec();
-    };
-    // An interleaved port starts over after the longest of its gaps, or 100 of
-    // the shortest (interleavedPlan())
-    double slowest = std::numeric_limits<double>::infinity(), fastest = 0;
+    QList<InterleavedRate> rates;   // of the enabled ones, as drone does
     for (const OstProto::Stream &stream : streams.stream()) {
-        const double rate = rateOf(stream.control());
-        if (!stream.core().is_enabled() || !(rate > 0))
+        const OstProto::StreamControl &control = stream.control();
+        if (!stream.core().is_enabled())
             continue;
-        slowest = qMin(slowest, rate);
-        fastest = qMax(fastest, rate);
+        if (control.unit() == OstProto::StreamControl::e_su_bursts)
+            rates.append({true, control.bursts_per_sec(),
+                          control.packets_per_burst()});
+        else
+            rates.append({false, control.packets_per_sec(), 1});
     }
+    // An interleaved port repeats a turn, which can hold more than the rates ask
+    const InterleavedPlan plan =
+        interleaved ? interleavedPlan(rates, exactRates) : InterleavedPlan();
     double sum = 0, together = 0;
+    qsizetype next = 0;
     for (int i = 0; i < streams.stream_size(); i++) {
         const OstProto::Stream &stream = streams.stream(i);
         if (!stream.core().is_enabled())
             continue;
         const QString field = at + QStringLiteral("streams[%1]").arg(i);
         const OstProto::StreamControl &control = stream.control();
-        const bool bursts =
-            control.unit() == OstProto::StreamControl::e_su_bursts;
-        const double perBurst = bursts ? control.packets_per_burst() : 1;
-        const double rate = rateOf(control);
+        const qsizetype n = next++;
+        const bool bursts = rates.at(n).bursts;
+        const double perBurst = double(rates.at(n).burstSize);
+        double rate = rates.at(n).rate;
         if (!(perBurst * rate > 0)) {
             add(field, "the stream is sent at top speed",
                 "give the stream a lower rate");
             continue;
         }
-        const double times = interleaved
-            ? std::ceil(qMax(rate / slowest, 100 * rate / fastest) - 1e-9)
-            : bursts ? control.num_bursts() : control.num_packets();
+        double times = bursts ? control.num_bursts() : control.num_packets();
+        bool twice = false; // its last burst, and the first of the next turn
+        if (interleaved) {
+            const InterleavedStream &s = plan.streams.at(n);
+            const quint64 step = qMax<quint64>(plan.minGap, 1);
+            const quint64 turn = bursts
+                ? interleavedTurnBursts(s.ibg1, s.ibg2, s.nb1, step,
+                                        plan.durationNs)
+                : interleavedTurnBursts(s.ipg1, s.ipg2, s.np1, step,
+                                        plan.durationNs);
+            times = double(turn);
+            rate = qMax(rate, times * 1e9 / double(plan.durationNs));
+            twice = bursts && turn * s.ibg2 > plan.durationNs;
+        }
         const double bits = 8 * perBurst
             * meanWireBytes(stream.core(), qMax(perBurst * times, 1.0));
+        const double burst = !bursts ? 0 : 8 * perBurst
+            * (qMax<int>(StreamBase::largestFrameLen(stream.core()), 64)
+               + Packet::kEthOverhead);
         if (interleaved) {
             sum += bits * rate;
-            together += bursts ? bits : 0;
+            together += twice ? 2 * burst : burst;
         } else if (bits * rate > limit) {
             add(field, over, "give the stream a lower rate");
-        } else if (bursts && bits > limit) {
+        } else if (burst > limit) {
             add(field, longBurst, "use shorter bursts");
         }
     }
@@ -1299,7 +1322,8 @@ PortFit checkFit(const ScenarioPort &wanted, qsizetype index,
         found.append(issue);
     }
     if (maxBitsPerSec > 0)
-        checkRate(fit.streams, interleaved, maxBitsPerSec, at, &found);
+        checkRate(fit.streams, interleaved, fit.exactRates.value_or(false),
+                  maxBitsPerSec, at, &found);
     fit.issues = found.mid(0, kMaxValidationIssues);
     return fit;
 }
