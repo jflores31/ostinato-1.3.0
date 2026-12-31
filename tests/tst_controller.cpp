@@ -1050,6 +1050,45 @@ private slots:
         QCOMPARE(refused.first().value("reason").toString(), "missing");
     }
 
+    // Qt HTTP Server 6.12.1 never takes such a connection off its count, and
+    // no key is needed to ask for one
+    void upgradeLeavesItsPlace_data()
+    {
+        QTest::addColumn<bool>("tls");
+        QTest::addColumn<quint32>("total");
+        QTest::addColumn<quint32>("perAddress");
+        QTest::newRow("total") << false << 2u << 0u;
+        QTest::newRow("perAddress") << false << 64u << 2u;
+        QTest::newRow("tls") << true << 2u << 0u;
+    }
+
+    void upgradeLeavesItsPlace()
+    {
+        QFETCH(bool, tls);
+        QFETCH(quint32, total);
+        QFETCH(quint32, perAddress);
+        std::optional<QSslConfiguration> configuration;
+        if (tls)
+            configuration = certificate();
+        Limits limits = localLimits();
+        limits.connections = total;
+        limits.connectionsPerAddress = perAddress;
+        Controller controller;
+        QVERIFY(controller.start(limits, configuration));
+        for (int i = 0; i < 3; ++i) {
+            Client client(controller.port(), tls);
+            client.send(request("GET", kHealth, {}, {},
+                "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"));
+            QVERIFY(client.closedWithin(2000));
+        }
+        QTRY_COMPARE(controller.openSockets(), 0);
+        Client client(controller.port(), tls);
+        client.send(request("GET", kHealth));
+        QCOMPARE(client.read().status, 200);
+    }
+
     void addressInTheLog()
     {
         QCOMPARE(logAddress(QHostAddress("::ffff:192.0.2.1")), "192.0.2.1");
@@ -2189,19 +2228,31 @@ private slots:
                  QByteArray::number(served).constData());
     }
 
+    void connectionsPerAddress_data()
+    {
+        QTest::addColumn<bool>("tls");
+        QTest::newRow("plain") << false;
+        QTest::newRow("tls") << true;
+    }
+
     void connectionsPerAddress()
     {
+        QFETCH(bool, tls);
+        std::optional<QSslConfiguration> configuration;
+        if (tls)
+            configuration = certificate();
         Controller controller;
-        QVERIFY(controller.start(remoteLimits()));
+        QVERIFY(controller.start(remoteLimits(), configuration));
         std::vector<std::unique_ptr<Client>> clients;
         for (int i = 0; i < 16; ++i) {
-            clients.push_back(std::make_unique<Client>(controller.port()));
+            clients.push_back(std::make_unique<Client>(controller.port(), tls));
             clients.back()->send(request("GET", kHealth));
             QCOMPARE(clients.back()->read().status, 200);
         }
-        Client one(controller.port());
+        Client one(controller.port(), tls);
         one.send(request("GET", kHealth));
         QVERIFY(one.read().status != 200);
+        QTRY_COMPARE(controller.sockets().size(), 16);  // nothing of it stays
     }
 
     // On this computer they all share the address: only the total bounds them
@@ -2231,6 +2282,11 @@ private slots:
         Client one(controller.port());
         one.send(request("GET", kHealth));
         QVERIFY(one.read(2000).status != 200);
+        // Nothing of it stays, and one that goes leaves its place
+        QTRY_COMPARE(controller.sockets().size(), 64);
+        clients.pop_back();
+        QTRY_COMPARE(controller.sockets().size(), 63);
+        QCOMPARE(get(controller.port(), kHealth).status, 200);
     }
 
     // --- Start ------------------------------------------------------------

@@ -87,7 +87,7 @@ Every error has the same shape:
 - **401** is the same answer for a key that is missing, malformed, unknown, expired or revoked. Which of them it was is in the audit log. With a body of more than 8 KiB it comes at once, without waiting for the body, whatever the route: what is still sent is thrown away, and the connection serves nothing else.
 - **429 `check_later`:** the key has asked for too many checks of scenarios (see [Limits](#limits)). `Retry-After` says how many seconds to wait.
 - 403: the role of the key is not enough. 404: there is no such route, agent or job. 405: the route has other methods, in `Allow`. 413: the body is too large for that route.
-- **Some errors come from Qt before the request reaches the Controller, without that body:** 413, 414 and 431 for a request over the limits below, and 429 for too many connections or requests.
+- **Some errors come from Qt before the request reaches the Controller, without that body:** 413, 414 and 431 for a request over the limits below, and 429 for too many requests. The 429 for too many connections is of the Controller, with no body either.
 - **411:** a body needs `Content-Length`. `Transfer-Encoding: chunked` is not taken: Qt puts no limit to the number of chunks, and reads what may come after the last one as another request. 400: also a line of the headers that ends without a CR. Neither has a body, and a client that goes on sending may see only that the connection was closed.
 - A proxy in front has to send `Content-Length`: nginx does, unless `proxy_request_buffering` is `off`.
 - **500 `answer_too_large`:** no answer is over 768 KiB. 503 `audit_unavailable`: the audit log could not be written, and nothing was changed.

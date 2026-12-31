@@ -122,7 +122,7 @@ private:
     ApiReply noKey(const KeyCheck &check, const QHostAddress &client,
                    QHttpHeaders &headers);
     bool holdBody(QTcpSocket *socket, const QByteArray &head);
-    void watch(QTcpSocket *socket);
+    bool watch(QTcpSocket *socket);
     void admit(QSslSocket *socket);
 
     const QList<Route> routes_;

@@ -186,13 +186,28 @@ void discard(QTcpSocket *socket)
         socket->commitTransaction();
 }
 
-void refuse(QTcpSocket *socket, int status)
+// One more connection is over the limits: there are 'all', 'same' of them from
+// its address
+bool isFull(const Limits &limits, qsizetype all, qsizetype same)
+{
+    return (limits.connections && all >= limits.connections)
+        || (limits.connectionsPerAddress
+            && same >= limits.connectionsPerAddress);
+}
+
+void writeRefusal(QTcpSocket *socket, int status)
 {
     socket->write(status == 411 ? "HTTP/1.1 411 Length Required\r\n"
-                                : "HTTP/1.1 400 Bad Request\r\n");
+                  : status == 429 ? "HTTP/1.1 429 Too Many Requests\r\n"
+                                  : "HTTP/1.1 400 Bad Request\r\n");
     socket->write("Connection: close\r\nContent-Length: 0\r\n"
                   "Cache-Control: no-store\r\n"
                   "X-Content-Type-Options: nosniff\r\n\r\n");
+}
+
+void refuse(QTcpSocket *socket, int status)
+{
+    writeRefusal(socket, status);
     discard(socket);        // nothing is left for Qt HTTP Server
     // Closed with bytes unread, the connection is reset and the client can lose
     // the answer: what is on its way is taken first
@@ -213,12 +228,13 @@ bool doesNotRead(const QTcpSocket *socket)
     return unsent > kMaxUnsentBytes;
 }
 
-// A server that gives 'watch' every connection Qt HTTP Server takes from it
+// A server that gives 'watch' every connection before Qt HTTP Server takes it
+// from here, and keeps from it those that 'watch' does not let in
 template <class Server>
 class WatchedServer : public Server
 {
 public:
-    explicit WatchedServer(std::function<void(QTcpSocket *)> watch)
+    explicit WatchedServer(std::function<bool(QTcpSocket *)> watch)
         : watch_(std::move(watch))
     {
     }
@@ -226,13 +242,13 @@ public:
     QTcpSocket *nextPendingConnection() override
     {
         QTcpSocket *socket = Server::nextPendingConnection();
-        if (socket)
-            watch_(socket);
+        while (socket && !watch_(socket))
+            socket = Server::nextPendingConnection();
         return socket;
     }
 
 private:
-    std::function<void(QTcpSocket *)> watch_;
+    std::function<bool(QTcpSocket *)> watch_;
 };
 
 // QSslServer says nothing of a connection until its ClientHello comes, so
@@ -240,7 +256,7 @@ private:
 class TlsServer : public WatchedServer<QSslServer>
 {
 public:
-    TlsServer(std::function<void(QTcpSocket *)> watch,
+    TlsServer(std::function<bool(QTcpSocket *)> watch,
               std::function<void(QSslSocket *)> admit)
         : WatchedServer<QSslServer>(std::move(watch)),
           admit_(std::move(admit))
@@ -444,8 +460,8 @@ HttpApi::HttpApi(QList<Route> routes, const Store &store, AuditLog &log,
 {
     // HTTP/2 stays off: it takes ALPN in the TLS configuration, which has none
     QHttpServerConfiguration configuration;
-    configuration.setMaximumConnections(limits.connections);
-    configuration.setMaximumConnectionsPerHost(limits.connectionsPerAddress);
+    // Its limits of connections stay off: 6.12.1 never takes one that asked for
+    // a WebSocket off its count, so anybody could take every place for good
     configuration.setRateLimitPerSecond(limits.requestsPerSecond);
     configuration.setKeepAliveTimeout(limits.idle);
     configuration.setMaximumUrlSize(limits.url);
@@ -470,7 +486,7 @@ bool HttpApi::listen(const QHostAddress &address, quint16 port,
                      const std::optional<QSslConfiguration> &tls,
                      QString *error)
 {
-    const auto watched = [this](QTcpSocket *socket) { watch(socket); };
+    const auto watched = [this](QTcpSocket *socket) { return watch(socket); };
     QTcpServer *server;
     if (tls) {
         auto *ssl = new TlsServer(
@@ -676,9 +692,30 @@ ApiReply HttpApi::answer(const QHttpServerRequest &request,
 
 // Qt HTTP Server has no time limit for a request that arrives drop by drop, and
 // it looks at its limit of an idle connection only every 5 s: each connection
-// has one deadline, for the request that is coming or for the next one
-void HttpApi::watch(QTcpSocket *socket)
+// has one deadline, for the request that is coming or for the next one. false:
+// there is no room for it
+bool HttpApi::watch(QTcpSocket *socket)
 {
+    const QHostAddress address = socket->peerAddress();
+    deadlines_.removeIf([](auto entry) {
+        const QTimer *deadline = entry.value();
+        return !deadline || static_cast<QTcpSocket *>(deadline->parent())
+                                ->state() == QAbstractSocket::UnconnectedState;
+    });
+    const auto same = std::count_if(
+        deadlines_.keyBegin(), deadlines_.keyEnd(),
+        [&address](const Peer &peer) { return peer.first == address; });
+    if (isFull(limits_, deadlines_.size(), same)) {
+        connect(socket, &QTcpSocket::disconnected,
+                socket, &QObject::deleteLater);
+        // At once, or those that come fast would pile up
+        writeRefusal(socket, 429);
+        socket->disconnectFromHost();
+        if (socket->state() == QAbstractSocket::UnconnectedState)
+            socket->deleteLater();      // it had gone already
+        return false;
+    }
+
     // What is read ahead of being taken, or requests sent one after the other
     // pile up in memory. Qt HTTP Server waits for all the body, so a whole
     // request has to fit: holdBody() makes room for a large one
@@ -740,19 +777,17 @@ void HttpApi::watch(QTcpSocket *socket)
     connect(deadline, &QTimer::timeout, socket, &QTcpSocket::abort);
     arm(deadline, false, limits_.idle);
     incoming();     // what may have come before this
-    deadlines_.removeIf([](auto entry) { return !entry.value(); });
-    deadlines_.insert({socket->peerAddress(), socket->peerPort()}, deadline);
+    deadlines_.insert({address, socket->peerPort()}, deadline);
+    return true;
 }
 
-// Handshakes are not among the connections Qt counts: they have their own limits
+// Handshakes are not among the connections of watch(): they have their own limits
 void HttpApi::admit(QSslSocket *socket)
 {
     const QHostAddress address = socket->peerAddress();
     const auto same =
         std::count(handshakes_.cbegin(), handshakes_.cend(), address);
-    if ((limits_.connections && handshakes_.size() >= limits_.connections)
-            || (limits_.connectionsPerAddress
-                && same >= limits_.connectionsPerAddress)) {
+    if (isFull(limits_, handshakes_.size(), same)) {
         socket->abort();
         socket->deleteLater();
         return;
