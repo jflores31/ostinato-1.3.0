@@ -2,7 +2,7 @@
 
 An optional program with a REST API for programs that use Ostinato. The GUI, `ostinato-cli` and drone work without it. The reasons are in [ADR-0006](ADR-0006-controller.md); what it protects from is in [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
-**What it does today (OST-502b, OST-503, OST-504a, OST-504c):** it lets a client in with a key, checks the role of the key, knows a list of drones (whether each one answers, its ports and what it can do), **leases ports**, and **runs jobs: a scenario that is checked, sent, stopped and reported**. Live events arrive with OST-505b.
+**What it does today (OST-502b, OST-503, OST-504a, OST-504c, OST-505b):** it lets a client in with a key, checks the role of the key, knows a list of drones (whether each one answers, its ports and what it can do), **leases ports**, and **runs jobs: a scenario that is checked, sent, stopped and reported**, and that can be watched live.
 
 ## Start it
 
@@ -74,6 +74,7 @@ With a key it does not know, a value that is not valid or a file it cannot read,
 | `POST /api/v1/jobs/{id}/start` | `operator` | 202 |
 | `POST /api/v1/jobs/{id}/stop` | `operator` | 202 |
 | `GET /api/v1/jobs/{id}/stats` | `viewer` | the last counters while it sends, one reading a second |
+| `GET /api/v1/jobs/{id}/events` | `viewer` | a WebSocket with what happens to the job ([Live events](#live-events)); 426 without one |
 | `GET /api/v1/jobs/{id}/artifacts` | `viewer` | its files: name, bytes and SHA-256 |
 | `GET /api/v1/reports/{id}` | `viewer` | the report; the id is that of the job |
 | `DELETE /api/v1/jobs/{id}` | `admin` | 204; 409 while it runs |
@@ -224,11 +225,44 @@ curl -H "Authorization: Bearer <key>" http://127.0.0.1:7880/api/v1/reports/<id>
 
 `jobs/<id>/` in the data folder has `scenario.json`, as it came, and `report.json`. If the report does not fit in an answer (768 KiB), `summary.json` is the same without the counters of each stream, and it is what the API gives, with a warning; the whole one is in the folder, unless it is over 16 MiB: then only the summary is kept. A job that sent nothing has no report. `start` checks the SHA-256 of `scenario.json`, and does not run one that was changed (409 `scenario_changed`).
 
+### Live events
+
+`ws://127.0.0.1:7880/api/v1/jobs/<id>/events` (`wss://` with TLS) tells a program what happens to a job, without asking again and again. The key goes in the `Authorization` header, as in any other request: a client that cannot set it, as the page of a browser, cannot watch.
+
+Each message is a text with one JSON object:
+
+```json
+{"time": "2026-12-31T10:00:00.000Z", "type": "state", "data": {"id": "...", "state": "running"}}
+{"time": "2026-12-31T10:00:01.000Z", "type": "stats", "data": {"ports": []}}
+```
+
+- **`state`:** `data` is the job, as `GET /jobs/{id}` gives it. The first message is always the state now, and another one comes with each change.
+- **`stats`:** the counters of `GET /jobs/{id}/stats`, about once a second while it sends. They are totals since the start.
+- **Nothing is kept for who was not there.** After a cut, connect again: the first message says how the job is, and the next counters include what was missed. A chart has a gap.
+- **Who reads slowly gets fewer counters**, never old ones, and does not slow down the others nor a `stop`.
+- What the client sends is ignored. A message of more than 1 KiB closes the connection with 1009.
+- The Controller sends a ping every 15 s, and any WebSocket library answers it alone. Without an answer the connection is cut in 45 s.
+
+How it ends:
+
+| Code and reason | |
+|---|---|
+| 1000 `ended` | the job ended; its last state came before. Also at once for a job that had ended |
+| 1000 `deleted` | an `admin` deleted the job |
+| 1008 `key_not_valid` | the key was revoked or expired: it is noticed in a second or two |
+| 1001 `closing` | the Controller is closing. It may not arrive, and then the connection is just cut |
+| 1011 `internal` | the database could not be read |
+
+**A WebSocket that is refused gets no JSON**, only the first line of the answer, with the code of the error in it: `HTTP/1.1 401 unauthorized`, `404 not_found`, `429 too_many_listeners`, and `400 bad_request` on a route that is not a WebSocket, where nothing is run.
+
+**32 connections can watch at once**, all the jobs together. They count among the 64 connections, and the other half is for the rest of the requests, as a `stop`. When the Controller listens beyond the local computer, 8 of the 16 connections of one address can watch, for the same reason: behind a proxy or a NAT everybody has the same one.
+
 ## Limits
 
 | | |
 |---|---|
 | Connections | 64 |
+| Of them, watching live events | 32, and 8 of the 16 of one address |
 | Body | the largest that a route takes, today 1 MiB (a scenario), and 4 MiB at most |
 | Headers | 16 KiB |
 | URL | 8 KiB |
@@ -248,6 +282,8 @@ curl -H "Authorization: Bearer <key>" http://127.0.0.1:7880/api/v1/reports/<id>
 ## Beyond this computer
 
 **The recommended way is a reverse proxy on the same computer** (nginx, Caddy) with its own TLS and limits, and the Controller on `127.0.0.1`, where nobody can reach it without the proxy. Qt says of its HTTP server that it is not hardened against attacks from the network, and not to put it on the Internet.
+
+For the live events, nginx has to pass the WebSocket on: `proxy_http_version 1.1`, `proxy_set_header Upgrade $http_upgrade` and `proxy_set_header Connection "upgrade"` in their route. This has not been tested here with a proxy.
 
 A proxy on another computer counts as one address, and stays at its 16 connections.
 

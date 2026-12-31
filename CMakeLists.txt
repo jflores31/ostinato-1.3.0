@@ -8,7 +8,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets Network Xml Svg Test
-    HttpServer Sql)     # ostinato-controller
+    HttpServer Sql WebSockets)  # ostinato-controller
 # protobuf 36.2 from vcpkg (port 7.36.2), on Windows and on Linux; its CMake
 # configuration calls the version 36.2.0
 find_package(protobuf CONFIG REQUIRED)

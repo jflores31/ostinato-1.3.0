@@ -9,6 +9,8 @@ add_library(ostcontroller STATIC
     controller.qrc
     httpapi.h
     httpapi.cpp
+    jobevents.h
+    jobevents.cpp
     jobmanager.h
     jobmanager.cpp
     leasemanager.h
@@ -29,6 +31,7 @@ target_link_libraries(ostcontroller PUBLIC
     Qt6::HttpServer
     Qt6::Network
     Qt6::Sql
+    Qt6::WebSockets
     PRIVATE ostversion
     )
 

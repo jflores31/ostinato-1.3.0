@@ -571,6 +571,16 @@ add_dependencies(tst_controller ostinato-controller)
 # Beats that wait for drones to be gone: more than the limit of the presets
 set_tests_properties(tst_controller PROPERTIES TIMEOUT 600)
 
+# The live events of the Controller (controller/jobevents.h), without HTTP
+ost_add_test(tst_jobevents
+    SOURCES linkstubs.cpp
+    INCLUDES ${PROJECT_SOURCE_DIR}/rpc
+    LIBS ostcontroller ostrunner ostproto pbrpc ostversion Qt6::Network Qt6::Sql)
+target_compile_definitions(tst_jobevents PRIVATE
+    OST_TLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tls")
+# Waits for listeners to be cut, and floods
+set_tests_properties(tst_jobevents PROPERTIES TIMEOUT 600)
+
 # The jobs of the Controller against FakeDrone, without HTTP
 ost_add_test(tst_jobmanager
     SOURCES fakedrone.h linkstubs.cpp

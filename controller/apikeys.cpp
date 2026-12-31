@@ -184,6 +184,12 @@ std::optional<QList<ApiKey>> listKeys(const Store &store, QString *error)
     return keys;
 }
 
+const char *whyNotValid(const ApiKey &key, qint64 now)
+{
+    return key.revoked ? "revoked"
+        : key.expires <= now ? "expired" : nullptr;
+}
+
 std::optional<KeyCheck> checkKey(const Store &store,
                                  const QList<QByteArray> &authorization,
                                  qint64 now)
@@ -214,13 +220,8 @@ std::optional<KeyCheck> checkKey(const Store &store,
     if (!found)
         return std::nullopt;
     check.id = found->id;
-    if (found->revoked) {
-        check.reason = "revoked";
-    } else if (found->expires <= now) {
-        check.reason = "expired";
-    } else {
-        check.reason = nullptr;
+    check.reason = whyNotValid(*found, now);
+    if (!check.reason)
         check.key = found;
-    }
     return check;
 }

@@ -58,6 +58,8 @@ std::optional<QByteArray> createKey(const Store &store, AuditLog &log,
 bool revokeKey(const Store &store, AuditLog &log, const QString &id,
                QString *error);
 std::optional<QList<ApiKey>> listKeys(const Store &store, QString *error);
+// Why it does not let in any more: "revoked", "expired", or nullptr
+const char *whyNotValid(const ApiKey &key, qint64 now);
 
 // The key of the Authorization headers of a request, or why not: for the log,
 // never for the client

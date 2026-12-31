@@ -506,6 +506,31 @@
         }
       }
     },
+    "/api/v1/jobs/{id}/events": {
+      "get": {
+        "summary": "Watches a job over a WebSocket (role viewer)",
+        "description": "The key goes in the Authorization header, never in the URL. Each message is a text frame with one JSON object, JobStateMessage or JobStatsMessage. The first one is the state of the job now; another state comes with each change. The counters are totals since the start and come about once a second; who has something not yet read gets none, the next ones say more. What the client sends is ignored, and a message over 1 KiB closes with 1009. A ping every 15 s: two unanswered cut the connection. Close codes and reasons: 1000 ended (the job is over), 1000 deleted, 1008 key_not_valid (revoked or expired), 1011 internal, 1001 closing (the Controller stops). A refused WebSocket gets the status and, in the first line only, the code of the error: HTTP/1.1 401 unauthorized, 404 not_found, 429 too_many_listeners (32 watch at most, and 8 from one address of another computer), 400 bad_request (also on any route that is not a WebSocket, where nothing runs). It has no headers and no JSON body, and the connection is closed. A WebSocket accepted when there is no room left is closed without its 101",
+        "parameters": [
+          { "$ref": "#/components/parameters/JobId" }
+        ],
+        "responses": {
+          "101": { "description": "Switching to the WebSocket" },
+          "400": { "description": "bad_request, in the first line: a WebSocket where there is none" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "426": {
+            "description": "upgrade_required: asked without a WebSocket",
+            "headers": { "Upgrade": { "schema": { "const": "websocket" } } },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "429": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/api/v1/jobs/{id}/artifacts": {
       "get": {
         "summary": "The files of a job (role viewer)",
@@ -611,6 +636,24 @@
     },
     "schemas": {
       "JobState": { "enum": [ "draft", "validating", "reserving", "preparing", "running", "stopping", "completed", "failed", "cancelled", "lost" ] },
+      "JobStateMessage": {
+        "type": "object",
+        "description": "A message of /api/v1/jobs/{id}/events",
+        "properties": {
+          "time": { "type": "string", "description": "UTC, when it was sent" },
+          "type": { "const": "state" },
+          "data": { "$ref": "#/components/schemas/Job" }
+        }
+      },
+      "JobStatsMessage": {
+        "type": "object",
+        "description": "A message of /api/v1/jobs/{id}/events; none over 768 KiB is sent",
+        "properties": {
+          "time": { "type": "string", "description": "UTC, when drone gave the counters" },
+          "type": { "const": "stats" },
+          "data": { "type": "object", "properties": { "ports": { "type": "array", "items": { "type": "object" } } } }
+        }
+      },
       "Job": {
         "type": "object",
         "properties": {

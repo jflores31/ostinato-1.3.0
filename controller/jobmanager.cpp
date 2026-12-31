@@ -363,6 +363,8 @@ public:
     QHash<QString, DroneAuth> agents;
     RunOptions options;
     qint64 reportBytes = 0;
+    // Queues a word for the main thread: the phase or the counters are new
+    std::function<void(bool counters)> tell;
 
     // Of the main thread
     QSet<std::pair<QString, quint32>> ports;    // id of the agent, and number
@@ -380,10 +382,11 @@ public:
         QMutexLocker lock(&mutex_);
         return phase_;
     }
-    QJsonValue counters() const
+    // And when they came from drone
+    std::pair<QJsonValue, QDateTime> counters() const
     {
         QMutexLocker lock(&mutex_);
-        return counters_;
+        return {counters_, countedAt_};
     }
 
 protected:
@@ -394,13 +397,20 @@ protected:
             RunOptions with = options;
             with.isCancelled = [this] { return cancel.load(); };
             with.phase = [this](RunPhase phase) {
-                QMutexLocker lock(&mutex_);
-                phase_ = QString::fromLatin1(kPhases[int(phase)]);
+                {
+                    QMutexLocker lock(&mutex_);
+                    phase_ = QString::fromLatin1(kPhases[int(phase)]);
+                }
+                tell(false);
             };
             with.progress = [this](const QJsonObject &progress) {
                 const QJsonValue counters = cutJson(progress.value("ports"));
-                QMutexLocker lock(&mutex_);
-                counters_ = counters;
+                {
+                    QMutexLocker lock(&mutex_);
+                    counters_ = counters;
+                    countedAt_ = QDateTime::currentDateTimeUtc();
+                }
+                tell(true);
             };
             end = endOf(ScenarioRunner(agents, kMaxAnswerOfDrone)
                             .run(scenario, with), reportBytes);
@@ -414,6 +424,7 @@ private:
     mutable QMutex mutex_;
     QString phase_ = QStringLiteral("validating");
     QJsonValue counters_{QJsonValue::Null};
+    QDateTime countedAt_;
 };
 
 struct JobManager::Checked
@@ -427,7 +438,7 @@ JobManager::JobManager(const Store &store, AuditLog &log,
                        const AgentRegistry &agents, LeaseManager &leases,
                        const JobLimits &limits, const JobCaps &caps)
     : store_(store), log_(log), agents_(agents), leases_(leases),
-      limits_(limits), caps_(caps)
+      limits_(limits), caps_(caps), events_(store, caps.events)
 {
 }
 
@@ -487,6 +498,7 @@ void JobManager::close()
     }
     while (!running_.empty())
         ended(QString(running_.begin()->first));
+    events_.closeAll();     // once each has been told how it ended
 }
 
 JobManager::Checked JobManager::check(const QByteArray &body,
@@ -868,11 +880,20 @@ ApiReply JobManager::start(const QString &id, const ApiKey &by)
     leases_.lend(thread->lent, key);
     QObject::connect(thread, &QThread::finished, &context_,
                      [this, key] { ended(key); }, Qt::QueuedConnection);
+    thread->tell = [this, key](bool counters) {
+        QMetaObject::invokeMethod(&context_, [this, key, counters] {
+            if (counters)
+                tellCounters(key);
+            else
+                tellState(key);
+        }, Qt::QueuedConnection);
+    };
     thread->start();
     if (!thread->isRunning() && !thread->isFinished()) {
         thread->end.asked = 0;  // no thread: its leases are as they were
         ended(key);
     }
+    tellState(key);
     return {202, show(key).body};
 }
 
@@ -892,6 +913,7 @@ ApiReply JobManager::stop(const QString &id, const ApiKey &by)
         query.prepare("UPDATE jobs SET stop_requested = 1 WHERE id = :id");
         query.bindValue(":id", live->first);
         write(query);
+        tellState(live->first);
     }
     const auto row = rowOf(id);
     if (!row)
@@ -906,6 +928,8 @@ ApiReply JobManager::stop(const QString &id, const ApiKey &by)
         query.bindValue(":id", row->value("id"));
         if (!write(query))
             return internalError();
+        tellState(id);
+        events_.close(id, "ended");
     }
     return {202, show(id).body};
 }
@@ -972,6 +996,31 @@ void JobManager::ended(const QString &id)
     query.bindValue(":id", id);
     write(query);   // else it shows as lost, and is marked at the next start
     running_.erase(found);
+    tellState(id);
+    events_.close(id, "ended");
+}
+
+void JobManager::tellState(const QString &id)
+{
+    if (!events_.hasListeners(id))
+        return;
+    try {
+        const ApiReply job = show(id);
+        if (job.status == 200)
+            events_.sendState(id, job.body);
+    } catch (const std::exception &exception) {
+        complain(QString("a job cannot be told: %1").arg(exception.what()));
+    }
+}
+
+void JobManager::tellCounters(const QString &id)
+{
+    const auto live = running_.find(id);
+    if (live == running_.end() || !events_.hasListeners(id))
+        return;
+    const auto [ports, at] = live->second->counters();
+    if (ports.isArray())
+        events_.sendStats(id, ports, at);
 }
 
 ApiReply JobManager::stats(const QString &id) const
@@ -984,7 +1033,7 @@ ApiReply JobManager::stats(const QString &id) const
                   {"state", jobJson(*row, false).value("state")},
                   {"ports", live == running_.end()
                                 ? QJsonValue(QJsonValue::Null)
-                                : live->second->counters()}}};
+                                : live->second->counters().first}}};
 }
 
 ApiReply JobManager::artifacts(const QString &id) const
@@ -1031,7 +1080,40 @@ ApiReply JobManager::remove(const QString &id, const ApiKey &by)
                                       logFields(*row, by.id), query))
         return *failed;
     removeFiles(key);
+    events_.close(key, "deleted");
     return {204, {}};
+}
+
+ApiReply JobManager::canListen(const QString &id) const
+{
+    if (!rowOf(id))
+        return noSuchJob();
+    if (events_.isFull())
+        return apiError(429, "too_many_listeners",
+                        "too many are watching the jobs");
+    return {200, {}};
+}
+
+void JobManager::listen(std::unique_ptr<QWebSocket> socket, QTcpSocket *tcp,
+                        const QString &id, const QString &key)
+{
+    try {
+        // Again: since it was accepted others may have come, or the job gone
+        if (canListen(id).status != 200) {
+            socket->abort();
+            return;
+        }
+        const QJsonObject job = show(id).body;
+        events_.add(std::move(socket), tcp, id, key);
+        events_.sendState(id, job);
+        if (running_.count(id))
+            tellCounters(id);
+        else if (job.value("state").toString() != "draft")
+            events_.close(id, "ended");
+    } catch (const std::exception &exception) {
+        // The socket, if still here, goes with this call
+        complain(QString("a job cannot be watched: %1").arg(exception.what()));
+    }
 }
 
 bool JobManager::usesAgent(const QString &agentId) const

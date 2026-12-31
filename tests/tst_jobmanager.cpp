@@ -34,9 +34,14 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPointer>
 #include <QSqlQuery>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QWebSocket>
+#include <QWebSocketServer>
 
 #include <memory>
 
@@ -283,6 +288,110 @@ struct Rig
         if (!query.exec(statement))
             return "failed: " + statement;
         return query.next() ? query.value(0).toString() : QString();
+    }
+};
+
+// A client that watches a job
+struct Watcher
+{
+    QWebSocket socket;
+    QList<QJsonObject> messages;
+    int closeCode = 0;      // 0: still open
+    QString reason;
+
+    Watcher()
+    {
+        QObject::connect(&socket, &QWebSocket::textMessageReceived, &socket,
+                         [this](const QString &message) {
+                             messages << QJsonDocument::fromJson(
+                                             message.toUtf8()).object();
+                         });
+        QObject::connect(&socket, &QWebSocket::disconnected, &socket, [this] {
+            closeCode = socket.closeCode();
+            reason = socket.closeReason();
+        });
+    }
+    // The data of each message of a type
+    QList<QJsonObject> of(const char *type) const
+    {
+        QList<QJsonObject> data;
+        for (const QJsonObject &message : messages)
+            if (message.value("type") == QLatin1String(type))
+                data << message.value("data").toObject();
+        return data;
+    }
+    QStringList states() const
+    {
+        QStringList states;
+        const auto all = of("state");
+        for (const QJsonObject &job : all)
+            states << job.value("state").toString();
+        return states;
+    }
+};
+
+// Gives the jobs the server side of a WebSocket, as HttpApi does. It goes
+// before them, as HttpApi does
+struct Upgrader
+{
+    QTcpServer server;
+    QWebSocketServer upgrader{"test", QWebSocketServer::NonSecureMode};
+    QList<QPointer<QTcpSocket>> accepted;
+    QString key;        // a key that is in the Store: the jobs look at it
+
+    bool start(Rig &rig)
+    {
+        ApiKey made;
+        QString error;
+        if (!createKey(rig.store, rig.log, Role::Viewer, "test", 1, &made,
+                       &error))
+            return Rig::fail(error);
+        key = made.id;
+        QObject::connect(&server, &QTcpServer::pendingConnectionAvailable,
+                         &server, [this] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                accepted << socket;
+                upgrader.handleConnection(socket);
+            }
+        });
+        return server.listen(QHostAddress::LocalHost, 0);
+    }
+    QUrl url() const
+    {
+        return QUrl(QStringLiteral("ws://127.0.0.1:%1/")
+                        .arg(server.serverPort()));
+    }
+    // The next one that has asked watches the job
+    bool give(Rig &rig, const QString &job)
+    {
+        if (!QTest::qWaitFor([this] { return upgrader.hasPendingConnections(); },
+                             20000))
+            return false;
+        std::unique_ptr<QWebSocket> socket(upgrader.nextPendingConnection());
+        QTcpSocket *tcp = nullptr;
+        for (const QPointer<QTcpSocket> &one : std::as_const(accepted))
+            if (one && one->peerPort() == socket->peerPort())
+                tcp = one;
+        if (!tcp)
+            return false;
+        rig.jobs->listen(std::move(socket), tcp, job, key);
+        return true;
+    }
+    bool watch(Rig &rig, Watcher &watcher, const QString &job)
+    {
+        watcher.socket.open(url());
+        return give(rig, job);
+    }
+    // One that asks and never reads
+    bool watch(Rig &rig, QTcpSocket &silent, const QString &job)
+    {
+        silent.setReadBufferSize(1);
+        silent.connectToHost("127.0.0.1", server.serverPort());
+        silent.write("GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
+                     "Connection: Upgrade\r\n"
+                     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                     "Sec-WebSocket-Version: 13\r\n\r\n");
+        return give(rig, job);
     }
 };
 
@@ -1511,6 +1620,294 @@ private slots:
         QCOMPARE(rig.leaseState(lease), "lost");
         QCOMPARE(rig.lease(lease).value("error").toObject()
                      .value("code").toString(), "lease_expired");
+    }
+
+    // --- Live events -------------------------------------------------------
+
+    void statesInOrder()
+    {
+        FakeDrone drone;
+        drone.txPolls = 10;     // it is seen to run
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+        Upgrader upgrader;
+        QVERIFY(upgrader.start(rig));
+        Watcher watcher;
+        QVERIFY(upgrader.watch(rig, watcher, id));
+        QTRY_COMPARE_WITH_TIMEOUT(watcher.messages.size(), 1, 20000);
+        QCOMPARE(watcher.messages.first().value("type").toString(), "state");
+        QVERIFY(watcher.messages.first().value("time").toString()
+                    .endsWith('Z'));
+        QCOMPARE(watcher.of("state").first(), rig.job(id));
+
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        QTRY_COMPARE_WITH_TIMEOUT(watcher.closeCode, 1000, 120000);
+        QCOMPARE(watcher.reason, "ended");
+        const QStringList order{"draft", "validating", "reserving",
+                                "preparing", "running", "stopping",
+                                "completed"};
+        const QStringList states = watcher.states();
+        QCOMPARE(states.first(), "draft");
+        QCOMPARE(states.last(), "completed");
+        QVERIFY2(states.contains("running"), qPrintable(states.join(' ')));
+        const auto all = watcher.of("state");
+        for (qsizetype i = 1; i < all.size(); ++i) {
+            QVERIFY(all.at(i) != all.at(i - 1));
+            QVERIFY2(order.indexOf(states.at(i))
+                         >= order.indexOf(states.at(i - 1)),
+                     qPrintable(states.join(' ')));
+        }
+        QCOMPARE(all.last(), rig.job(id));
+        QVERIFY(!all.last().value("ended_at").isNull());
+    }
+
+    void statsWhileItSends()
+    {
+        FakeDrone drone;
+        drone.txPolls = -1;
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+        Upgrader upgrader;
+        QVERIFY(upgrader.start(rig));
+        Watcher watcher;
+        QVERIFY(upgrader.watch(rig, watcher, id));
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+
+        QTRY_VERIFY_WITH_TIMEOUT(watcher.of("stats").size() >= 3, 60000);
+        QStringList times;
+        for (const QJsonObject &message : std::as_const(watcher.messages)) {
+            if (message.value("type") != "stats")
+                continue;
+            const QString time = message.value("time").toString();
+            QVERIFY(time.endsWith('Z'));
+            QVERIFY(!times.contains(time));
+            times << time;
+        }
+        const QJsonObject port = watcher.of("stats").last().value("ports")
+                                     .toArray().at(0).toObject();
+        QCOMPARE(port.value("tx_pkts").toInt(), 100);
+
+        QCOMPARE(rig.jobs->stop(id, kOperator).status, 202);
+        QTRY_COMPARE_WITH_TIMEOUT(watcher.closeCode, 1000, 120000);
+        QCOMPARE(watcher.states().last(), "cancelled");
+        QCOMPARE(watcher.of("state").last(), rig.job(id));
+    }
+
+    // Also when the job says nothing: it waits for a drone
+    void stopIsToldAtOnce()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+        const int before = drone.calls("getPortConfig");
+        drone.change([&drone] { drone.silent["getPortConfig"] = -1; });
+        Upgrader upgrader;
+        QVERIFY(upgrader.start(rig));
+        Watcher watcher;
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        QTRY_COMPARE_WITH_TIMEOUT(
+            drone.calls("getPortConfig"), before + 1, 20000);
+        QVERIFY(upgrader.watch(rig, watcher, id));
+        QTRY_COMPARE_WITH_TIMEOUT(watcher.messages.size(), 1, 20000);
+
+        QCOMPARE(rig.jobs->stop(id, kOperator).status, 202);
+        QTRY_VERIFY_WITH_TIMEOUT(watcher.messages.size() >= 2, 20000);
+        const QJsonObject told = watcher.of("state").at(1);
+        QCOMPARE(told.value("state").toString(), "validating");
+        QCOMPARE(told.value("stop_requested").toBool(), true);
+        QTRY_COMPARE_WITH_TIMEOUT(watcher.closeCode, 1000, 120000);
+    }
+
+    void lateListenerGetsTheEnd()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        QVERIFY(rig.reaches(id, "completed"));
+
+        Upgrader upgrader;
+        QVERIFY(upgrader.start(rig));
+        Watcher watcher;
+        QVERIFY(upgrader.watch(rig, watcher, id));
+        QTRY_COMPARE_WITH_TIMEOUT(watcher.closeCode, 1000, 20000);
+        QCOMPARE(watcher.reason, "ended");
+        QCOMPARE(watcher.messages.size(), 1);
+        QCOMPARE(watcher.of("state").first(), rig.job(id));
+    }
+
+    void reconnectTellsTheStateNow()
+    {
+        FakeDrone drone;
+        drone.txPolls = -1;
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        Upgrader upgrader;
+        QVERIFY(upgrader.start(rig));
+        {
+            Watcher first;
+            QVERIFY(upgrader.watch(rig, first, id));
+            QTRY_VERIFY_WITH_TIMEOUT(!first.of("stats").isEmpty(), 60000);
+        }
+        QVERIFY(rig.reaches(id, "running"));
+
+        Watcher again;
+        QVERIFY(upgrader.watch(rig, again, id));
+        QTRY_VERIFY_WITH_TIMEOUT(again.messages.size() >= 2, 20000);
+        QCOMPARE(again.states().first(), "running");
+        QCOMPARE(again.messages.at(1).value("type").toString(), "stats");
+        // The last ones there were, not the next ones
+        QVERIFY(again.messages.at(1).value("time").toString()
+                <= again.messages.at(0).value("time").toString());
+        QCOMPARE(rig.jobs->stop(id, kOperator).status, 202);
+        QVERIFY(rig.reaches(id, "cancelled"));
+    }
+
+    void deletedDraftCloses()
+    {
+        Rig rig;
+        QVERIFY(rig.start());
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        rig.addAgent(drone);
+        const QByteArray body = scenarioOf({sending(drone.address(), "1")});
+        const QString deleted = rig.draft(body);
+        const QString stopped = rig.draft(body);
+        Upgrader upgrader;
+        QVERIFY(upgrader.start(rig));
+        Watcher first, second;
+        QVERIFY(upgrader.watch(rig, first, deleted));
+        QVERIFY(upgrader.watch(rig, second, stopped));
+
+        QCOMPARE(rig.jobs->remove(deleted, kOperator).status, 204);
+        QTRY_COMPARE_WITH_TIMEOUT(first.closeCode, 1000, 20000);
+        QCOMPARE(first.reason, "deleted");
+        QCOMPARE(first.states(), QStringList{"draft"});
+        QCOMPARE(second.closeCode, 0);
+
+        QCOMPARE(rig.jobs->stop(stopped, kOperator).status, 202);
+        QTRY_COMPARE_WITH_TIMEOUT(second.closeCode, 1000, 20000);
+        QCOMPARE(second.reason, "ended");
+        QCOMPARE(second.states(), (QStringList{"draft", "cancelled"}));
+    }
+
+    // The thread of a job waits for nobody: not for who does not read, nor for
+    // the loop of the main one, which close() does not run
+    void readerNeverBlocksTheJob()
+    {
+        FakeDrone drone;
+        drone.txPolls = 10;
+        QVERIFY(drone.start());
+        Rig rig;
+        rig.caps.closeMs = 30000;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QByteArray body = scenarioOf({sending(drone.address(), "1")});
+        const QString completes = rig.draft(body);
+        const QString stopped = rig.draft(body);
+        const QString closed = rig.draft(body);
+        Upgrader upgrader;
+        QVERIFY(upgrader.start(rig));
+
+        QTcpSocket one, two, three;
+        QVERIFY(upgrader.watch(rig, one, completes));
+        QCOMPARE(rig.jobs->start(completes, kOperator).status, 202);
+        QVERIFY(rig.reaches(completes, "completed"));
+
+        drone.change([&drone] { drone.txPolls = -1; });
+        QVERIFY(upgrader.watch(rig, two, stopped));
+        QCOMPARE(rig.jobs->start(stopped, kOperator).status, 202);
+        QVERIFY(rig.reaches(stopped, "running"));
+        QCOMPARE(rig.jobs->stop(stopped, kOperator).status, 202);
+        QVERIFY(rig.reaches(stopped, "cancelled"));
+
+        QVERIFY(upgrader.watch(rig, three, closed));
+        QCOMPARE(rig.jobs->start(closed, kOperator).status, 202);
+        QTRY_VERIFY_WITH_TIMEOUT(drone.calls("startTransmit") == 3, 20000);
+        rig.jobs->close();
+        QCOMPARE(rig.state(closed), "cancelled");
+    }
+
+    void noRoomNoListener()
+    {
+        Rig rig;
+        rig.caps.events.listeners = 1;
+        QVERIFY(rig.start());
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        rig.addAgent(drone);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+        Upgrader upgrader;
+        QVERIFY(upgrader.start(rig));
+
+        const ApiReply unknown = rig.jobs->canListen("nothing");
+        QCOMPARE(unknown.status, 404);
+        QCOMPARE(codeOf(unknown), "not_found");
+        QCOMPARE(rig.jobs->canListen(id).status, 200);
+        Watcher first;
+        QVERIFY(upgrader.watch(rig, first, id));
+        const ApiReply full = rig.jobs->canListen(id);
+        QCOMPARE(full.status, 429);
+        QCOMPARE(codeOf(full), "too_many_listeners");
+
+        // Accepted before there was no room, or before the job was deleted
+        Watcher second;
+        QVERIFY(upgrader.watch(rig, second, id));
+        QTRY_VERIFY_WITH_TIMEOUT(second.closeCode != 0, 20000);
+        QVERIFY(second.messages.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(first.messages.size(), 1, 20000);
+        QCOMPARE(first.closeCode, 0);
+    }
+
+    void closingTellsTheListeners()
+    {
+        FakeDrone drone;
+        drone.txPolls = -1;
+        QVERIFY(drone.start());
+        Rig rig;
+        QVERIFY(rig.start());
+        rig.addAgent(drone);
+        const QString id =
+            rig.draft(scenarioOf({sending(drone.address(), "1")}));
+        const QString later =
+            rig.draft(scenarioOf({sending(drone.address(), "2")}));
+        Upgrader upgrader;
+        QVERIFY(upgrader.start(rig));
+        Watcher running, draft;
+        QVERIFY(upgrader.watch(rig, running, id));
+        QVERIFY(upgrader.watch(rig, draft, later));
+        QCOMPARE(rig.jobs->start(id, kOperator).status, 202);
+        QTRY_VERIFY_WITH_TIMEOUT(drone.calls("startTransmit") == 1, 20000);
+
+        rig.jobs->close();
+        QTRY_COMPARE_WITH_TIMEOUT(running.closeCode, 1000, 20000);
+        QCOMPARE(running.reason, "ended");
+        QCOMPARE(running.states().last(), "cancelled");
+        QCOMPARE(running.of("state").last(), rig.job(id));
+        QTRY_COMPARE_WITH_TIMEOUT(draft.closeCode, 1001, 20000);
+        QCOMPARE(draft.reason, "closing");
     }
 };
 

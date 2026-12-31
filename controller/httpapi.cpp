@@ -28,10 +28,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QHttpHeaders>
 #include <QHttpServerRequest>
 #include <QHttpServerResponder>
+#include <QHttpServerWebSocketUpgradeResponse>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSslServer>
 #include <QTcpServer>
+#include <QWebSocket>
 
 #include <algorithm>
 #include <cstdio>
@@ -58,6 +60,11 @@ constexpr char kInRequest[] = "inRequest";
 constexpr char kMore[] = "more";
 constexpr char kHeadSeen[] = "headSeen";
 constexpr char kRefused[] = "refused";
+// And of one that asked for a WebSocket and was let in: the index of its route,
+// the {id} in it and the id of the key, never the key
+constexpr char kRoute[] = "route";
+constexpr char kId[] = "id";
+constexpr char kKeyId[] = "keyId";
 
 // The most of a request that is looked at for the end of its head: what Qt HTTP
 // Server takes of one, and room for the line ends it does not count
@@ -222,10 +229,7 @@ void arm(QTimer *deadline, bool inRequest, std::chrono::milliseconds time)
 
 bool doesNotRead(const QTcpSocket *socket)
 {
-    qint64 unsent = socket->bytesToWrite();
-    if (const auto *ssl = qobject_cast<const QSslSocket *>(socket))
-        unsent += ssl->encryptedBytesToWrite();
-    return unsent > kMaxUnsentBytes;
+    return unsentBytes(socket) > kMaxUnsentBytes;
 }
 
 // A server that gives 'watch' every connection before Qt HTTP Server takes it
@@ -382,6 +386,14 @@ QList<Route> apiRoutes(AgentRegistry &agents, JobManager &jobs,
               [&jobs](const ApiRequest &request) {
                   return jobs.artifacts(request.ids.at(0));
               }),
+        Route("GET", "/api/v1/jobs/{id}/events", Access::Viewer, 0,
+              [&jobs](const ApiRequest &request) {
+                  return jobs.canListen(request.ids.at(0));
+              }, false,
+              [&jobs](std::unique_ptr<QWebSocket> socket, QTcpSocket *tcp,
+                      const QString &id, const QString &key) {
+                  jobs.listen(std::move(socket), tcp, id, key);
+              }),
         Route("GET", "/api/v1/reports/{id}", Access::Viewer, 0,
               [&jobs](const ApiRequest &request) {
                   return jobs.report(request.ids.at(0));
@@ -453,6 +465,14 @@ QString logAddress(const QHostAddress &address)
     return isIPv4 ? QHostAddress(ipv4).toString() : address.toString();
 }
 
+qint64 unsentBytes(const QTcpSocket *socket)
+{
+    qint64 unsent = socket->bytesToWrite();
+    if (const auto *ssl = qobject_cast<const QSslSocket *>(socket))
+        unsent += ssl->encryptedBytesToWrite();
+    return unsent;
+}
+
 HttpApi::HttpApi(QList<Route> routes, const Store &store, AuditLog &log,
                  const Limits &limits)
     : routes_(std::move(routes)), store_(store), log_(log),
@@ -473,6 +493,11 @@ HttpApi::HttpApi(QList<Route> routes, const Store &store, AuditLog &log,
 
     connect(&everySecond_, &QTimer::timeout, this,
             [this] { log_.everySecond(); });
+    addWebSocketUpgradeVerifier(this, [this](const QHttpServerRequest &request) {
+        return upgrade(request);
+    });
+    connect(this, &QAbstractHttpServer::newWebSocketConnection, this,
+            [this] { takeUpgraded(); });
 }
 
 HttpApi::~HttpApi()
@@ -563,8 +588,8 @@ bool HttpApi::handleRequest(const QHttpServerRequest &request,
     return true;
 }
 
-// Where Qt sends what handleRequest() does not get, as a WebSocket upgrade:
-// through the same table
+// handleRequest() takes every request and upgrade() every WebSocket: should Qt
+// send something here, it goes through the same table
 void HttpApi::missingHandler(const QHttpServerRequest &request,
                              QHttpServerResponder &responder)
 {
@@ -603,25 +628,30 @@ bool HttpApi::holdBody(QTcpSocket *socket, const QByteArray &head)
     return false;
 }
 
-// The one place that decides who gets to a function
-ApiReply HttpApi::answer(const QHttpServerRequest &request,
-                         QHttpHeaders &headers)
+HttpApi::Found HttpApi::find(const QHttpServerRequest &request) const
 {
     const QByteArray method = nameOf(request.method());
     const auto segments = segmentsOf(request.url());
-    const Route *route = nullptr;
-    QByteArrayList allowed;
-    QStringList ids;
+    Found found;
     for (const Route &candidate : routes_) {
-        QStringList found;
-        if (!segments || !matches(candidate.pattern, *segments, &found))
+        QStringList ids;
+        if (!segments || !matches(candidate.pattern, *segments, &ids))
             continue;
-        allowed.append(candidate.method);
+        found.allowed.append(candidate.method);
         if (candidate.method == method) {
-            route = &candidate;
-            ids = found;
+            found.route = &candidate;
+            found.ids = ids;
         }
     }
+    return found;
+}
+
+// The one place that decides who gets to a function
+ApiReply HttpApi::answer(const QHttpServerRequest &request,
+                         QHttpHeaders &headers, QString *upgradeKey)
+{
+    const QByteArray method = nameOf(request.method());
+    const auto [route, ids, allowed] = find(request);
     if (allowed.isEmpty())
         return apiError(404, "not_found", "there is no such route");
     if (!route) {
@@ -651,7 +681,7 @@ ApiReply HttpApi::answer(const QHttpServerRequest &request,
     if (apiRequest.body.size() > route->maxBody)
         return apiError(413, "too_large", "the body is too large");
 
-    const auto run = [&]() -> ApiReply {
+    const auto run = [&, route = route]() -> ApiReply {
         try {
             ApiReply reply = route->handler(apiRequest);
             if (reply.retryAfterSec)
@@ -669,8 +699,17 @@ ApiReply HttpApi::answer(const QHttpServerRequest &request,
         fflush(stderr);
         return notServed();
     };
-    if (!route->checks)
-        return run();
+    if (!route->checks) {
+        const ApiReply reply = run();
+        if (!route->live || reply.status != 200)
+            return reply;
+        if (upgradeKey) {
+            *upgradeKey = apiRequest.key.id;
+            return reply;
+        }
+        headers.append(QHttpHeaders::WellKnownHeader::Upgrade, "websocket");
+        return apiError(426, "upgrade_required", "the route is a WebSocket");
+    }
 
     // Checks take long in the thread that does everything, a stop too: each key
     // has a credit of time for them, and is refused while it is below zero
@@ -688,6 +727,93 @@ ApiReply HttpApi::answer(const QHttpServerRequest &request,
     whole = std::max(whole, start)
         + kCreditShare * (clock_.nsecsElapsed() - start);
     return reply;
+}
+
+// A WebSocket keeps its place for hours. Of those of an address, half are for
+// its other requests: behind a proxy, who watches would keep out who stops
+bool HttpApi::leavesPlaces(const QHostAddress &address) const
+{
+    if (!limits_.connectionsPerAddress)
+        return true;
+    quint32 taken = 0;
+    for (const auto &[peer, deadline] : deadlines_.asKeyValueRange())
+        taken += peer.first == address && deadline
+            && deadline->property(kRoute).isValid()
+            && static_cast<QTcpSocket *>(deadline->parent())->state()
+                   != QAbstractSocket::UnconnectedState;
+    return taken < limits_.connectionsPerAddress / 2;
+}
+
+// A request for a WebSocket. A denial takes no header and no body, and writes
+// its text in the first line as it is: only a code of ours goes there
+QHttpServerWebSocketUpgradeResponse HttpApi::upgrade(
+    const QHttpServerRequest &request)
+{
+    QTimer *deadline =
+        deadlines_.value({request.remoteAddress(), request.remotePort()});
+    if (!deadline)
+        return QHttpServerWebSocketUpgradeResponse::deny(500, "internal");
+
+    int status = 400;
+    QByteArray code = "bad_request";
+    const Found found = find(request);
+    if (found.route && found.route->live) {
+        QHttpHeaders headers;
+        QString key;
+        ApiReply reply = answer(request, headers, &key);
+        if (reply.status == 200 && !leavesPlaces(request.remoteAddress()))
+            reply = apiError(429, "too_many_listeners",
+                             "too many are watching from that address");
+        if (reply.status == 200) {
+            const int route = int(found.route - routes_.constData());
+            deadline->setProperty(kRoute, route);
+            deadline->setProperty(kId, found.ids.value(0));
+            deadline->setProperty(kKeyId, key);
+            // Until the WebSocket is there it is a request, with its time
+            arm(deadline, true, limits_.request);
+            return QHttpServerWebSocketUpgradeResponse::accept();
+        }
+        status = reply.status;
+        code = reply.body.value("error").toObject().value("code").toString()
+                   .toLatin1();
+    }
+    // Qt HTTP Server 6.12.1 leaves the connection of a denial open, and would
+    // take what follows, frames of a WebSocket, for another request. It is
+    // closed once the answer is written, which is after this returns
+    deadline->setProperty(kRefused, true);
+    arm(deadline, false, limits_.idle);
+    QTimer::singleShot(kLingerMs,
+                       static_cast<QTcpSocket *>(deadline->parent()),
+                       &QTcpSocket::disconnectFromHost);
+    return QHttpServerWebSocketUpgradeResponse::deny(status, code);
+}
+
+// The WebSockets that are made: a turn of the loop after they are accepted, when
+// Qt has taken from the socket what watch() had connected to it
+void HttpApi::takeUpgraded()
+{
+    while (auto socket = nextPendingWebSocketConnection()) {
+        QTimer *deadline = deadlines_.value(
+            {socket->peerAddress(), socket->peerPort()});
+        if (!deadline || !deadline->property(kRoute).isValid())
+            continue;           // dropped
+        deadline->stop();       // not deleted: watch() counts places with it
+        const Route &route = routes_.at(deadline->property(kRoute).toInt());
+        try {
+            route.live(std::move(socket),
+                       static_cast<QTcpSocket *>(deadline->parent()),
+                       deadline->property(kId).toString(),
+                       deadline->property(kKeyId).toString());
+        } catch (const std::exception &exception) {
+            fprintf(stderr, "ostinato-controller: %s: %s\n",
+                    qPrintable(route.pattern), exception.what());
+            fflush(stderr);
+        } catch (...) {
+            fprintf(stderr, "ostinato-controller: %s: it failed\n",
+                    qPrintable(route.pattern));
+            fflush(stderr);
+        }
+    }
 }
 
 // Qt HTTP Server has no time limit for a request that arrives drop by drop, and
@@ -794,7 +920,10 @@ void HttpApi::admit(QSslSocket *socket)
     }
     handshakes_.insert(socket, address);
     const auto over = [this, socket] { handshakes_.remove(socket); };
-    connect(socket, &QSslSocket::encrypted, this, over);
     connect(socket, &QSslSocket::disconnected, this, over);
-    connect(socket, &QObject::destroyed, this, over);
+    const auto gone = connect(socket, &QObject::destroyed, this, over);
+    connect(socket, &QSslSocket::encrypted, this, [over, gone] {
+        over();
+        disconnect(gone);   // or Qt complains if it makes a WebSocket of it
+    });
 }

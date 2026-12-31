@@ -208,6 +208,17 @@ A lease (OST-505, [ADR-0006](ADR-0006-controller.md), decision 2) reserves ports
 - **How the runner stops** (`stopPorts()`): one call for each drone with all its ports; those of the external engines last, with 20 s, because they are slow and not mute. A drone that has not answered once is not waited for again: its lease ends by itself. One without leases, which nothing else would stop, is asked once more, the last.
 - **A port with TCP connections** (`astf`, OST-504b) is leased, waited for and stopped as the others, but the runner asks nothing about its streams and changes nothing of it: it starts it with `startAstf`. drone keeps the counters of the connections until the port starts again, so those of a port that this run did not start are not reported.
 
+## Live events of the Controller
+
+`GET /api/v1/jobs/{id}/events` (OST-505b, AUT-006, [CONTROLLER.md](CONTROLLER.md#live-events)) is the only route with a `live` function. `controller/jobevents.*` has who listens; `JobManager` says what happened.
+
+- **One place lets in.** The verifier of Qt (`HttpApi::upgrade()`) asks `answer()`, as any request, and takes a 200 as a yes. It leaves the route, the id and the id of the key in the deadline of that connection; `takeUpgraded()`, a turn of the loop later, finds them by address and port, stops the deadline **without deleting it** (`watch()` counts the places with it) and calls `live`. `JobManager::listen()` asks `canListen()` again: several can be let in before the first one listens.
+- **Who watches leaves half of the places:** `EventLimits::listeners` is half of all the connections, and `HttpApi::leavesPlaces()` looks at those of one address, also those let in that do not listen yet.
+- **What Qt 6.12.1 does [observed]:** `passToNext()` loses the answer more than half of the times; `deny()` writes its text in the first line as it is, and leaves the connection open, so `upgrade()` closes it as `refuse()` does; making the WebSocket takes from the socket every signal that `watch()` had. With TLS and a limit to the room to read, what does not fit is not decrypted until more is asked for, which `QWebSocket` never does: `JobEvents` asks with `peek()`.
+- **The thread of a job never touches a socket:** it leaves its phase and its counters under the mutex, as before, and queues a note for the main thread.
+- **Nothing waits for who reads slowly.** The counters skip a listener with anything unsent; the states go to everybody, and there are few in a job.
+- **The times are turns of the timer, not of a clock:** if the main thread is busy for a while, nobody is cut for not having answered meanwhile.
+
 ## Port leases of the Controller
 
 `LeaseManager` (`controller/leasemanager.*`, OST-504c, [ADR-0006](ADR-0006-controller.md)); what a client sees is in [CONTROLLER.md](CONTROLLER.md#port-leases).

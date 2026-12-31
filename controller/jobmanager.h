@@ -23,6 +23,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 // database nor the log. No route waits for a drone
 
 #include "httpapi.h"
+#include "jobevents.h"
 
 #include <QObject>
 
@@ -41,6 +42,7 @@ struct JobCaps
     int stored = 10000;
     int closeMs = 10000;    // for all the jobs together, when it closes
     qint64 reportBytes = 16 * 1024 * 1024;  // a larger one is left out
+    EventLimits events;     // of those who watch
 };
 
 // What the address of a request asks of a job
@@ -81,6 +83,13 @@ public:
     // Whether a job that runs has a port of the agent
     bool usesAgent(const QString &agentId) const;
 
+    // 200, or why nobody more can watch the job
+    ApiReply canListen(const QString &id) const;
+    // Tells 'socket' how the job is, and then each change until its end. 'tcp'
+    // is the socket inside it; 'key': the id of the one it came with
+    void listen(std::unique_ptr<QWebSocket> socket, QTcpSocket *tcp,
+                const QString &id, const QString &key);
+
 private:
     class Job;
     struct Checked;
@@ -95,6 +104,9 @@ private:
     std::pair<int, qint64> stored() const;
     // Writes what a job left, once its thread has ended
     void ended(const QString &id);
+    // To those who watch the job; nothing is read without them
+    void tellState(const QString &id);
+    void tellCounters(const QString &id);
 
     const Store &store_;
     AuditLog &log_;
@@ -103,6 +115,7 @@ private:
     const JobLimits limits_;
     const JobCaps caps_;
     bool closing_ = false;
+    JobEvents events_;
     std::map<QString, std::unique_ptr<Job>> running_;   // by id
     QObject context_;       // of what the threads tell; gone before the jobs
 };

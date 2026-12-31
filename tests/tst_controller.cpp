@@ -40,6 +40,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QNetworkRequest>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSemaphore>
@@ -50,6 +51,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
+#include <QWebSocket>
 
 #include <memory>
 #include <stdexcept>
@@ -596,6 +598,75 @@ QString jobState(const Controller &controller, const QString &id)
     return controller.jobs->show(id).body.value("state").toString();
 }
 
+// --- Live events ----------------------------------------------------------
+
+const QByteArray kUpgrade =
+    "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+    "Sec-WebSocket-Version: 13\r\n"
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+
+QByteArray eventsOf(const QString &job)
+{
+    return QByteArray(kJobs) + '/' + job.toLatin1() + "/events";
+}
+
+QByteArray firstLine(const HttpReply &reply)
+{
+    return reply.head.split('\r').value(0);
+}
+
+// A draft of a job of one port of 'drone', which is added; its id
+QString draftOf(Controller &controller, const FakeDrone &drone,
+                const QByteArray &key)
+{
+    addDrone(controller, drone);
+    const HttpReply made = send(controller, "POST", kJobs, key,
+        scenarioOf({sending(drone.address(), "1")}));
+    if (made.status != 201)
+        qWarning("not made: %s", made.body.constData());
+    return objectOf(made).value("id").toString();
+}
+
+// Who watches a job, with the client of Qt
+struct Listener
+{
+    Listener(const Controller &controller, const QString &job,
+             const QByteArray &key, bool tls = false)
+    {
+        QObject::connect(&socket, &QWebSocket::textMessageReceived, &socket,
+                         [this](const QString &text) {
+            messages += QJsonDocument::fromJson(text.toUtf8()).object();
+        });
+        QNetworkRequest ask(QUrl((tls ? "wss" : "ws")
+            + QStringLiteral("://127.0.0.1:%1").arg(controller.port())
+            + QString::fromLatin1(eventsOf(job))));
+        ask.setRawHeader("Authorization", "Bearer " + key);
+        if (tls) {
+            QSslConfiguration any = QSslConfiguration::defaultConfiguration();
+            any.setPeerVerifyMode(QSslSocket::VerifyNone);
+            socket.setSslConfiguration(any);
+        }
+        socket.open(ask);
+    }
+
+    bool connected() const
+    {
+        return socket.state() == QAbstractSocket::ConnectedState;
+    }
+    QStringList states() const
+    {
+        QStringList states;
+        for (const QJsonObject &message : messages)
+            if (message.value("type").toString() == "state")
+                states += message.value("data").toObject().value("state")
+                              .toString();
+        return states;
+    }
+
+    QList<QJsonObject> messages;
+    QWebSocket socket;      // goes first: it writes in the list
+};
+
 // --- The program ----------------------------------------------------------
 
 struct Run
@@ -1028,26 +1099,479 @@ private slots:
         QCOMPARE(reply.header("Cache-Control"), "no-store");
     }
 
-    // No upgrade to a WebSocket gets past the table. Qt HTTP Server gives one
-    // to missingHandler() and closes without sending what is written there
-    void upgradeIsAnOrdinaryRequest()
+    // Only a route that is a WebSocket is asked for one: elsewhere nothing
+    // runs, and no key is looked at
+    void upgradeElsewhereRunsNothing()
     {
+        FakeDrone drone;
+        QVERIFY(drone.start());
         Controller controller;
         QVERIFY(controller.start());
-        Client client(controller.port());
-        client.send(request("GET", kOpenApi, {}, {},
-            "Connection: Upgrade\r\nUpgrade: websocket\r\n"
-            "Sec-WebSocket-Version: 13\r\n"
-            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"));
+        const QByteArray worker = controller.key(Role::Operator);
+        const QString id = draftOf(controller, drone, worker);
+        QVERIFY(!id.isEmpty());
+
+        const QList<QByteArray> asked = {
+            request("GET", kOpenApi, {}, {}, kUpgrade),
+            request("GET", kOpenApi, worker, {}, kUpgrade),
+            request("GET", "/api/v1/nothing", {}, {}, kUpgrade),
+            request("GET", QByteArray(kJobs) + '/' + id.toLatin1(), worker, {},
+                    kUpgrade),
+            request("POST", QByteArray(kJobs) + '/' + id.toLatin1() + "/start",
+                    worker, {}, kUpgrade),
+            request("POST", eventsOf(id), worker, {}, kUpgrade),
+        };
+        for (const QByteArray &ask : asked) {
+            Client client(controller.port());
+            client.send(ask);
+            QCOMPARE(firstLine(client.read()), "HTTP/1.1 400 bad_request");
+            QVERIFY(client.closedWithin(2000));
+        }
+        QCOMPARE(jobState(controller, id), "draft");
+        const QString log = controller.folder() + "/audit";
+        QVERIFY(auditEvents(log, "job_started").isEmpty());
+        QVERIFY(auditEvents(log, "auth_failed").isEmpty());
+    }
+
+    void noKeyNoUpgrade_data()
+    {
+        QTest::addColumn<QByteArray>("kind");
+        QTest::addColumn<QString>("reason");
+        QTest::addColumn<bool>("tls");
+        for (const bool tls : {false, true}) {
+            const auto row = [tls](const QByteArray &kind, const char *reason) {
+                QTest::newRow((kind + (tls ? " tls" : "")).constData())
+                    << kind << QString(reason) << tls;
+            };
+            row("none", "missing");
+            row("unknown", "unknown");
+            row("expired", "expired");
+            row("revoked", "revoked");
+            row("inTheUrl", "missing");
+        }
+    }
+
+    void noKeyNoUpgrade()
+    {
+        QFETCH(QByteArray, kind);
+        QFETCH(QString, reason);
+        QFETCH(bool, tls);
+        std::optional<QSslConfiguration> configuration;
+        if (tls)
+            configuration = certificate();
+        Controller controller;
+        QVERIFY(controller.start(localLimits(), configuration));
+        QString id;
+        QByteArray key = controller.key(Role::Viewer, &id);
+        QByteArray path = eventsOf("x");
+        if (kind == "none") {
+            key.clear();
+        } else if (kind == "unknown") {
+            key[key.size() - 1] = key.endsWith('A') ? 'B' : 'A';
+        } else if (kind == "expired") {
+            QVERIFY(controller.sql("UPDATE keys SET expires = 1"));
+        } else if (kind == "revoked") {
+            QString error;
+            QVERIFY2(revokeKey(controller.store, controller.keysLog, id,
+                               &error), qPrintable(error));
+        } else {
+            path += "?key=" + key + "&access_token=" + key;
+            key.clear();
+        }
+
+        Client client(controller.port(), tls);
+        client.send(request("GET", path, key, {}, kUpgrade));
+        QCOMPARE(firstLine(client.read()), "HTTP/1.1 401 unauthorized");
         QVERIFY(client.closedWithin(2000));
-        // Qt HTTP Server hangs up right after the answer: it may get here or not
-        QVERIFY2(client.received.isEmpty()
-                     || client.received.startsWith("HTTP/1.1 401 "),
-                 client.received.constData());
         const auto refused =
             auditEvents(controller.folder() + "/audit", "auth_failed");
         QCOMPARE(refused.size(), 1);
-        QCOMPARE(refused.first().value("reason").toString(), "missing");
+        QCOMPARE(refused.first().value("reason").toString(), reason);
+    }
+
+    void unknownJobIs404()
+    {
+        Controller controller;
+        QVERIFY(controller.start());
+        const QByteArray viewer = controller.key(Role::Viewer);
+        Client client(controller.port());
+        client.send(request("GET", eventsOf("none"), viewer, {}, kUpgrade));
+        QCOMPARE(firstLine(client.read()), "HTTP/1.1 404 not_found");
+        const HttpReply plain =
+            get(controller.port(), eventsOf("none"), viewer);
+        QCOMPARE(plain.status, 404);
+        QCOMPARE(codeOf(plain), "not_found");
+    }
+
+    void plainGetIs426()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        const QString id =
+            draftOf(controller, drone, controller.key(Role::Operator));
+        QVERIFY(!id.isEmpty());
+        const HttpReply reply = get(controller.port(), eventsOf(id),
+                                    controller.key(Role::Viewer));
+        QCOMPARE(reply.status, 426);
+        QCOMPARE(codeOf(reply), "upgrade_required");
+        QCOMPARE(reply.header("Upgrade"), "websocket");
+        QCOMPARE(get(controller.port(), eventsOf(id)).status, 401);
+    }
+
+    // Also those accepted before any of them is a listener
+    void listenerLimitIs429()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.jobCaps.events.listeners = 2;
+        QVERIFY(controller.start());
+        const QString id =
+            draftOf(controller, drone, controller.key(Role::Operator));
+        QVERIFY(!id.isEmpty());
+        const QByteArray viewer = controller.key(Role::Viewer);
+
+        std::vector<std::unique_ptr<Client>> many;
+        for (int i = 0; i < 8; ++i)
+            many.push_back(std::make_unique<Client>(controller.port()));
+        for (const auto &client : many)     // no loop turns in between
+            client->send(request("GET", eventsOf(id), viewer, {}, kUpgrade));
+        int told = 0;
+        for (const auto &client : many) {
+            const HttpReply reply = client->read();
+            if (reply.status == 429) {
+                QCOMPARE(firstLine(reply),
+                         "HTTP/1.1 429 too_many_listeners");
+                continue;
+            }
+            if (reply.status == 0) {    // cut before its 101 left
+                QCOMPARE(client->socket.state(),
+                         QAbstractSocket::UnconnectedState);
+                continue;
+            }
+            QCOMPARE(reply.status, 101);
+            QVERIFY(waitBusy([&client] {
+                client->received += client->socket.readAll();
+                return !client->received.isEmpty() || client->socket.state()
+                        == QAbstractSocket::UnconnectedState;
+            }, 5000));
+            told += !client->received.isEmpty();
+        }
+        QCOMPARE(told, 2);
+
+        Client late(controller.port());
+        late.send(request("GET", eventsOf(id), viewer, {}, kUpgrade));
+        QCOMPARE(firstLine(late.read()), "HTTP/1.1 429 too_many_listeners");
+        const HttpReply plain = get(controller.port(), eventsOf(id), viewer);
+        QCOMPARE(plain.status, 429);
+        QCOMPARE(codeOf(plain), "too_many_listeners");
+    }
+
+    void listenerIsHeardAfterALot_data()
+    {
+        QTest::addColumn<bool>("tls");
+        QTest::newRow("clear") << false;
+        QTest::newRow("tls") << true;
+    }
+
+    // More than the room to read of a listener, at once: what does not fit is
+    // read later, with TLS too
+    void listenerIsHeardAfterALot()
+    {
+        QFETCH(bool, tls);
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        std::optional<QSslConfiguration> configuration;
+        if (tls)
+            configuration = certificate();
+        Controller controller;
+        QVERIFY(controller.start(localLimits(), configuration));
+        addDrone(controller, drone);
+        Client maker(controller.port(), tls);
+        maker.send(request("POST", kJobs, controller.key(Role::Operator),
+                           scenarioOf({sending(drone.address(), "1")})));
+        const QString id = objectOf(maker.read()).value("id").toString();
+        QVERIFY(!id.isEmpty());
+
+        Client client(controller.port(), tls);
+        client.send(request("GET", eventsOf(id), controller.key(Role::Viewer),
+                            {}, kUpgrade));
+        QCOMPARE(client.read().status, 101);
+        // Masked with zeros: 100 texts of 1000 bytes and a ping
+        client.send((QByteArray("\x81\xfe\x03\xe8\0\0\0\0", 8)
+                     + QByteArray(1000, 'x')).repeated(100)
+                    + QByteArray("\x89\x84\0\0\0\0last", 10));
+        QVERIFY(waitBusy([&client] {
+            client.received += client.socket.readAll();
+            return client.received.contains(QByteArray("\x8a\x04last", 6));
+        }, 5000));
+    }
+
+    // The times of a request are not those of who listens
+    void listenerOutlivesTheDeadlines()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Limits limits = localLimits();
+        limits.idle = 1s;
+        limits.request = 1s;
+        Controller controller;
+        QVERIFY(controller.start(limits));
+        const QByteArray worker = controller.key(Role::Operator);
+        const QString id = draftOf(controller, drone, worker);
+        QVERIFY(!id.isEmpty());
+
+        Listener listener(controller, id, controller.key(Role::Viewer));
+        QTRY_COMPARE(listener.states(), QStringList{"draft"});
+        QTest::qWait(2500);
+        QVERIFY(listener.connected());
+        QCOMPARE(send(controller, "POST", QByteArray(kJobs) + '/'
+                          + id.toLatin1() + "/start", worker).status, 202);
+        QTRY_VERIFY_WITH_TIMEOUT(listener.states().contains("completed"),
+                                 30000);
+    }
+
+    void badHandshakeLeavesNothing_data()
+    {
+        QTest::addColumn<QByteArray>("headers");
+        QTest::newRow("no key")
+            << QByteArray("Connection: Upgrade\r\nUpgrade: websocket\r\n"
+                          "Sec-WebSocket-Version: 13\r\n");
+        QTest::newRow("other version")
+            << QByteArray(kUpgrade).replace("Version: 13", "Version: 6");
+    }
+
+    void badHandshakeLeavesNothing()
+    {
+        QFETCH(QByteArray, headers);
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Limits limits = localLimits();
+        limits.connections = 1;
+        Controller controller;
+        controller.jobCaps.events.listeners = 1;
+        QVERIFY(controller.start(limits));
+        const QString id =
+            draftOf(controller, drone, controller.key(Role::Operator));
+        QVERIFY(!id.isEmpty());
+        const QByteArray viewer = controller.key(Role::Viewer);
+        QTRY_COMPARE(controller.openSockets(), 0);
+
+        for (int i = 0; i < 3; ++i) {
+            Client client(controller.port());
+            client.send(request("GET", eventsOf(id), viewer, {}, headers));
+            QVERIFY(client.closedWithin(2000));
+            QTRY_COMPARE(controller.openSockets(), 0);
+        }
+        // Neither the one place of a connection nor that of a listener is taken
+        Listener listener(controller, id, viewer);
+        QTRY_COMPARE(listener.states(), QStringList{"draft"});
+    }
+
+    void listenersTakePlaces()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Limits limits = localLimits();
+        limits.connections = 2;
+        Controller controller;
+        QVERIFY(controller.start(limits));
+        const QString id =
+            draftOf(controller, drone, controller.key(Role::Operator));
+        QVERIFY(!id.isEmpty());
+        const QByteArray viewer = controller.key(Role::Viewer);
+        QTRY_COMPARE(controller.openSockets(), 0);
+
+        Listener first(controller, id, viewer);
+        Listener second(controller, id, viewer);
+        QTRY_COMPARE(first.states().size(), 1);
+        QTRY_COMPARE(second.states().size(), 1);
+        // Said at once, before anything is asked
+        QCOMPARE(Client(controller.port()).read().status, 429);
+        first.socket.close();
+        QTRY_COMPARE(get(controller.port(), kHealth).status, 200);
+        QVERIFY(second.connected());
+    }
+
+    // Who watches keeps a place for hours: half of those of an address are for
+    // the others that come from it, or nobody there could send a stop
+    void listenersLeavePlacesInTheirAddress()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Limits limits = localLimits();
+        limits.connectionsPerAddress = 4;
+        Controller controller;
+        QVERIFY(controller.start(limits));
+        const QByteArray worker = controller.key(Role::Operator);
+        const QString id = draftOf(controller, drone, worker);
+        QVERIFY(!id.isEmpty());
+        const QByteArray viewer = controller.key(Role::Viewer);
+        QTRY_COMPARE(controller.openSockets(), 0);
+
+        // Three at once: also those let in that do not listen yet count
+        std::vector<std::unique_ptr<Client>> many;
+        for (int i = 0; i < 3; ++i)
+            many.push_back(std::make_unique<Client>(controller.port()));
+        for (const auto &client : many)     // no loop turns in between
+            client->send(request("GET", eventsOf(id), viewer, {}, kUpgrade));
+        QStringList lines;
+        for (const auto &client : many)
+            lines += QString::fromLatin1(firstLine(client->read()));
+        lines.sort();
+        QCOMPARE(lines, (QStringList{
+            "HTTP/1.1 101 Switching Protocols",
+            "HTTP/1.1 101 Switching Protocols",
+            "HTTP/1.1 429 too_many_listeners"}));
+        QCOMPARE(send(controller, "POST", QByteArray(kJobs) + '/'
+                          + id.toLatin1() + "/stop", worker).status, 202);
+
+        // Who goes leaves its place
+        many.clear();
+        const auto watch = [&] {
+            Client client(controller.port());
+            client.send(request("GET", eventsOf(id), viewer, {}, kUpgrade));
+            return client.read().status;
+        };
+        QTRY_COMPARE(watch(), 101);
+    }
+
+    // Neither one that floods it with pings and reads, nor one that does not
+    void stopIsFastWithNoisyListeners()
+    {
+        FakeDrone drone;
+        drone.txPolls = -1;     // it sends until it is stopped
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        const QByteArray worker = controller.key(Role::Operator);
+        const QString id = draftOf(controller, drone, worker);
+        QVERIFY(!id.isEmpty());
+        const QByteArray job = QByteArray(kJobs) + '/' + id.toLatin1();
+        QCOMPARE(send(controller, "POST", job + "/start", worker).status, 202);
+        QTRY_COMPARE_WITH_TIMEOUT(jobState(controller, id), "running", 30000);
+
+        const QByteArray viewer = controller.key(Role::Viewer);
+        Client reads(controller.port()), deaf(controller.port());
+        for (Client *client : {&reads, &deaf}) {
+            client->send(request("GET", eventsOf(id), viewer, {}, kUpgrade));
+            QCOMPARE(client->read().status, 101);
+        }
+        deaf.socket.setReadBufferSize(1024);
+        // Masked, empty, with a mask of zeros
+        const QByteArray pings =
+            QByteArray("\x89\x80\0\0\0\0", 6).repeated(2000);
+        qint64 answered = 0;
+        const auto flood = [&] {
+            for (Client *client : {&reads, &deaf})
+                if (client->socket.state() == QAbstractSocket::ConnectedState
+                        && client->socket.bytesToWrite() < pings.size())
+                    client->send(pings);
+            answered += reads.socket.readAll().size();
+        };
+        QElapsedTimer warm;
+        warm.start();
+        QVERIFY(waitBusy([&] { flood(); return warm.elapsed() > 300; }, 30000));
+
+        Client stopper(controller.port());
+        QElapsedTimer taken;
+        taken.start();
+        stopper.send(request("POST", job + "/stop", worker));
+        QVERIFY(waitBusy([&] {
+            flood();
+            stopper.received += stopper.socket.readAll();
+            return stopper.received.contains("\r\n\r\n");
+        }, 30000));
+        const qint64 ms = taken.elapsed();
+        QVERIFY2(ms < 1000, QByteArray::number(ms).constData());
+        QVERIFY(stopper.received.startsWith("HTTP/1.1 202 "));
+        QVERIFY2(answered > 10000, QByteArray::number(answered).constData());
+        QTRY_COMPARE_WITH_TIMEOUT(jobState(controller, id), "cancelled",
+                                  30000);
+    }
+
+    void wholeJobOverTls()
+    {
+        // Qt complains in the log of whoever misuses a socket
+        QTest::failOnWarning(QRegularExpression("^Q(Object|IODevice|SslSocket)"));
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start(localLimits(), certificate()));
+        addDrone(controller, drone);
+        const QByteArray worker = controller.key(Role::Operator);
+        const auto over = [&controller, &worker](const QByteArray &path,
+                                                 const QByteArray &body = {}) {
+            Client client(controller.port(), true);
+            client.send(request("POST", path, worker, body));
+            return client.read(60000);
+        };
+        const HttpReply made = over(kJobs,
+            scenarioOf({sending(drone.address(), "1")}));
+        QCOMPARE(made.status, 201);
+        const QString id = objectOf(made).value("id").toString();
+
+        Listener listener(controller, id, controller.key(Role::Viewer), true);
+        QTRY_COMPARE(listener.states(), QStringList{"draft"});
+        QCOMPARE(over(QByteArray(kJobs) + '/' + id.toLatin1() + "/start")
+                     .status, 202);
+        QTRY_COMPARE_WITH_TIMEOUT(listener.socket.closeCode(),
+                                  QWebSocketProtocol::CloseCodeNormal, 30000);
+        QTRY_VERIFY(!listener.connected());
+        QCOMPARE(listener.socket.closeReason(), "ended");
+        QCOMPARE(listener.states().last(), "completed");
+    }
+
+    void revokedKeyCutsTheListener()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.jobCaps.events.tickMs = 100;
+        QVERIFY(controller.start());
+        const QString id =
+            draftOf(controller, drone, controller.key(Role::Operator));
+        QVERIFY(!id.isEmpty());
+        QString viewerId;
+        Listener listener(controller, id,
+                          controller.key(Role::Viewer, &viewerId));
+        QTRY_COMPARE(listener.states(), QStringList{"draft"});
+        QString error;
+        QVERIFY2(revokeKey(controller.store, controller.keysLog, viewerId,
+                           &error), qPrintable(error));
+        QTRY_VERIFY(!listener.connected());
+        QCOMPARE(listener.socket.closeCode(),
+                 QWebSocketProtocol::CloseCodePolicyViolated);
+        QCOMPARE(listener.socket.closeReason(), "key_not_valid");
+    }
+
+    // The order of main() when a program goes: 'api' and then 'jobs'. Unlike in
+    // a QTcpServer, the socket of a listener is not the server's any more
+    void apiGoesBeforeTheJobs()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        QVERIFY(controller.start());
+        const QString id =
+            draftOf(controller, drone, controller.key(Role::Operator));
+        QVERIFY(!id.isEmpty());
+        Listener listener(controller, id, controller.key(Role::Viewer));
+        QTRY_COMPARE(listener.states(), QStringList{"draft"});
+        QTRY_VERIFY(controller.sockets().isEmpty());
+
+        controller.api.reset();
+        int pongs = 0;
+        QObject::connect(&listener.socket, &QWebSocket::pong, &listener.socket,
+                         [&pongs] { ++pongs; });
+        listener.socket.ping();
+        QTRY_COMPARE(pongs, 1);
+        controller.jobs.reset();
+        QTRY_VERIFY(!listener.connected());
+        QCOMPARE(listener.socket.closeCode(),
+                 QWebSocketProtocol::CloseCodeGoingAway);
     }
 
     // Qt HTTP Server 6.12.1 never takes such a connection off its count, and
@@ -1415,7 +1939,7 @@ private slots:
         QVERIFY(stuck > 0);
         QCOMPARE(controller.openSockets(), 1);
         client.send(last);
-        // Qt HTTP Server drops an upgrade at once
+        // An upgrade here is refused with a 400, and closed
         QTRY_VERIFY(controller.unsentBytes() > stuck
                     || controller.openSockets() == 0);
         QVERIFY(controller.unsentBytes() < 1024 * 1024);

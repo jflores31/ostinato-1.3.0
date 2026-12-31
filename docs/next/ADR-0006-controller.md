@@ -38,7 +38,7 @@ The Master Plan asks for a REST API with jobs, roles, an agent registry and live
    - **`ostinato-cli run` takes a lease** on the ports that send, when drone has leases. The ports that only receive stay free. Killing the CLI then stops the traffic within 30 s; today it goes on until the streams end.
    - **What it does not do:** a lease puts clients that cooperate in order. It does not protect from an authenticated and hostile one, because drone has no roles.
 3. **Storage: SQLite through Qt SQL**, in one file of the data folder of the user that runs the controller, readable by that user only.
-   - Tables: `meta`, `keys`, `agents` and, from OST-504a, the one of the jobs. The scenario, the report and the events of a job are files in `jobs/<uuid>/`, with fixed names, so no text of a request ever becomes a path.
+   - Tables: `meta`, `keys`, `agents` and, from OST-504a, the one of the jobs. The scenario and the report of a job are files in `jobs/<uuid>/`, with fixed names, so no text of a request ever becomes a path. The live events are not kept (changed in OST-505b): the first message is the state now, and the counters are totals.
    - `meta` holds the version of the schema. The controller does not open a newer one, and copies the file before it migrates an older one.
    - The driver comes with the Qt kit in use **[observed]** (`plugins/sqldrivers/qsqlite.dll`); only that one is installed.
 4. **Nothing is deleted on its own.** When the data folder is over `Storage/MaxBytes` (2 GiB by default), new jobs are refused with `storage_full`, and an `admin` deletes the jobs that are no longer needed.
