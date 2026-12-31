@@ -613,6 +613,9 @@ private slots:
             packets(0, 1, 10, go), packets(1, 1, 4, loop)} << sequential;
         QTest::newRow("bursts of many streams") << Streams{bursts(0, 1, go),
             bursts(1, 2, go), bursts(2, 4, go)} << sequential;
+        // the longest gap of drone, though 1e6 / rate is infinite
+        QTest::newRow("almost no rate") << Streams{bursts(0, 1e-310, go),
+            bursts(1, 1, go)} << sequential;
         QTest::newRow("interleaved") << Streams{packets(1, 0, 0, stop),
             packets(0, 10, 500, go)} << interleaved;
 

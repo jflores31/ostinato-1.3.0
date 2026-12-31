@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #include "abstractprotocol.h"
 #include "ip4.pb.h"
+#include "packetlistcount.h"    // kMaxGapNs
 #include "protocollistiterator.h"
 #include "settings.h"
 #include "streambase.h"
@@ -327,7 +328,7 @@ double gapUs(const StreamBase &stream)
 {
     const double rate = stream.sendUnit() == StreamBase::e_su_bursts
         ? stream.burstRate() : stream.packetRate();
-    return rate > 0 ? 1e6 / rate : 0;
+    return rate > 0 ? qMin(1e6 / rate, kMaxGapNs / 1000) : 0;
 }
 
 QJsonObject makeJob(const QList<const StreamBase*> &streams,
