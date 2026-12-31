@@ -239,8 +239,9 @@ struct Rig
     }
     bool reaches(const QString &id, const QString &wanted)
     {
+        // 2600 streams take 14 s under ASan, and three times that on a busy PC
         const bool reached = QTest::qWaitFor(
-            [&] { return state(id) == wanted; }, 30000);
+            [&] { return state(id) == wanted; }, 120000);
         if (!reached)
             qWarning("the job is %s",
                      QJsonDocument(job(id)).toJson().constData());

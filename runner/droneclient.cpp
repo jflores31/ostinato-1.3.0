@@ -263,9 +263,12 @@ bool DroneClient::releaseLease(int timeoutMs, QString *error,
             taken = renew(*lease, *lease->backMs,
                           int(qMax<qint64>(end.remainingTime(), 1)), &reply,
                           &why);
+            // Never more than was asked, whatever drone says
+            const auto until =
+                asked + qint64(qMin(reply.ttl_ms(), *lease->backMs));
             if (taken)
                 for (quint32 port : std::as_const(lease->ports))
-                    back->append({port, asked + qint64(reply.ttl_ms())});
+                    back->append({port, until});
         } else {
             OstProto::LeaseRequest request;
             request.set_lease_id(lease->id);

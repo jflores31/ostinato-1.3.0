@@ -1571,6 +1571,27 @@ private slots:
         QVERIFY(drone.isLeased(1));
     }
 
+    // 49 days, as drone says: the Controller would keep it in its table
+    void returnedLeaseIsNoLongerThanAsked()
+    {
+        FakeDrone drone;
+        drone.leaseTtlMs = 0xffffffff;
+        QVERIFY(drone.start());
+        const auto scenario = scenarioOf({sendingPort(drone.address(), "1")});
+        QVERIFY(scenario);
+        ScenarioRunner runner({{drone.address(), DroneAuth()}});
+        RunOptions options = runOptions();
+        options.borrowed = {borrowed(drone, 1)};
+
+        const RunResult result = runner.run(*scenario, options);
+
+        QCOMPARE(result.error.code, QString());
+        QCOMPARE(result.returned.size(), 1);
+        const qint64 left = result.returned.at(0).expires.remainingTime();
+        QVERIFY2(left > 100000 && left <= 120000,
+                 qPrintable(QString::number(left)));
+    }
+
     // Only the port nobody lent is asked for, and released
     void adoptedAndOwnLeases_data()
     {
