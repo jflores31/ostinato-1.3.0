@@ -24,6 +24,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>
 #include "settings.h"
 
 #include <QAbstractHttpServer>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -64,9 +65,11 @@ struct Route
 {
     // No default: a route without an access does not compile
     Route(QByteArray method, QString pattern, Access access, qint64 maxBody,
-          std::function<ApiReply(const ApiRequest &)> handler)
+          std::function<ApiReply(const ApiRequest &)> handler,
+          bool checks = false)
         : method(std::move(method)), pattern(std::move(pattern)),
-          access(access), maxBody(maxBody), handler(std::move(handler))
+          access(access), maxBody(maxBody), handler(std::move(handler)),
+          checks(checks)
     {
     }
 
@@ -75,6 +78,7 @@ struct Route
     Access access;
     qint64 maxBody;
     std::function<ApiReply(const ApiRequest &)> handler;
+    bool checks;    // a scenario: it takes of the credit of the key
 };
 
 // The answer to a request that is refused or fails
@@ -112,6 +116,9 @@ private:
     using Peer = std::pair<QHostAddress, quint16>;
 
     ApiReply answer(const QHttpServerRequest &request, QHttpHeaders &headers);
+    ApiReply noKey(const KeyCheck &check, const QHostAddress &client,
+                   QHttpHeaders &headers);
+    bool holdBody(QTcpSocket *socket, const QByteArray &head);
     void watch(QTcpSocket *socket);
     void admit(QSslSocket *socket);
 
@@ -122,6 +129,10 @@ private:
     QTimer everySecond_;
     QHash<Peer, QPointer<QTimer>> deadlines_;   // of each connection
     QHash<QSslSocket *, QHostAddress> handshakes_;  // TLS ones in progress
+    // By the id of a key, when its credit for checks is whole again, in ns of
+    // 'clock_'
+    QHash<QString, qint64> creditWhole_;
+    QElapsedTimer clock_;
     bool started_ = false;
 };
 

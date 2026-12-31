@@ -60,6 +60,9 @@ struct Limits
     std::chrono::milliseconds request{30000};   // from its first byte to its end
     std::chrono::seconds idle{15};              // between two requests
     std::chrono::milliseconds handshake{5000};  // of TLS
+    // Of each key, for checking scenarios; it comes back at a fifth of the time
+    // that passes. 0 is none, not no limit
+    std::chrono::milliseconds checkCredit{1000};
 };
 
 // The limits of a Controller that listens on 'address'

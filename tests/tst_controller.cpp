@@ -551,6 +551,21 @@ QString addDrone(Controller &controller, const FakeDrone &drone,
 
 QString codeOf(const HttpReply &reply) { return reply.code(); }
 
+// Almost 1 MiB of streams, by default of an agent that is not there: it takes
+// long to check
+QByteArray largeScenario(const QString &agent = QStringLiteral("none"))
+{
+    QByteArray streams;
+    for (int i = 1; streams.size() < 1000 * 1000; ++i)
+        streams += QByteArray(i > 1 ? "," : "")
+            + R"({"stream":{"stream_id":{"id":)" + QByteArray::number(i)
+            + R"(},"core":{"is_enabled":true,"frame_len":64},)"
+              R"("protocol":[{"protocol_id":{"id":100},"[OstProto.mac]":{}}]}})";
+    return R"({"format":"ostinato-scenario","version":1,"ports":[)"
+           R"({"agent":")" + agent.toUtf8() + R"(","port":"1","streams":[)"
+        + streams + "]}]}";
+}
+
 QJsonArray issuesOf(const HttpReply &reply)
 {
     return objectOf(reply).value("error").toObject().value("issues").toArray();
@@ -1121,6 +1136,12 @@ private slots:
         QTest::newRow("body") << false << body;
         QTest::newRow("tlsHeaders") << true << headers;
         QTest::newRow("tlsBody") << true << body;
+        // Answered 401 at its head: what comes after does not keep it open
+        const QByteArray refused = "POST /api/v1/test/upload HTTP/1.1\r\n"
+                                   "Host: test\r\nContent-Length: 100000"
+                                   "\r\n\r\n";
+        QTest::newRow("refused") << false << refused;
+        QTest::newRow("tlsRefused") << true << refused;
     }
 
     void dripFedRequestIsCut()
@@ -1405,6 +1426,10 @@ private slots:
                 {start + "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n"
                  + chunked});
             row("gzip", {start + "Transfer-Encoding: gzip\r\n\r\nhello"});
+            // More than a connection holds: the answer is not lost
+            row("largeBody", {start + "Transfer-Encoding: chunked\r\n\r\n"
+                              "20000\r\n" + QByteArray(0x20000, 'a')
+                              + "\r\n0\r\n\r\n"});
         }
     }
 
@@ -1562,8 +1587,8 @@ private slots:
         controller.realRoutes = true;
         QVERIFY(controller.start());
         Client client(controller.port());
-        client.send("POST /api/v1/health HTTP/1.1\r\nHost: test\r\n"
-                    "Content-Length: 1048577\r\n\r\n");
+        client.send(request("POST", kHealth, controller.key(Role::Viewer), {},
+                            "Content-Length: 1048577\r\n"));
         QCOMPARE(client.read().status, 413);
         Client other(controller.port());
         other.send(request("GET", kHealth, {}, {},
@@ -1587,12 +1612,427 @@ private slots:
         Controller controller;
         QVERIFY(controller.start(limits));
         Client client(controller.port());
-        client.send(request("POST", "/api/v1/test/upload", {},
+        client.send(request("POST", "/api/v1/test/upload",
+                            controller.key(Role::Viewer),
                             QByteArray(1024 * 1024, 'a')));  // its route's most
         const HttpReply reply = client.read();
         QCOMPARE(reply.status, 200);
         QCOMPARE(QJsonDocument::fromJson(reply.body).object()
                      .value("bytes").toInt(), 1024 * 1024);
+    }
+
+    // A body larger than what a connection holds before the key is looked at,
+    // with a valid one: all of it arrives, also if it waits already
+    void bodyAfterTheKeyArrivesWhole_data()
+    {
+        QTest::addColumn<bool>("tls");
+        QTest::addColumn<bool>("headFirst");
+        QTest::addColumn<int>("size");
+
+        for (const bool tls : {false, true}) {
+            for (const bool headFirst : {false, true}) {
+                // Just over what is held at first, and near the most
+                for (const int size : {40 * 1024, 1023 * 1024}) {
+                    QTest::addRow("%d-%s%s", size,
+                                  headFirst ? "headFirst" : "atOnce",
+                                  tls ? "-tls" : "") << tls << headFirst << size;
+                }
+            }
+        }
+    }
+
+    void bodyAfterTheKeyArrivesWhole()
+    {
+        QFETCH(bool, tls);
+        QFETCH(bool, headFirst);
+        QFETCH(int, size);
+
+        std::optional<QSslConfiguration> configuration;
+        if (tls)
+            configuration = certificate();
+        Controller controller;
+        QVERIFY(controller.start(localLimits(), configuration));
+        const QByteArray post = request("POST", "/api/v1/test/upload",
+            controller.key(Role::Viewer), QByteArray(size, 'a'));
+        Client client(controller.port(), tls);
+        // Twice: what is held goes back and grows again
+        for (int round = 0; round < 2; ++round) {
+            if (headFirst) {
+                client.send(post.chopped(size));
+                QTest::qWait(100);
+                client.send(post.last(size));
+            } else {
+                client.send(post);
+            }
+            const HttpReply reply = client.read(20000);
+            QVERIFY2(reply.status == 200, reply.head.constData());
+            QCOMPARE(objectOf(reply).value("bytes").toInt(), size);
+        }
+    }
+
+    // --- A body is held only for who has a key ----------------------------
+
+    void largeBodyWithoutKeyIs401_data()
+    {
+        QTest::addColumn<bool>("tls");
+        QTest::addColumn<QString>("credential");
+        QTest::addColumn<QByteArray>("length");
+        QTest::addColumn<bool>("inPieces");
+        QTest::addColumn<int>("status");
+        QTest::addColumn<QString>("reason");    // in the log
+
+        const auto row = [](const char *name, const QString &credential,
+                            const QString &reason,
+                            const QByteArray &length = "8193",
+                            bool inPieces = false, int status = 401) {
+            for (const bool tls : {false, true})
+                QTest::addRow("%s%s", name, tls ? "-tls" : "") << tls
+                    << credential << length << inPieces << status << reason;
+        };
+        row("none", "none", "missing");
+        row("bad", "bad", "unknown");
+        row("revoked", "revoked", "revoked");
+        row("expired", "expired", "expired");
+        row("notANumber", "none", "missing", "8k");
+        row("overTheMost", "none", "missing", "8388608");
+        row("inPieces", "none", "missing", "1048576", true);
+        row("noDatabase", "noDatabase", "", "8193", false, 500);
+    }
+
+    // Answered at the head, with no byte of the body sent
+    void largeBodyWithoutKeyIs401()
+    {
+        QFETCH(bool, tls);
+        QFETCH(QString, credential);
+        QFETCH(QByteArray, length);
+        QFETCH(bool, inPieces);
+        QFETCH(int, status);
+        QFETCH(QString, reason);
+
+        std::optional<QSslConfiguration> configuration;
+        if (tls)
+            configuration = certificate();
+        Controller controller;
+        QVERIFY(controller.start(localLimits(), configuration));
+        QByteArray key = controller.key(Role::Admin);
+        if (credential == "none")
+            key.clear();
+        else if (credential == "bad")
+            key = "ostk_" + QByteArray(43, 'A');
+        else if (credential == "revoked")
+            QVERIFY(controller.sql("UPDATE keys SET revoked = 1"));
+        else if (credential == "expired")
+            QVERIFY(controller.sql("UPDATE keys SET expires = 1"));
+        else
+            QVERIFY(controller.sql("DROP TABLE keys"));
+        const QByteArray head = request("POST", "/api/v1/test/upload", key, {},
+                                        "content-length: " + length + "\r\n");
+
+        Client client(controller.port(), tls);
+        const int ran = echoes;
+        if (inPieces) {
+            for (qsizetype at = 0; at < head.size(); at += 20) {
+                client.send(head.mid(at, 20));
+                QTest::qWait(5);
+            }
+        } else {
+            client.send(head);
+        }
+        const HttpReply reply = client.read();
+        QVERIFY2(reply.status == status, (reply.head + reply.body).constData());
+        QCOMPARE(reply.header("Content-Type"), "application/json");
+        QCOMPARE(reply.header("Cache-Control"), "no-store");
+        QCOMPARE(reply.header("X-Content-Type-Options"), "nosniff");
+        QCOMPARE(reply.header("Connection"), "close");
+        QCOMPARE(reply.header("WWW-Authenticate"),
+                 status == 401 ? "Bearer" : "");
+        QCOMPARE(reply.code(), status == 401 ? "unauthorized" : "internal");
+        QCOMPARE(echoes, ran);
+        // It is left open: closed with a body on its way, the answer can be lost
+        QVERIFY(!client.closedWithin(200));
+        if (status != 401)
+            return;
+        const auto entries =
+            auditEvents(controller.folder() + "/audit", "auth_failed");
+        QCOMPARE(entries.size(), 1);
+        QCOMPARE(entries.at(0).value("reason").toString(), reason);
+        QCOMPARE(entries.at(0).value("client").toString(), "127.0.0.1");
+        // The same as the one of a request that gets to the table
+        Client other(controller.port(), tls);
+        other.send(request("GET", kOpenApi));
+        QCOMPARE(reply.body, other.read().body);
+    }
+
+    void answerArrivesWhileTheBodyIsSent_data()
+    {
+        QTest::addColumn<bool>("tls");
+        QTest::newRow("plain") << false;
+        QTest::newRow("tls") << true;
+    }
+
+    // A client that sends all of it before it reads: what comes is taken and
+    // thrown away, so it is not left writing, and it gets the whole answer
+    void answerArrivesWhileTheBodyIsSent()
+    {
+        QFETCH(bool, tls);
+
+        std::optional<QSslConfiguration> configuration;
+        if (tls)
+            configuration = certificate();
+        Controller controller;
+        QVERIFY(controller.start(localLimits(), configuration));
+        Client client(controller.port(), tls);
+        client.send(request("POST", "/api/v1/test/upload", {},
+                            QByteArray(8 * 1024 * 1024, 'a')));
+        QVERIFY(QTest::qWaitFor([&client] {
+            return client.socket.bytesToWrite()
+                + client.socket.encryptedBytesToWrite() == 0;
+        }, 30000));
+        const HttpReply reply = client.read();
+        QVERIFY2(reply.status == 401, reply.head.constData());
+        QCOMPARE(reply.code(), "unauthorized");
+        QVERIFY(!client.closedWithin(200));
+    }
+
+    void bufferGoesBackAfterTheRequest_data()
+    {
+        answerArrivesWhileTheBodyIsSent_data();
+    }
+
+    void bufferGoesBackAfterTheRequest()
+    {
+        QFETCH(bool, tls);
+
+        std::optional<QSslConfiguration> configuration;
+        if (tls)
+            configuration = certificate();
+        const Limits limits = localLimits();
+        Controller controller;
+        QVERIFY(controller.start(limits, configuration));
+        const QByteArray key = controller.key(Role::Viewer);
+        Client client(controller.port(), tls);
+        // With TLS, the server ends the handshake after the client does
+        client.send(request("GET", kHealth));
+        QCOMPARE(client.read().status, 200);
+        const QTcpSocket *socket = controller.sockets().first();
+        // A head, and 8 KiB of a body
+        const qint64 first = limits.url + limits.headers + 4096 + 8192;
+        QCOMPARE(socket->readBufferSize(), first);
+
+        client.send(request("POST", "/api/v1/test/upload", key,
+                            QByteArray(100000, 'a')));
+        QCOMPARE(client.read().status, 200);
+        // One that needs no key
+        client.send(request("POST", "/api/v1/test/upload", {},
+                            QByteArray(8192, 'a')));
+        QCOMPARE(client.read().status, 200);
+        QCOMPARE(socket->readBufferSize(), first);
+        client.send(request("POST", "/api/v1/test/upload", {}, {},
+                            "Content-Length: 100000\r\n"));
+        QCOMPARE(client.read().status, 401);
+    }
+
+    void twoRequestsTogether_data()
+    {
+        answerArrivesWhileTheBodyIsSent_data();
+    }
+
+    // The second one comes with the first, with a large body
+    void twoRequestsTogether()
+    {
+        QFETCH(bool, tls);
+
+        std::optional<QSslConfiguration> configuration;
+        if (tls)
+            configuration = certificate();
+        Controller controller;
+        QVERIFY(controller.start(localLimits(), configuration));
+        const QByteArray body(1023 * 1024, 'a');
+        const QByteArray health = request("GET", kHealth);
+
+        Client keyed(controller.port(), tls);
+        keyed.send(health + request("POST", "/api/v1/test/upload",
+                                    controller.key(Role::Viewer), body));
+        QCOMPARE(keyed.read().status, 200);
+        const HttpReply taken = keyed.read(20000);
+        QCOMPARE(taken.status, 200);
+        QCOMPARE(objectOf(taken).value("bytes").toInt(), body.size());
+
+        Client client(controller.port(), tls);
+        const int ran = echoes;
+        client.send(health + request("POST", "/api/v1/test/upload", {}, body));
+        QCOMPARE(client.read().status, 200);
+        QCOMPARE(client.read().status, 401);
+        QCOMPARE(echoes, ran);
+    }
+
+    void keyFailureIsLoggedOnce()
+    {
+        Controller controller;
+        QVERIFY(controller.start());
+        for (const qsizetype size : {qsizetype(10), qsizetype(1023 * 1024)}) {
+            Client client(controller.port());
+            client.send(request("POST", kValidate, {}, QByteArray(size, 'a')));
+            QCOMPARE(client.read().status, 401);
+        }
+        QTest::qWait(200);      // for what still comes to be taken
+        QCOMPARE(auditEvents(controller.folder() + "/audit",
+                             "auth_failed").size(), 2);
+    }
+
+    // --- The credit for checks --------------------------------------------
+
+    // Checking a large scenario takes long, in the thread that does everything:
+    // a key out of credit is refused, and a stop does not wait for them all
+    void checksLeaveRoomForStop()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Limits limits = localLimits();
+        limits.checkCredit = 0ms;   // one check spends more than there is
+        Controller controller;
+        QVERIFY(controller.start(limits));
+        addDrone(controller, drone);
+        const QByteArray greedy = controller.key(Role::Operator);
+        const QByteArray other = controller.key(Role::Admin);
+        const HttpReply made = send(controller, "POST", kJobs, other,
+            scenarioOf({sending(drone.address(), "1")}));
+        QCOMPARE(made.status, 201);
+        const QByteArray stop = QByteArray(kJobs) + '/'
+            + objectOf(made).value("id").toString().toLatin1() + "/stop";
+
+        const QByteArray body = largeScenario();
+        std::vector<std::unique_ptr<Client>> checks;
+        for (const char *path : {kValidate, kJobs, kValidate, kJobs}) {
+            checks.push_back(std::make_unique<Client>(controller.port()));
+            checks.back()->send(request("POST", path, greedy, body));
+        }
+        // Behind them, and of a key that is out of credit too: a stop costs none
+        Client stopper(controller.port());
+        stopper.send(request("POST", stop, other));
+        QCOMPARE(stopper.read(60000).status, 202);
+
+        int checked = 0;
+        for (const auto &client : checks) {
+            const HttpReply reply = client->read(60000);
+            if (reply.status == 422) {
+                ++checked;
+                continue;
+            }
+            QVERIFY2(reply.status == 429, reply.head.constData());
+            QCOMPARE(reply.code(), "check_later");
+            QVERIFY(reply.header("Retry-After").toInt() >= 1);
+        }
+        QCOMPARE(checked, 1);
+    }
+
+    // A start reads and parses the scenario too: also out of credit
+    void startsLeaveRoomForStop()
+    {
+        FakeDrone drone;
+        drone.txPolls = -1;     // it sends until it is stopped
+        QVERIFY(drone.start());
+        Limits limits = localLimits();
+        limits.checkCredit = 0ms;
+        Controller controller;
+        controller.times.beatMs = 600000;
+        QVERIFY(controller.start(limits));
+        addDrone(controller, drone);
+        const QByteArray greedy = controller.key(Role::Operator);
+        const auto make = [&controller](const QByteArray &body) {
+            // Each with a key of its own: theirs is not the credit of a start
+            const HttpReply made = send(controller, "POST", kJobs,
+                controller.key(Role::Operator), body);
+            if (made.status != 201)
+                qWarning("not made: %s", made.body.constData());
+            return objectOf(made).value("id").toString();
+        };
+        const QString running =
+            make(scenarioOf({sending(drone.address(), "1")}));
+        const QString large = make(largeScenario(drone.address()));
+        QVERIFY(!running.isEmpty() && !large.isEmpty());
+        const QByteArray job = QByteArray(kJobs) + '/' + running.toLatin1();
+        const QByteArray other = controller.key(Role::Operator);
+        QCOMPARE(send(controller, "POST", job + "/start", other).status, 202);
+
+        std::vector<std::unique_ptr<Client>> starts;
+        for (int i = 0; i < 4; ++i) {
+            starts.push_back(std::make_unique<Client>(controller.port()));
+            starts.back()->send(request("POST",
+                QByteArray(kJobs) + '/' + large.toLatin1() + "/start", greedy));
+        }
+        Client stopper(controller.port());
+        stopper.send(request("POST", job + "/stop", greedy));
+        QCOMPARE(stopper.read(60000).status, 202);
+
+        int checked = 0;
+        for (const auto &client : starts) {
+            const HttpReply reply = client->read(60000);
+            if (reply.status == 409) {
+                QCOMPARE(reply.code(), "port_in_use");
+                ++checked;
+                continue;
+            }
+            QVERIFY2(reply.status == 429, reply.body.constData());
+            QCOMPARE(reply.code(), "check_later");
+            QVERIFY(reply.header("Retry-After").toInt() >= 1);
+        }
+        QCOMPARE(checked, 1);
+        QTRY_COMPARE_WITH_TIMEOUT(jobState(controller, running), "cancelled",
+                                  30000);
+    }
+
+    // With no room for one more, the scenario is not even read
+    void fullOfJobsReadsNoScenario()
+    {
+        FakeDrone drone;
+        QVERIFY(drone.start());
+        Controller controller;
+        controller.jobCaps.running = 0;
+        QVERIFY(controller.start());
+        addDrone(controller, drone);
+        const QByteArray key = controller.key(Role::Operator);
+        const HttpReply made = send(controller, "POST", kJobs, key,
+            scenarioOf({sending(drone.address(), "1")}));
+        QCOMPARE(made.status, 201);
+        const QString id = objectOf(made).value("id").toString();
+        QVERIFY(QFile::remove(controller.folder() + "/jobs/" + id
+                              + "/scenario.json"));
+        const HttpReply reply = send(controller, "POST",
+            QByteArray(kJobs) + '/' + id.toLatin1() + "/start", key);
+        QCOMPARE(reply.code(), "too_many_jobs");
+        QCOMPARE(reply.status, 429);
+    }
+
+    void smallChecksAreNotRefused()
+    {
+        Controller controller;
+        QVERIFY(controller.start());
+        const QByteArray key = controller.key(Role::Viewer);
+        const QByteArray body = scenarioOf({sending("none", "1")});
+        for (int i = 0; i < 30; ++i)
+            QCOMPARE(send(controller, "POST", kValidate, key, body).status, 422);
+    }
+
+    // The credit is of each key, only the checks take of it, and it comes back
+    void otherKeysAreNotRefused()
+    {
+        Limits limits = localLimits();
+        limits.checkCredit = 0ms;
+        Controller controller;
+        QVERIFY(controller.start(limits));
+        const QByteArray greedy = controller.key(Role::Viewer);
+        const QByteArray other = controller.key(Role::Viewer);
+        const QByteArray body = largeScenario();
+
+        QCOMPARE(send(controller, "POST", kValidate, greedy, body).status, 422);
+        const HttpReply refused =
+            send(controller, "POST", kValidate, greedy, body);
+        QCOMPARE(refused.status, 429);
+        QCOMPARE(send(controller, "GET", kJobs, greedy).status, 200);
+        QCOMPARE(send(controller, "POST", kValidate, other, body).status, 422);
+        QTest::qWait(refused.header("Retry-After").toInt() * 1000);
+        QCOMPARE(send(controller, "POST", kValidate, greedy, body).status, 422);
     }
 
     // Slower than a moment but within the time, twice on one connection, and a
@@ -1700,8 +2140,8 @@ private slots:
 
         // And those of every route, which Qt answers
         Client body(controller.port());
-        body.send("POST /api/v1/test/upload HTTP/1.1\r\nHost: test\r\n"
-                  "Content-Length: 4194305\r\n\r\n");
+        body.send(request("POST", "/api/v1/test/upload", key, {},
+                          "Content-Length: 4194305\r\n"));
         QCOMPARE(body.read().status, 413);
         Client headers(controller.port());
         headers.send(request("GET", kHealth, {}, {},
@@ -3728,7 +4168,10 @@ private slots:
         QVERIFY(drone.start());
         Controller controller;
         controller.times.beatMs = 600000;
-        QVERIFY(controller.start());
+        // Under ASan its check takes more than the credit of a key
+        Limits limits = localLimits();
+        limits.checkCredit = 1h;
+        QVERIFY(controller.start(limits));
         addDrone(controller, drone);
         const QByteArray key = controller.key(Role::Admin);
         const HttpReply made = send(controller, "POST", kJobs, key,

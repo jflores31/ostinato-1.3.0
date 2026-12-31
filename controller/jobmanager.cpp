@@ -764,6 +764,9 @@ ApiReply JobManager::start(const QString &id, const ApiKey &by)
         return apiError(409, "job_finished", "the job has ended");
     if (closing_)
         return apiError(503, "closing", "the Controller is closing");
+    // Before its scenario is read and parsed, which takes long
+    if (int(running_.size()) >= caps_.running)
+        return apiError(429, "too_many_jobs", "too many jobs are running");
 
     const QString key = row->value("id").toString();    // of the table
     QFile file(folderOf(key) + "/scenario.json");
@@ -783,8 +786,6 @@ ApiReply JobManager::start(const QString &id, const ApiKey &by)
     // Its report has no size yet: those that run now may go over the limit
     if (stored().second > limits_.maxStorageBytes)
         return storageFull();
-    if (int(running_.size()) >= caps_.running)
-        return apiError(429, "too_many_jobs", "too many jobs are running");
 
     auto job = std::make_unique<Job>();
     for (qsizetype p = 0; p < scenario->ports.size(); ++p) {

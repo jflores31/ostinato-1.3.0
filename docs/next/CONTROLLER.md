@@ -81,7 +81,8 @@ Every error has the same shape:
 {"error": {"code": "unauthorized", "message": "...", "issues": []}}
 ```
 
-- **401** is the same answer for a key that is missing, malformed, unknown, expired or revoked. Which of them it was is in the audit log.
+- **401** is the same answer for a key that is missing, malformed, unknown, expired or revoked. Which of them it was is in the audit log. With a body of more than 8 KiB it comes at once, without waiting for the body, whatever the route: what is still sent is thrown away, and the connection serves nothing else.
+- **429 `check_later`:** the key has asked for too many checks of scenarios (see [Limits](#limits)). `Retry-After` says how many seconds to wait.
 - 403: the role of the key is not enough. 404: there is no such route, agent or job. 405: the route has other methods, in `Allow`. 413: the body is too large for that route.
 - **Some errors come from Qt before the request reaches the Controller, without that body:** 413, 414 and 431 for a request over the limits below, and 429 for too many connections or requests.
 - **411:** a body needs `Content-Length`. `Transfer-Encoding: chunked` is not taken: Qt puts no limit to the number of chunks, and reads what may come after the last one as another request. 400: also a line of the headers that ends without a CR. Neither has a body, and a client that goes on sending may see only that the connection was closed.
@@ -201,11 +202,13 @@ curl -H "Authorization: Bearer <key>" http://127.0.0.1:7880/api/v1/reports/<id>
 | Time without a request, or without reading an answer | 15 s |
 | Time to finish the TLS handshake | 5 s, and as many at once as connections |
 | Answers a client has not read | 1 MiB, then its connection is closed |
+| Time of each key to check scenarios | 1 s, and it comes back at a fifth of the time that passes |
 | From one address, **only when it listens beyond the local computer** | 16 connections and 50 requests a second |
 
 - On `127.0.0.1` and `::1` there is no limit for each address, because all the programs of the computer share it, and so does everything that comes through a proxy. **A program of the same computer that takes the 64 places keeps the others out.**
-- Qt receives the body before the key can be looked at, and keeps some 12 MB for one of 4 MiB (measured). So a body is received only up to the largest one a route takes, today 1 MiB. **Somebody without a key can make the Controller hold about 200 MB for 30 s**, in 64 connections (194 MiB measured).
-- To check a scenario of 1 MiB takes up to some 0.6 s and 90 MiB (measured), and the other requests wait, **`stop` too**: a client with a key that asks for it all the time makes the API slow, and with many connections it can put off a `stop` for longer than the 10 s above. To stop the traffic without the API, use the GUI: stopping a port of drone asks nobody. The jobs that run do not notice.
+- **A body of more than 8 KiB is received only with a valid key.** Without one, 64 connections make the Controller hold 7 MiB, or 21 with TLS (measured). With one, Qt keeps about three times the body, today 1 MiB at most.
+- To check a scenario of 1 MiB takes up to some 0.6 s and 90 MiB (measured), and the other requests wait, `stop` too. **So each key has a credit of 1 s for `validate`, `POST /jobs` and `start`,** which reads the scenario again; without it they are a 429 `check_later`. **`stop` spends none and is never refused.** Right after a scenario of the worst kind is made, its `start` may have to wait a second or two.
+- The credit is of each key: several keys that ask for checks all the time add up. Revoke them with `key revoke`. To stop the traffic without the API, use the GUI: stopping a port of drone asks nobody. The jobs that run do not notice.
 - Many addresses at once can take the 64 places. For more than a trusted network, use the proxy below.
 
 ## Beyond this computer

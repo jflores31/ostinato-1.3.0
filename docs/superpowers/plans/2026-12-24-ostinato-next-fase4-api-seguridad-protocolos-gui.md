@@ -566,6 +566,8 @@ std::optional<ApiKey> ApiKeys::authenticate(QByteArrayView bearer) const;   // c
 
 ### OST-504c: reservas sueltas por la API (AUT-005)
 
+> **Manda el brief** (`docs/ai/implementation-briefs/OST-504c-reservas-sueltas.md`, aprobado el 2026-12-30), con cuatro cambios frente a lo que sigue: las renueva quien las pidió, `GET /leases`, un crédito de comprobaciones por clave, y las ráfagas en el límite de drone. Va en tres commits.
+
 Sale de OST-504a. Va antes de OST-506, cuyo SDK las usa (Master Plan §31.4). Necesita su brief y la aprobación del usuario.
 
 **Rutas:** `POST /ports/{id}/leases`, `DELETE /leases/{id}` (operator).
