@@ -209,13 +209,16 @@ public:
                 {QSslConfiguration::ALPNProtocolHTTP2, "http/1.1"});
             socket.setSslConfiguration(offer);
             socket.connectToHostEncrypted(address.toString(), port);
+            (void)QTest::qWaitFor([this] { return socket.isEncrypted(); },
+                                  5000);
         } else {
+            // Not in the event loop, which a check of a Controller in this
+            // thread can hold for longer than any wait: a flush() before the
+            // connection is made aborts it
             socket.connectToHost(address, port);
+            (void)socket.waitForConnected(5000);
+            QCoreApplication::processEvents();  // it takes the connection
         }
-        (void)QTest::qWaitFor([this, tls] {
-            return tls ? socket.isEncrypted()
-                       : socket.state() == QAbstractSocket::ConnectedState;
-        }, 5000);
     }
 
     void send(const QByteArray &data)
